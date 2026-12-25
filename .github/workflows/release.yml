@@ -1,79 +1,171 @@
 name: "Release"
 
-on: workflow_dispatch
+# 发布流程（借鉴 pony-agent 的发版门禁，按本 fork 的实际情况裁剪）：
+#   1. 推送 vX.Y.Z 正式 tag 触发；也可 workflow_dispatch 重放既有 tag。
+#   2. preflight：秒级校验 tag 格式/存在性、tag 必须在 origin/main 历史上、tag 与版本号一致，
+#      任何一项不满足立即失败，不消耗 Windows 构建资源。
+#   3. create-release：建立 draft release（重放时复用已存在的 release，不重复创建）。
+#   4. build：只构建 Windows x64 产物并上传到该 draft。
+#   5. publish：确认 draft 里确实有 .msi 与 .exe 之后才公开并设为 latest，避免半成品发版。
+#
+# 关于签名：本 fork 不做代码签名（无 Apple/Azure/updater/RPM 密钥），Windows 安装包未签名，
+# 首次运行会有 SmartScreen 提示。恢复签名时需同时改回 build.yml 的 sign-binaries 与 tauri.conf.json。
+# 关于平台：目前只发 Windows x64；macOS/Linux 与 Windows ARM64 的矩阵项已注释保留，
+# 需要时取消注释即可恢复（build.yml 里对应平台的步骤仍然完整）。
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要重放发布的既有 tag（如 v0.10.3，必须已存在于 origin）"
+        required: true
+        type: string
+
+# 同一 tag 的发布必须串行：并行 run 会互抢同一个 draft。
+# dispatch 时 github.ref_name 是分支名，必须用 inputs.tag 才能与 push 落在同一串行组。
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+# 单一 tag 真源：push 取 ref_name；dispatch 取 inputs.tag。
+env:
+  PONY_RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+# 顶层只读，写权限仅在需要产物的 job 上单独授予。
+permissions:
+  contents: read
 
 jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          # dispatch 时 github.ref 是分支，必须显式切到目标 tag。
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Assert tag format (and existence when replaying)
+        run: |
+          set -euo pipefail
+          tag="$PONY_RELEASE_TAG"
+          if ! printf '%s' "$tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::tag '$tag' 不是合法的 vX.Y.Z 形式"
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if ! git ls-remote --tags --exit-code origin "refs/tags/$tag" >/dev/null; then
+              echo "::error::dispatch 输入 tag '$tag' 在 origin 上不存在（只允许重放既有 tag，不允许新造）"
+              exit 1
+            fi
+          fi
+          echo "tag verified: $tag"
+
+      - name: Assert tagged commit is on origin/main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main --quiet
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tag $PONY_RELEASE_TAG ($(git rev-parse --short HEAD)) 不在 origin/main 历史上，拒绝发布"
+            exit 1
+          fi
+          echo "main ancestry verified: $PONY_RELEASE_TAG"
+
+      - name: Assert tag matches declared version
+        run: |
+          set -euo pipefail
+          tag="$PONY_RELEASE_TAG"
+          pkg="$(node -e 'process.stdout.write(require("./package.json").version)')"
+          conf="$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | head -1 | cut -d'"' -f4)"
+          if [ "$tag" != "v$pkg" ] || [ "$pkg" != "$conf" ]; then
+            echo "::error::版本不一致: tag=$tag package.json=$pkg tauri.conf.json=$conf（先对齐版本再打 tag）"
+            exit 1
+          fi
+          echo "version verified: $tag"
+
   create-release:
+    name: Create draft release
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
-    runs-on: ubuntu-latest
     outputs:
       release-id: ${{ steps.create-release.outputs.result }}
-      version: ${{ steps.get-version.outputs.version }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Get version from tauri.conf.json
-        id: get-version
-        shell: bash
-        run: |
-          VERSION=$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | cut -d'"' -f4)
-          echo "Application version from tauri.conf.json: $VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Create Draft Release
+      - name: Create or reuse draft release
         id: create-release
         uses: actions/github-script@v9
         with:
           script: |
-            const { data } = await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              tag_name: `v${{ steps.get-version.outputs.version }}`,
-              name: `v${{ steps.get-version.outputs.version }}`,
-              draft: true,
-              prerelease: false,
-              generate_release_notes: true
-            })
-            return data.id
+            const tag = process.env.PONY_RELEASE_TAG;
+            try {
+              const { data } = await github.rest.repos.getReleaseByTag({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag,
+              });
+              core.info(`Release for ${tag} already exists (id=${data.id}, draft=${data.draft})`);
+              return data.id;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              const { data } = await github.rest.repos.createRelease({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                tag_name: tag,
+                name: tag,
+                draft: true,
+                prerelease: false,
+                generate_release_notes: true,
+              });
+              core.info(`Created draft release ${tag} (id=${data.id})`);
+              return data.id;
+            }
 
   publish-tauri:
+    name: Build Windows (${{ matrix.target }})
+    needs: create-release
     permissions:
       contents: write
-    needs: create-release
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: "macos-26" # for Arm based macs (M1 and above). Uses macOS 26 for Apple Intelligence SDK.
-            args: "--target aarch64-apple-darwin"
-            target: "aarch64-apple-darwin"
-          - platform: "macos-latest" # for Intel based macs.
-            args: "--target x86_64-apple-darwin"
-            target: "x86_64-apple-darwin"
-          - platform: "ubuntu-22.04" # Build .deb on 22.04
-            args: "--bundles deb"
-            target: "x86_64-unknown-linux-gnu"
-          - platform: "ubuntu-24.04" # Build AppImage and RPM on 24.04
-            args: "--bundles appimage,rpm"
-            target: "x86_64-unknown-linux-gnu"
-          - platform: "ubuntu-24.04-arm" # Build for ARM64 Linux
-            args: "--bundles appimage,deb,rpm"
-            target: "aarch64-unknown-linux-gnu"
           - platform: "windows-latest"
             args: ""
             target: "x86_64-pc-windows-msvc"
-          - platform: "windows-11-arm" # for ARM64 Windows runner
-            args: "--target aarch64-pc-windows-msvc"
-            target: "aarch64-pc-windows-msvc"
+          # 以下平台已暂停，恢复时取消注释即可。
+          # - platform: "windows-11-arm"
+          #   args: "--target aarch64-pc-windows-msvc"
+          #   target: "aarch64-pc-windows-msvc"
+          # - platform: "macos-26"
+          #   args: "--target aarch64-apple-darwin"
+          #   target: "aarch64-apple-darwin"
+          # - platform: "macos-latest"
+          #   args: "--target x86_64-apple-darwin"
+          #   target: "x86_64-apple-darwin"
+          # - platform: "ubuntu-22.04"
+          #   args: "--bundles deb"
+          #   target: "x86_64-unknown-linux-gnu"
+          # - platform: "ubuntu-24.04"
+          #   args: "--bundles appimage,rpm"
+          #   target: "x86_64-unknown-linux-gnu"
+          # - platform: "ubuntu-24.04-arm"
+          #   args: "--bundles appimage,deb,rpm"
+          #   target: "aarch64-unknown-linux-gnu"
 
     uses: ./.github/workflows/build.yml
     with:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
-      sign-binaries: true
       asset-prefix: "handy"
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
@@ -81,3 +173,36 @@ jobs:
       # stale cached native lib can never be linked into a shipped artifact.
       no-cache: true
     secrets: inherit
+
+  publish-release:
+    name: Publish release
+    needs: [create-release, publish-tauri]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Verify release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          assets="$(gh api "repos/${{ github.repository }}/releases/${RELEASE_ID}/assets" --paginate --jq '.[].name')"
+          echo "$assets"
+          for pattern in '\.msi$' '\.exe$'; do
+            if ! grep -Eq "$pattern" <<< "$assets"; then
+              echo "::error::release 缺少匹配 ${pattern} 的产物，拒绝发布"
+              exit 1
+            fi
+          done
+
+      - name: Publish draft as latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          gh api -X PATCH "repos/${{ github.repository }}/releases/${RELEASE_ID}" \
+            -F draft=false -F prerelease=false -f make_latest=true > /dev/null
+          echo "published $PONY_RELEASE_TAG"

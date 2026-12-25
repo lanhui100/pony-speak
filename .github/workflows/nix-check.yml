@@ -6,36 +6,42 @@
 #
 # Build artifacts are pushed to Cachix so Nix users can skip local compilation.
 
+# 已暂停自动触发：Nix 属于 Linux 打包链路，当前仅维护 Windows 版本，
+# 且 fork 未配置 CACHIX_AUTH_TOKEN。恢复时把 push / pull_request 段取消注释即可。
 name: "nix build check"
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "flake.nix"
-      - "flake.lock"
-      - ".nix/**"
-      - "bun.lock"
-      - "src-tauri/**"
-      - "src/**"
-      - ".github/workflows/**"
-  pull_request:
-    paths:
-      - "flake.nix"
-      - "flake.lock"
-      - ".nix/**"
-      - "bun.lock"
-      - "src-tauri/**"
-      - "src/**"
-      - ".github/workflows/**"
+  # push:
+  #   branches: [main]
+  #   paths:
+  #     - "flake.nix"
+  #     - "flake.lock"
+  #     - ".nix/**"
+  #     - "bun.lock"
+  #     - "src-tauri/**"
+  #     - "src/**"
+  #     - ".github/workflows/**"
+  # pull_request:
+  #   paths:
+  #     - "flake.nix"
+  #     - "flake.lock"
+  #     - ".nix/**"
+  #     - "bun.lock"
+  #     - "src-tauri/**"
+  #     - "src/**"
+  #     - ".github/workflows/**"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   nix-build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     continue-on-error: false
     steps:
       - uses: actions/checkout@v5

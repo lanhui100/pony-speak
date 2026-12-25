@@ -9,13 +9,19 @@ on:
     paths:
       - "src-tauri/**"
 
+# 同一 PR 的新提交取消陈旧在跑任务；push 到 main 不取消，避免主干验证被吞掉。
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# 最小令牌：测试只读代码。
+permissions:
+  contents: read
 
 jobs:
   rust-tests:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 

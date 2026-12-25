@@ -28,10 +28,6 @@ on:
         required: false
         type: boolean
         default: false
-      sign-binaries:
-        required: false
-        type: boolean
-        default: false
       repository:
         required: false
         type: string
@@ -47,9 +43,6 @@ on:
         required: false
         type: boolean
         default: false
-
-env:
-  TSC_VERSION: "0.9.0"
 
 jobs:
   build:
@@ -158,18 +151,6 @@ jobs:
           version: 1.4.309.0
           cache: true
 
-      - name: Cache trusted-signing-cli
-        if: contains(inputs.platform, 'windows') && inputs.sign-binaries
-        id: cache-tsc
-        uses: actions/cache@v5
-        with:
-          path: ~/.cargo/bin/trusted-signing-cli*
-          key: trusted-signing-cli-${{ env.TSC_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install trusted-signing-cli
-        if: contains(inputs.platform, 'windows') && inputs.sign-binaries && steps.cache-tsc.outputs.cache-hit != 'true'
-        run: cargo install --locked --force trusted-signing-cli@${{ env.TSC_VERSION }}
-
       - name: Prepare Vulkan SDK for Ubuntu 24.04
         if: contains(inputs.platform, 'ubuntu-24.04') && !contains(inputs.platform, 'arm')
         run: |
@@ -212,30 +193,6 @@ jobs:
       - name: rustup install target
         if: ${{ inputs.target != '' && !contains(inputs.target, 'x86_64-unknown-linux-gnu') && !contains(inputs.target, 'aarch64-unknown-linux-gnu') && !contains(inputs.target, 'x86_64-pc-windows-msvc') }}
         run: rustup target add ${{ inputs.target }}
-
-      - name: import Apple Developer Certificate
-        if: contains(inputs.platform, 'macos') && inputs.sign-binaries
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
-        run: |
-          echo $APPLE_CERTIFICATE | base64 --decode > certificate.p12
-          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security set-keychain-settings -t 3600 -u build.keychain
-          security import certificate.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
-          security find-identity -v -p codesigning build.keychain
-
-      - name: verify certificate
-        if: contains(inputs.platform, 'macos') && inputs.sign-binaries
-        run: |
-          CERT_INFO=$(security find-identity -v -p codesigning build.keychain | grep "Developer ID Application")
-          CERT_ID=$(echo "$CERT_INFO" | awk -F'"' '{print $2}')
-          echo "CERT_ID=$CERT_ID" >> $GITHUB_ENV
-          echo "Certificate imported."
 
       - name: Patch asset name pattern
         id: patch-release-name
@@ -445,22 +402,6 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_ID: ${{ inputs.sign-binaries && secrets.APPLE_ID || '' }}
-          APPLE_ID_PASSWORD: ${{ inputs.sign-binaries && secrets.APPLE_ID_PASSWORD || '' }}
-          APPLE_PASSWORD: ${{ inputs.sign-binaries && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ inputs.sign-binaries && secrets.APPLE_TEAM_ID || '' }}
-          APPLE_CERTIFICATE: ${{ inputs.sign-binaries && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ inputs.sign-binaries && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ inputs.sign-binaries && env.CERT_ID || '' }}
-          AZURE_CLIENT_ID: ${{ inputs.sign-binaries && secrets.AZURE_CLIENT_ID || '' }}
-          AZURE_CLIENT_SECRET: ${{ inputs.sign-binaries && secrets.AZURE_CLIENT_SECRET || '' }}
-          AZURE_TENANT_ID: ${{ inputs.sign-binaries && secrets.AZURE_TENANT_ID || '' }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
-          # GPG key the bundler signs the .rpm with. RPM 6 (Fedora 45+) refuses
-          # to install unsigned packages (issue #2622).
-          TAURI_SIGNING_RPM_KEY: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_RPM_KEY || '' }}
-          TAURI_SIGNING_RPM_KEY_PASSPHRASE: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_RPM_KEY_PASSPHRASE || '' }}
           # The Vulkan loader and Wayland client library must come from the host
           # graphics stack. Bundling Ubuntu's copies ahead of the system libraries can
           # prevent a newer distro's Vulkan ICD or Mesa stack from loading.
@@ -525,8 +466,6 @@ jobs:
       - name: Audit Linux package runtime contents
         if: contains(inputs.platform, 'ubuntu')
         shell: bash
-        env:
-          RPM_SIGNING_KEY: ${{ inputs.sign-binaries && secrets.TAURI_SIGNING_RPM_KEY || '' }}
         run: |
           set -euo pipefail
 
@@ -629,26 +568,6 @@ jobs:
               fi
               rm -f "$listing"
             done
-
-            # A signed build must ship RPMs that verify against the signing
-            # key, or RPM 6 refuses to install them (issue #2622).
-            if [ -n "${RPM_SIGNING_KEY}" ]; then
-              keyring="$(mktemp -d)"
-              rpmdb_dir="$(mktemp -d)"
-              printf '%s\n' "$RPM_SIGNING_KEY" | gpg --homedir "$keyring" --batch --quiet --import
-              gpg --homedir "$keyring" --batch --armor --export > "${BUNDLE_DIR}/rpm/handy-rpm.asc"
-              rpmkeys --dbpath "$rpmdb_dir" --import "${BUNDLE_DIR}/rpm/handy-rpm.asc"
-              for rpm_pkg in "${BUNDLE_DIR}"/rpm/*.rpm; do
-                result="$(rpmkeys --dbpath "$rpmdb_dir" --checksig "$rpm_pkg" 2>&1 || true)"
-                echo "$result"
-                if ! grep -q 'signatures OK' <<< "$result"; then
-                  echo "ERROR: ${rpm_pkg} is not signed with the RPM signing key" >&2
-                  rpmkeys --dbpath "$rpmdb_dir" --checksig -v "$rpm_pkg" >&2 || true
-                  exit 1
-                fi
-              done
-              rm -rf "$keyring" "$rpmdb_dir"
-            fi
           fi
 
           if compgen -G "${BUNDLE_DIR}/appimage/*.AppImage" > /dev/null; then

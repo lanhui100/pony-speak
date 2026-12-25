@@ -1,5 +1,7 @@
 name: "PR Test Build"
 
+# 目前仅构建 Windows x64（未签名）。其他平台矩阵项已注释保留，需要时取消注释即可恢复。
+
 on:
   workflow_dispatch:
     inputs:
@@ -8,42 +10,46 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 jobs:
   build-test:
     permissions:
-      contents: write
+      contents: read
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: "macos-26"
-            args: "--target aarch64-apple-darwin"
-            target: "aarch64-apple-darwin"
-          - platform: "macos-latest"
-            args: "--target x86_64-apple-darwin"
-            target: "x86_64-apple-darwin"
-          - platform: "ubuntu-22.04"
-            args: "--bundles deb"
-            target: "x86_64-unknown-linux-gnu"
-          - platform: "ubuntu-24.04"
-            args: "--bundles appimage,rpm"
-            target: "x86_64-unknown-linux-gnu"
-          - platform: "ubuntu-24.04-arm" # Build for ARM64 Linux
-            args: "--bundles appimage,deb,rpm"
-            target: "aarch64-unknown-linux-gnu"
           - platform: "windows-latest"
             args: ""
             target: "x86_64-pc-windows-msvc"
-          - platform: "windows-11-arm"
-            args: "--target aarch64-pc-windows-msvc"
-            target: "aarch64-pc-windows-msvc"
+          # 以下平台已暂停，恢复时取消注释即可。
+          # - platform: "windows-11-arm"
+          #   args: "--target aarch64-pc-windows-msvc"
+          #   target: "aarch64-pc-windows-msvc"
+          # - platform: "macos-26"
+          #   args: "--target aarch64-apple-darwin"
+          #   target: "aarch64-apple-darwin"
+          # - platform: "macos-latest"
+          #   args: "--target x86_64-apple-darwin"
+          #   target: "x86_64-apple-darwin"
+          # - platform: "ubuntu-22.04"
+          #   args: "--bundles deb"
+          #   target: "x86_64-unknown-linux-gnu"
+          # - platform: "ubuntu-24.04"
+          #   args: "--bundles appimage,rpm"
+          #   target: "x86_64-unknown-linux-gnu"
+          # - platform: "ubuntu-24.04-arm"
+          #   args: "--bundles appimage,deb,rpm"
+          #   target: "aarch64-unknown-linux-gnu"
 
     uses: ./.github/workflows/build.yml
     with:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
-      sign-binaries: true
       asset-prefix: "handy-pr-${{ inputs.pr_number }}"
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
@@ -53,6 +59,7 @@ jobs:
   comment-on-pr:
     needs: build-test
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       pull-requests: write
     steps:
