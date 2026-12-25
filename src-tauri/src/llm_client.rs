@@ -47,11 +47,16 @@ struct ReasoningParams {
     reasoning: Option<ReasoningConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enable_thinking: Option<bool>,
 }
 
 impl ReasoningParams {
     fn is_empty(&self) -> bool {
-        self.reasoning_effort.is_none() && self.reasoning.is_none() && self.thinking.is_none()
+        self.reasoning_effort.is_none()
+            && self.reasoning.is_none()
+            && self.thinking.is_none()
+            && self.enable_thinking.is_none()
     }
 }
 
@@ -65,6 +70,14 @@ fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
         // https://api-docs.deepseek.com/guides/thinking_mode
         ReasoningParams {
             thinking: Some(serde_json::json!({ "type": "disabled" })),
+            ..Default::default()
+        }
+    } else if base_url.contains("dashscope.aliyuncs.com") || base_url.contains("api.siliconflow.cn")
+    {
+        // Alibaba Cloud Model Studio (DashScope) and SiliconFlow use
+        // `enable_thinking: false` to disable chain-of-thought on Qwen/thinking models.
+        ReasoningParams {
+            enable_thinking: Some(false),
             ..Default::default()
         }
     } else if provider.id == "openrouter" {
@@ -1048,5 +1061,28 @@ mod tests {
         )
         .await;
         assert!(result.unwrap_err().contains("truncated"));
+    }
+
+    #[test]
+    fn reasoning_disable_params_uses_enable_thinking_for_dashscope_and_siliconflow() {
+        let dashscope = provider(
+            "dashscope",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        );
+        let ds_params = reasoning_disable_params(&dashscope);
+        assert_eq!(ds_params.enable_thinking, Some(false));
+        assert!(ds_params.reasoning_effort.is_none());
+
+        let siliconflow = provider("siliconflow", "https://api.siliconflow.cn/v1");
+        let sf_params = reasoning_disable_params(&siliconflow);
+        assert_eq!(sf_params.enable_thinking, Some(false));
+        assert!(sf_params.reasoning_effort.is_none());
+
+        let deepseek = provider("deepseek", "https://api.deepseek.com/v1");
+        let dk_params = reasoning_disable_params(&deepseek);
+        assert_eq!(
+            dk_params.thinking,
+            Some(serde_json::json!({ "type": "disabled" }))
+        );
     }
 }

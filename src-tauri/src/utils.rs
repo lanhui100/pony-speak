@@ -221,6 +221,8 @@ unsafe fn process_integrity_level(
 pub fn cancel_current_operation(app: &AppHandle) {
     info!("Initiating operation cancellation...");
 
+    crate::actions::clear_last_active_app();
+
     // Unregister the cancel shortcut asynchronously
     shortcut::unregister_cancel_shortcut(app);
 
