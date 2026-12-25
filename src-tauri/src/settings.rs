@@ -578,7 +578,7 @@ fn default_model() -> String {
     "".to_string()
 }
 
-const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 3;
+const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 4;
 
 fn default_settings_schema_version() -> u32 {
     CURRENT_SETTINGS_SCHEMA_VERSION
@@ -961,8 +961,23 @@ fn ensure_post_process_defaults(settings: &mut AppSettings) -> bool {
                 }
             }
             None => {
-                // Provider doesn't exist, add it
-                settings.post_process_providers.push(provider.clone());
+                // Provider doesn't exist; insert built-in providers before "custom"
+                // so the custom provider always stays last.
+                if provider.id != "custom" {
+                    if let Some(custom_idx) = settings
+                        .post_process_providers
+                        .iter()
+                        .position(|p| p.id == "custom")
+                    {
+                        settings
+                            .post_process_providers
+                            .insert(custom_idx, provider.clone());
+                    } else {
+                        settings.post_process_providers.push(provider.clone());
+                    }
+                } else {
+                    settings.post_process_providers.push(provider.clone());
+                }
                 changed = true;
             }
         }
@@ -989,30 +1004,6 @@ fn ensure_post_process_defaults(settings: &mut AppSettings) -> bool {
                 changed = true;
             }
         }
-    }
-
-    // Idempotently backfill the built-in Chinese polish prompt for upgraded users
-    // without overwriting any user-edited prompts or explicit selection.
-    if let Some(zh_prompt) = default_post_process_prompts()
-        .into_iter()
-        .find(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID)
-    {
-        if !settings
-            .post_process_prompts
-            .iter()
-            .any(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID)
-        {
-            settings.post_process_prompts.insert(0, zh_prompt);
-            changed = true;
-        }
-    }
-    let selected_missing = settings
-        .post_process_selected_prompt_id
-        .as_deref()
-        .is_none_or(|id| !settings.post_process_prompts.iter().any(|p| p.id == id));
-    if selected_missing {
-        settings.post_process_selected_prompt_id = Some(DEFAULT_ZH_POLISH_PROMPT_ID.to_string());
-        changed = true;
     }
 
     changed
@@ -1403,6 +1394,33 @@ fn apply_settings_migrations(
             )
         {
             settings.paste_delay_after_ms = default_paste_delay_after_ms();
+        }
+        settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
+        updated = true;
+    }
+    if stored_schema_version < 4 {
+        // One-time migration for upgraded users: backfill the built-in Chinese
+        // polish prompt once (so users who later delete or deselect it are not
+        // overridden on subsequent loads).
+        if let Some(zh_prompt) = default_post_process_prompts()
+            .into_iter()
+            .find(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID)
+        {
+            if !settings
+                .post_process_prompts
+                .iter()
+                .any(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID)
+            {
+                settings.post_process_prompts.insert(0, zh_prompt);
+            }
+        }
+        let selected_missing = settings
+            .post_process_selected_prompt_id
+            .as_deref()
+            .is_none_or(|id| !settings.post_process_prompts.iter().any(|p| p.id == id));
+        if selected_missing {
+            settings.post_process_selected_prompt_id =
+                Some(DEFAULT_ZH_POLISH_PROMPT_ID.to_string());
         }
         settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
         updated = true;
@@ -2271,5 +2289,68 @@ mod tests {
             Some("custom"),
             "custom provider must stay last"
         );
+    }
+
+    #[test]
+    fn v4_migration_backfills_zh_prompt_once_and_preserves_deletion() {
+        // Upgraded v3 user without default_zh_polish and with custom provider last
+        let raw_v3 = serde_json::json!({
+            "settings_schema_version": 3,
+            "onboarding_completed": true,
+            "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+            "overlay_style": "live",
+            "chinese_script": "simplified",
+            "post_process_prompts": [
+                { "id": "custom_1", "name": "Mine", "prompt": "Keep: ${output}" }
+            ],
+            "post_process_selected_prompt_id": null
+        });
+        let mut settings: AppSettings = serde_json::from_value(raw_v3.clone()).unwrap();
+        assert!(apply_settings_migrations(&mut settings, &raw_v3));
+        assert_eq!(
+            settings.settings_schema_version,
+            CURRENT_SETTINGS_SCHEMA_VERSION
+        );
+        assert!(settings
+            .post_process_prompts
+            .iter()
+            .any(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID));
+        assert_eq!(
+            settings.post_process_selected_prompt_id.as_deref(),
+            Some(DEFAULT_ZH_POLISH_PROMPT_ID)
+        );
+
+        // Now user deletes default_zh_polish and clears selection on v4: must stay deleted
+        settings
+            .post_process_prompts
+            .retain(|p| p.id != DEFAULT_ZH_POLISH_PROMPT_ID);
+        settings.post_process_selected_prompt_id = None;
+        let raw_v4 = serde_json::to_value(&settings).unwrap();
+        assert!(!apply_settings_migrations(&mut settings, &raw_v4));
+        ensure_post_process_defaults(&mut settings);
+        assert!(!settings
+            .post_process_prompts
+            .iter()
+            .any(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID));
+        assert_eq!(settings.post_process_selected_prompt_id, None);
+    }
+
+    #[test]
+    fn upgraded_providers_insert_before_custom() {
+        let mut settings = get_default_settings();
+        settings
+            .post_process_providers
+            .retain(|p| !matches!(p.id.as_str(), "dashscope" | "deepseek" | "siliconflow"));
+        assert!(ensure_post_process_defaults(&mut settings));
+        assert_eq!(
+            settings
+                .post_process_providers
+                .last()
+                .map(|p| p.id.as_str()),
+            Some("custom")
+        );
+        assert!(settings.post_process_provider("dashscope").is_some());
+        assert!(settings.post_process_provider("deepseek").is_some());
+        assert!(settings.post_process_provider("siliconflow").is_some());
     }
 }

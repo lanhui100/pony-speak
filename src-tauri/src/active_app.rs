@@ -4,6 +4,16 @@
 
 use std::path::Path;
 
+/// Returns `true` when `name` refers to this app itself and should be ignored
+/// as a foreground target context.
+pub fn is_self_app_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "handy" | "pony-speak" | "pony_speak" | "pony speak"
+    )
+}
+
 /// Extract a clean application name from an executable path (e.g.
 /// `C:\Program Files\...\Code.exe` -> `Code`).
 pub fn extract_app_name_from_path(path: &str) -> Option<String> {
@@ -18,8 +28,7 @@ pub fn extract_app_name_from_path(path: &str) -> Option<String> {
         .and_then(|s| s.to_str())
         .unwrap_or(file_name)
         .trim();
-    let lower = stem.to_ascii_lowercase();
-    if stem.is_empty() || matches!(lower.as_str(), "handy" | "pony-speak" | "pony_speak") {
+    if stem.is_empty() || is_self_app_name(stem) {
         None
     } else {
         Some(stem.to_string())
@@ -70,12 +79,11 @@ pub fn get_active_app_name() -> Option<String> {
 
     unsafe {
         let hwnd = GetForegroundWindow();
-        if hwnd.0.is_null() {
+        if hwnd.is_invalid() {
             return None;
         }
         let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
+        if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
             return None;
         }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
@@ -98,6 +106,8 @@ pub fn get_active_app_name() -> Option<String> {
     }
 }
 
+/// Must be called on the macOS main thread (`NSWorkspace::frontmostApplication`
+/// is not thread-safe).
 #[cfg(target_os = "macos")]
 pub fn get_active_app_name() -> Option<String> {
     use objc2_app_kit::NSWorkspace;
@@ -106,10 +116,11 @@ pub fn get_active_app_name() -> Option<String> {
     let app = workspace.frontmostApplication()?;
     let name = app.localizedName()?;
     let s = name.to_string();
-    if s.trim().is_empty() {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || is_self_app_name(trimmed) {
         None
     } else {
-        Some(s)
+        Some(trimmed.to_string())
     }
 }
 
@@ -149,5 +160,13 @@ mod tests {
             .unwrap()
             .contains("邮件或文档"));
         assert_eq!(infer_app_style_hint("chrome"), None);
+    }
+
+    #[test]
+    fn ignores_self_app_names() {
+        assert!(super::is_self_app_name("Handy"));
+        assert!(super::is_self_app_name("pony-speak"));
+        assert!(super::is_self_app_name("Pony Speak"));
+        assert_eq!(extract_app_name_from_path(r"C:\Apps\pony-speak.exe"), None);
     }
 }
