@@ -78,7 +78,7 @@ pub struct CapturedAudio {
     pub vad: CaptureVad,
 }
 
-/// One recording's consumer of 16 kHz mono audio from handy-recorder. Runs on
+/// One recording's consumer of 16 kHz mono audio from the recorder crate. Runs on
 /// the recorder's delivery thread, never the real-time audio thread, so it
 /// can run VAD inline. Chunks are exactly one VAD frame long.
 pub struct CaptureSink {

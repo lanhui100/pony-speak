@@ -10,7 +10,7 @@ pub fn is_self_app_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "handy" | "pony-speak" | "pony_speak" | "pony speak"
+        "pony-speak" | "pony_speak" | "pony speak" | "pony"
     )
 }
 
@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn ignores_self_app_names() {
-        assert!(super::is_self_app_name("Handy"));
+        assert!(super::is_self_app_name("Pony Speak"));
         assert!(super::is_self_app_name("pony-speak"));
         assert!(super::is_self_app_name("Pony Speak"));
         assert_eq!(extract_app_name_from_path(r"C:\Apps\pony-speak.exe"), None);

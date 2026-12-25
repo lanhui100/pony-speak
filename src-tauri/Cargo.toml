@@ -1,11 +1,11 @@
 [package]
-name = "handy"
+name = "pony-speak"
 version = "0.10.4"
-description = "Handy"
-authors = ["cjpais"]
+description = "Pony Speak"
+authors = ["Pony Speak contributors"]
 edition = "2021"
 license = "MIT"
-default-run = "handy"
+default-run = "pony-speak"
 
 [profile.dev]
 incremental = true # Compile your binary in smaller steps.
@@ -16,7 +16,7 @@ incremental = true # Compile your binary in smaller steps.
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "handy_app_lib"
+name = "pony_speak_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -54,7 +54,7 @@ env_filter = "0.1.0"
 tokio = { version = "1.43.0", features = ["process"] }
 earshot = "1.2.2"
 enigo = "0.6.1"
-# Feedback sounds. No `recording`: microphone capture is handy-recorder's.
+# Feedback sounds. No `recording`: microphone capture is the recorder crate's.
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "wav", "flac", "mp3", "vorbis"] }
 # Decodes files for transcription. rodio's version, plus the M4A/MP4 (AAC,
 # ALAC) and AIFF support rodio leaves out.
@@ -63,7 +63,7 @@ symphonia = { version = "0.5.5", features = ["aac", "alac", "isomp4", "mp3", "ai
 # Builds libopus from source with cmake. 0.2 is the last for symphonia 0.5;
 # 0.2.3 and older drop 120 ms stereo packets (too small a buffer).
 symphonia-adapter-libopus = "0.2.9"
-# Resamples a decoded file to 16 kHz; the version handy-recorder already uses.
+# Resamples a decoded file to 16 kHz; the version the recorder crate already uses.
 rubato = "5"
 handy-recorder = "0.1.2"
 reqwest = { version = "0.12", features = ["json", "stream", "gzip", "brotli", "deflate"] }
@@ -138,7 +138,7 @@ winreg = "0.55"
 # buys nothing on ARM — ALL_VARIANTS is an x86 concept, so a DL build there is
 # just a single portable CPU module shipped as a DLL. So ARM links transcribe-cpp
 # STATICALLY (no features = static CPU-only): the one CPU backend is compiled into
-# handy.exe and we ship zero DLLs, which sidesteps the installer's per-DLL
+# pony-speak.exe and we ship zero DLLs, which sidesteps the installer's per-DLL
 # signtool verify entirely. CI pins -DGGML_NATIVE=OFF (see build.yml) so the
 # static build targets a portable ARM baseline, not the build runner's CPU.
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
@@ -197,10 +197,10 @@ transcribe-cpp = { version = "0.6.0", default-features = false, features = [
 # tao #1231 (removed window subclassing), which left the thread event target's
 # WNDPROC falling through to DefSubclassProc. On a no-longer-subclassed window
 # that returns 0, so WM_QUERYENDSESSION answered FALSE and vetoed Windows
-# shutdown (Handy #1710). `handy` = 07f3742b + cherry-picks of:
+# shutdown (Pony Speak #1710). `pony-speak` = 07f3742b + cherry-picks of:
 # - tao #1274 (DefSubclassProc → DefWindowProcW)
 # - tao #1264 and #1302 (don't hold the window state lock across the Explorer
-#   call on TaskbarCreated, which froze the UI thread at login, Handy #2673)
+#   call on TaskbarCreated, which froze the UI thread at login, Pony Speak #2673)
 # All are in tao 0.37, so the patch can go once we move to tauri 2.12.
 #
 # tao-macros must be patched to the SAME rev even though nothing here depends on
