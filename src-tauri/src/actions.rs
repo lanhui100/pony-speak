@@ -131,6 +131,11 @@ pub trait ShortcutAction: Send + Sync {
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
 }
 
+/// Foreground application captured when recording starts, so switching windows
+/// during ASR transcription does not corrupt the app-context tone hint.
+static LAST_ACTIVE_APP: Lazy<std::sync::Mutex<Option<String>>> =
+    Lazy::new(|| std::sync::Mutex::new(None));
+
 // Transcribe Action
 struct TranscribeAction {
     post_process: bool,
@@ -157,10 +162,141 @@ fn strip_think_block(s: &str) -> &str {
     s
 }
 
-/// Build a system prompt from the user's prompt template.
-/// Removes `${output}` placeholder since the transcription is sent as the user message.
-fn build_system_prompt(prompt_template: &str) -> String {
-    prompt_template.replace("${output}", "").trim().to_string()
+const CUSTOM_WORDS_PLACEHOLDER: &str = "${custom_words}";
+const ACTIVE_APP_PLACEHOLDER: &str = "${active_app}";
+
+/// Format non-empty custom words into a comma-separated string.
+fn format_custom_words_list(custom_words: &[String]) -> Option<String> {
+    let words: Vec<&str> = custom_words
+        .iter()
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.is_empty() {
+        None
+    } else {
+        Some(words.join(", "))
+    }
+}
+
+/// Inject `custom_words` and optional foreground `active_app` context into a
+/// prompt template. Supports explicit `${custom_words}` / `${active_app}`
+/// placeholders and appends concise hints when placeholders are absent.
+fn apply_prompt_context(prompt: &str, custom_words: &[String], active_app: Option<&str>) -> String {
+    let mut out = prompt.to_string();
+
+    let words_list = format_custom_words_list(custom_words);
+    if out.contains(CUSTOM_WORDS_PLACEHOLDER) {
+        out = out.replace(
+            CUSTOM_WORDS_PLACEHOLDER,
+            words_list.as_deref().unwrap_or(""),
+        );
+    } else if let Some(list) = words_list {
+        out = format!(
+            "{}\n\nCustom vocabulary (preserve these exact spellings when matching homophones or similar terms): {}",
+            out.trim(),
+            list
+        );
+    }
+
+    let app_name = active_app.map(str::trim).filter(|s| !s.is_empty());
+    if out.contains(ACTIVE_APP_PLACEHOLDER) {
+        out = out.replace(ACTIVE_APP_PLACEHOLDER, app_name.unwrap_or(""));
+    } else if let Some(app) = app_name {
+        if let Some(style_hint) = crate::active_app::infer_app_style_hint(app) {
+            out = format!("{}\n\n应用上下文（{}）：{}", out.trim(), app, style_hint);
+        }
+    }
+
+    out.trim().to_string()
+}
+
+/// Remove an empty `<transcript>...</transcript>` wrapper left behind when
+/// `${output}` is stripped for structured-output system prompts.
+fn strip_empty_transcript_wrapper(prompt: &str) -> String {
+    let mut result = prompt.to_string();
+    while let Some(start) = result.find("<transcript>") {
+        let after_open = start + "<transcript>".len();
+        if let Some(rel_end) = result[after_open..].find("</transcript>") {
+            let inner = &result[after_open..after_open + rel_end];
+            if inner.trim().is_empty() {
+                let end = after_open + rel_end + "</transcript>".len();
+                result.replace_range(start..end, "");
+                continue;
+            }
+        }
+        break;
+    }
+    result
+}
+
+/// Wrap raw transcription safely in `<transcript>` tags for structured-output
+/// user messages, neutralizing any literal closing tag to prevent injection.
+fn wrap_user_transcript(transcription: &str) -> String {
+    let safe = transcription.replace("</transcript>", "");
+    format!("<transcript>\n{safe}\n</transcript>")
+}
+
+/// Build a system prompt from the user's prompt template, custom words, and active app.
+/// Removes `${output}` (and any now-empty `<transcript>` wrapper) since the
+/// transcription is sent as the user message.
+fn build_system_prompt(
+    prompt_template: &str,
+    custom_words: &[String],
+    active_app: Option<&str>,
+) -> String {
+    let stripped = strip_empty_transcript_wrapper(&prompt_template.replace("${output}", ""));
+    apply_prompt_context(&stripped, custom_words, active_app)
+}
+
+/// Build the legacy user prompt by substituting `${output}` and injecting context
+/// without allowing injected vocabulary or app names to trigger secondary `${output}` expansion.
+fn build_legacy_prompt(
+    prompt_template: &str,
+    transcription: &str,
+    custom_words: &[String],
+    active_app: Option<&str>,
+) -> String {
+    let safe_words: Vec<String> = custom_words
+        .iter()
+        .map(|w| w.replace("${output}", ""))
+        .collect();
+    let safe_app = active_app.map(|a| a.replace("${output}", ""));
+    let with_context = apply_prompt_context(prompt_template, &safe_words, safe_app.as_deref());
+    with_context.replace("${output}", transcription)
+}
+
+/// Returns `true` when LLM post-processing is enabled and ready to run on the
+/// main shortcut without failing due to missing credentials or model config.
+fn is_post_process_ready(settings: &AppSettings) -> bool {
+    if !settings.post_process_enabled {
+        return false;
+    }
+    let Some(provider) = settings.active_post_process_provider() else {
+        return false;
+    };
+    let has_model = settings
+        .post_process_models
+        .get(&provider.id)
+        .is_some_and(|m| !m.trim().is_empty());
+    if !has_model {
+        return false;
+    }
+    let has_prompt = settings
+        .post_process_selected_prompt_id
+        .as_ref()
+        .and_then(|id| settings.post_process_prompts.iter().find(|p| &p.id == id))
+        .is_some_and(|p| !p.prompt.trim().is_empty());
+    if !has_prompt {
+        return false;
+    }
+    if provider.id == "custom" || provider.id == APPLE_INTELLIGENCE_PROVIDER_ID {
+        return true;
+    }
+    settings
+        .post_process_api_keys
+        .get(&provider.id)
+        .is_some_and(|k| !k.trim().is_empty())
 }
 
 /// Returns `true` when a transcription has no meaningful content to
@@ -221,6 +357,7 @@ enum PostProcessOutcome {
 async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
+    active_app: Option<&str>,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -291,13 +428,16 @@ async fn post_process_transcription(
     // Ask these providers to skip reasoning/thinking — post-processing rarely
     // benefits from it and it adds seconds of latency. llm_client picks the
     // field the endpoint understands and retries without it if rejected.
-    let disable_reasoning = matches!(provider.id.as_str(), "custom" | "openrouter");
+    let disable_reasoning = matches!(
+        provider.id.as_str(),
+        "custom" | "openrouter" | "dashscope" | "siliconflow"
+    );
 
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
 
-        let system_prompt = build_system_prompt(&prompt);
-        let user_content = transcription.to_string();
+        let system_prompt = build_system_prompt(&prompt, &settings.custom_words, active_app);
+        let user_content = wrap_user_transcript(transcription);
 
         // Handle Apple Intelligence separately since it uses native Swift APIs
         if provider.id == APPLE_INTELLIGENCE_PROVIDER_ID {
@@ -411,7 +551,8 @@ async fn post_process_transcription(
     }
 
     // Legacy mode: Replace ${output} variable in the prompt with the actual text
-    let processed_prompt = prompt.replace("${output}", transcription);
+    let processed_prompt =
+        build_legacy_prompt(&prompt, transcription, &settings.custom_words, active_app);
     debug!("Processed prompt length: {} chars", processed_prompt.len());
 
     match crate::llm_client::send_chat_completion(
@@ -467,10 +608,15 @@ pub(crate) async fn process_transcription_output(
     let mut post_process_failed = false;
 
     if post_process {
+        let active_app = LAST_ACTIVE_APP
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .or_else(crate::active_app::get_active_app_name);
         // A reply that's blank once cleaned is no better than none.
         let outcome = match tokio::time::timeout(
             POST_PROCESS_TIMEOUT,
-            post_process_transcription(&settings, &final_text),
+            post_process_transcription(&settings, &final_text, active_app.as_deref()),
         )
         .await
         {
@@ -517,6 +663,9 @@ impl ShortcutAction for TranscribeAction {
     fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
+        if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
+            *guard = crate::active_app::get_active_app_name();
+        }
 
         // Load model in the background
         let tm = app.state::<Arc<TranscriptionManager>>();
@@ -831,7 +980,9 @@ impl ShortcutAction for TranscribeAction {
                                 utils::redact_text(&transcription)
                             );
 
-                            if post_process {
+                            let effective_post_process =
+                                post_process || is_post_process_ready(&get_settings(&ah));
+                            if effective_post_process {
                                 if use_streaming_overlay {
                                     tm.emit_stream_working(StreamWorkKind::Polishing);
                                 } else {
@@ -839,7 +990,11 @@ impl ShortcutAction for TranscribeAction {
                                 }
                             }
                             let Some(processed) = complete_unless_cancelled(
-                                process_transcription_output(&ah, &transcription, post_process),
+                                process_transcription_output(
+                                    &ah,
+                                    &transcription,
+                                    effective_post_process,
+                                ),
                                 || rm.was_cancelled_since(cancel_generation),
                             )
                             .await
@@ -862,7 +1017,7 @@ impl ShortcutAction for TranscribeAction {
                                 if let Err(err) = hm.save_entry(
                                     file_name,
                                     transcription,
-                                    post_process,
+                                    effective_post_process,
                                     processed.post_processed_text.clone(),
                                     processed.post_process_prompt.clone(),
                                     language,
@@ -1113,7 +1268,8 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
 #[cfg(test)]
 mod tests {
     use super::{
-        complete_unless_cancelled, is_blank_transcription, non_blank_post_processed_text,
+        build_legacy_prompt, build_system_prompt, complete_unless_cancelled,
+        is_blank_transcription, is_post_process_ready, non_blank_post_processed_text,
         post_process_transcription, should_use_streaming_overlay, strip_invisible_chars,
         strip_think_block, PostProcessOutcome,
     };
@@ -1164,7 +1320,7 @@ mod tests {
     }
 
     fn run_post_process(settings: &AppSettings, transcription: &str) -> PostProcessOutcome {
-        tauri::async_runtime::block_on(post_process_transcription(settings, transcription))
+        tauri::async_runtime::block_on(post_process_transcription(settings, transcription, None))
     }
 
     #[test]
@@ -1303,5 +1459,55 @@ mod tests {
         assert!(!should_use_streaming_overlay(OverlayStyle::Live, false));
         assert!(!should_use_streaming_overlay(OverlayStyle::Minimal, true));
         assert!(!should_use_streaming_overlay(OverlayStyle::None, true));
+    }
+
+    #[test]
+    fn custom_words_and_active_app_are_injected_into_prompts() {
+        let words = vec![
+            "Pony Speak".to_string(),
+            "SenseVoice".to_string(),
+            " ".to_string(),
+        ];
+        let template = "<transcript>\n${output}\n</transcript>\nClean it.";
+
+        let sys = build_system_prompt(template, &words, Some("WeChat"));
+        assert!(!sys.contains("${output}"));
+        assert!(!sys.contains("<transcript>"));
+        assert!(sys.contains("Pony Speak, SenseVoice"));
+        assert!(sys.contains("WeChat"));
+        assert!(sys.contains("即时通讯"));
+
+        let legacy = build_legacy_prompt(template, "原始文本", &words, Some("Code"));
+        assert!(legacy.contains("原始文本"));
+        assert!(legacy.contains("Pony Speak, SenseVoice"));
+        assert!(legacy.contains("代码编辑器"));
+
+        // Explicit placeholders replace in-place without duplicating
+        let tpl_with_placeholder = "App: ${active_app} | Vocab: ${custom_words}\n${output}";
+        let sys_ph = build_system_prompt(tpl_with_placeholder, &words, Some("Outlook"));
+        assert_eq!(sys_ph, "App: Outlook | Vocab: Pony Speak, SenseVoice");
+
+        // Empty custom_words & unknown app add nothing extra
+        let empty_sys = build_system_prompt(template, &[], Some("chrome"));
+        assert!(!empty_sys.contains("Custom vocabulary"));
+        assert!(!empty_sys.contains("应用上下文"));
+    }
+
+    #[test]
+    fn post_process_ready_requires_credentials_for_cloud_providers() {
+        let mut settings = get_default_settings();
+        settings.post_process_provider_id = "dashscope".to_string();
+        // Default has model + prompt, but no API key yet -> not ready
+        assert!(!is_post_process_ready(&settings));
+
+        // Once API key is set -> ready for smart auto post-processing
+        settings
+            .post_process_api_keys
+            .insert("dashscope".to_string(), "sk-test".to_string());
+        assert!(is_post_process_ready(&settings));
+
+        // Turning off post_process_enabled disables it immediately
+        settings.post_process_enabled = false;
+        assert!(!is_post_process_ready(&settings));
     }
 }
