@@ -148,7 +148,7 @@ body {
     ),
     radial-gradient(
       700px 520px at 10% 110%,
-      rgba(230, 0, 18, 0.03) 0%,
+      rgba(201, 74, 56, 0.03) 0%,
       transparent 60%
     ),
     var(--color-background);

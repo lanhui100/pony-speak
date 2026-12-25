@@ -4,7 +4,7 @@
   --s-font: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   /* Pure pitch-black capsule surface with restrained, dimmed Leica crimson waveform */
   --s-surface: #050506;
-  --s-accent: #ad0b17;
+  --s-accent: #c94a38;
   --s-accent-soft: color-mix(in srgb, var(--s-accent) 24%, transparent);
   --s-muted: var(--color-ink-2);
   --s-faint: var(--color-ink-3);
@@ -23,7 +23,7 @@
 /* No color-mix() in old WebKit; see the fallback in theme.css. */
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
   :root {
-    --s-accent-soft: rgba(173, 11, 23, 0.24);
+    --s-accent-soft: rgba(201, 74, 56, 0.24);
   }
 }
 

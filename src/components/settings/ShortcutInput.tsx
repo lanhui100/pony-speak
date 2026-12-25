@@ -1,8 +1,8 @@
 import React, { useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { formatKeyCombination } from "../../lib/utils/keyboard";
 import { ResetButton } from "../ui/ResetButton";
 import { SettingContainer } from "../ui/SettingContainer";
+import { CapturedKeys, Keycaps } from "../shared/Keycaps";
 import { useSettings } from "../../hooks/useSettings";
 import { useOsType } from "../../hooks/useOsType";
 import { useShortcutCapture } from "../../hooks/useShortcutCapture";
@@ -38,7 +38,6 @@ export const ShortcutInput: React.FC<ShortcutInputProps> = ({
 
   usePressAway(capturing, shortcutRef, cancel);
 
-  // If still loading, show loading state
   if (isLoading) {
     return (
       <SettingContainer
@@ -54,7 +53,6 @@ export const ShortcutInput: React.FC<ShortcutInputProps> = ({
     );
   }
 
-  // If no bindings are loaded, show empty state
   if (Object.keys(bindings).length === 0) {
     return (
       <SettingContainer
@@ -86,7 +84,6 @@ export const ShortcutInput: React.FC<ShortcutInputProps> = ({
     );
   }
 
-  // Get translated name and description for the binding
   const translatedName = t(
     `settings.general.shortcut.bindings.${shortcutId}.name`,
     binding.name,
@@ -107,21 +104,28 @@ export const ShortcutInput: React.FC<ShortcutInputProps> = ({
     >
       <div className="flex items-center space-x-1.5">
         {capturing ? (
-          <div
-            ref={shortcutRef}
-            className="px-3 py-1.5 text-sm font-medium bg-logo-primary/20 text-text ring-1 ring-logo-primary/60 rounded-xl transition-all duration-150"
-          >
-            {partial
-              ? formatKeyCombination(partial, osType)
-              : t("settings.general.shortcut.pressKeys")}
+          <div ref={shortcutRef} className="inline-flex items-center">
+            <CapturedKeys
+              partial={partial}
+              osType={osType}
+              size="sm"
+              slotLabel={t("settings.general.shortcut.pressKeys")}
+            />
           </div>
         ) : (
-          <div
-            className="px-3 py-1.5 text-sm font-medium bg-surface-control hover:bg-surface-control-hover text-text rounded-xl cursor-pointer transition-all duration-150"
+          <button
+            type="button"
+            className="group/keycaps inline-flex items-center cursor-pointer focus:outline-none rounded-lg"
             onClick={start}
+            disabled={disabled}
           >
-            {formatKeyCombination(binding.current_binding, osType)}
-          </div>
+            <Keycaps
+              binding={binding.current_binding}
+              osType={osType}
+              size="sm"
+              lift
+            />
+          </button>
         )}
         <ResetButton
           ariaLabel={t("common.resetSetting", { setting: translatedName })}

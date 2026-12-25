@@ -15,20 +15,20 @@ interface KeycapsProps {
   size?: "sm" | "screen" | "line";
   /** Draw every key as held down. */
   pressed?: boolean;
-  /** A combination still being captured: dashed, no drop. */
+  /** A combination still being captured. */
   partial?: boolean;
-  /** Raise the keys on hover/focus of a parent `group/keycaps` control. */
+  /** Subtle highlight on hover/focus of a parent `group/keycaps` control. */
   lift?: boolean;
   className?: string;
 }
 
 const SIZES = {
-  sm: "h-[30px] min-w-[30px] px-[9px] rounded-[7px] text-small",
-  screen: "h-[24px] min-w-[24px] px-[7px] rounded-[6px] text-[11px]",
-  line: "h-[25px] min-w-[25px] px-[7px] rounded-[6px] text-[13px]",
+  sm: "h-[28px] min-w-[28px] px-[10px] rounded-[8px] text-[12.5px]",
+  screen: "h-[22px] min-w-[22px] px-[7px] rounded-[6px] text-[11px]",
+  line: "h-[24px] min-w-[24px] px-[8px] rounded-[7px] text-[12px]",
 };
 
-/** A shortcut binding drawn as physical keycaps. */
+/** A shortcut binding drawn as minimal, flat dark tonal keycaps. */
 export const Keycaps: React.FC<KeycapsProps> = ({
   binding,
   osType,
@@ -40,18 +40,18 @@ export const Keycaps: React.FC<KeycapsProps> = ({
 }) => {
   const labels = keycapLabels(binding, osType);
   const state = pressed
-    ? "translate-y-[3px] shadow-none bg-plum text-background border-plum"
+    ? "bg-logo-primary text-white scale-[0.97]"
     : partial
-      ? "translate-y-[3px] shadow-none border-dashed bg-background text-plum border-plum"
-      : `shadow-[0_3px_0_0_var(--color-plum)] bg-background text-plum border-plum ${
+      ? "bg-logo-primary/20 text-text ring-1 ring-logo-primary/50"
+      : `bg-surface-control text-text/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
           lift
-            ? "group-hover/keycaps:-translate-y-[2px] group-hover/keycaps:shadow-[0_5px_0_0_var(--color-plum)] group-focus-visible/keycaps:-translate-y-[2px] group-focus-visible/keycaps:shadow-[0_5px_0_0_var(--color-plum)]"
+            ? "group-hover/keycaps:bg-surface-control-hover group-focus-visible/keycaps:bg-surface-control-hover"
             : ""
         }`;
 
   return (
     <span
-      className={`inline-flex items-center gap-[4px] align-middle ${className}`}
+      className={`inline-flex items-center gap-[5px] align-middle ${className}`}
       role="img"
       aria-label={keycapLabel(binding, osType)}
     >
@@ -59,7 +59,7 @@ export const Keycaps: React.FC<KeycapsProps> = ({
         <span
           key={i}
           aria-hidden="true"
-          className={`relative inline-flex items-center justify-center border font-display font-semibold leading-none select-none transition-[transform,box-shadow,background-color] duration-[70ms] ease-out ${SIZES[size]} ${state}`}
+          className={`relative inline-flex items-center justify-center font-ui font-medium tracking-[0.01em] leading-none select-none transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] ${SIZES[size]} ${state}`}
         >
           {label}
         </span>
@@ -69,8 +69,8 @@ export const Keycaps: React.FC<KeycapsProps> = ({
 };
 
 const SLOT_SIZES = {
-  sm: "h-[30px] min-w-[88px] px-[9px] rounded-[7px] text-small",
-  line: "h-[25px] min-w-[64px] px-[8px] rounded-[6px] text-[13px]",
+  sm: "h-[28px] min-w-[88px] px-[10px] rounded-[8px] text-[12.5px]",
+  line: "h-[24px] min-w-[64px] px-[8px] rounded-[7px] text-[12px]",
 };
 
 /** Placeholder key shown while a shortcut is being captured. */
@@ -80,7 +80,7 @@ export const KeySlot: React.FC<
   <span
     aria-hidden={children ? undefined : true}
     {...rest}
-    className={`inline-flex translate-y-[3px] items-center justify-center whitespace-nowrap border border-dashed border-plum-pick font-display font-semibold leading-none text-ink-2 animate-key-slot motion-reduce:animate-none ${SLOT_SIZES[size]} ${className}`}
+    className={`inline-flex items-center justify-center whitespace-nowrap bg-surface-control ring-1 ring-white/15 font-ui font-medium leading-none text-ink-2 transition-colors duration-200 ${SLOT_SIZES[size]} ${className}`}
   >
     {children}
   </span>
@@ -92,7 +92,7 @@ export const captureHintKey = (partial: string) =>
     ? "onboarding.demo.addKey"
     : "onboarding.demo.pressKeys";
 
-/** While capturing: the keys pressed so far, dashed, or an empty slot before any. */
+/** While capturing: the keys pressed so far, or an empty slot before any. */
 export const CapturedKeys: React.FC<{
   partial: string;
   osType: OSType;
