@@ -11,7 +11,7 @@ interface PonySpeakMarkProps extends React.SVGProps<SVGSVGElement> {
 /**
  * Pony Speak — "Acoustic Mane" (声波骏影)
  * 8 uniform parallel vertical acoustic bars carving a sculptural horse-head silhouette.
- * Only the 5th bar (forming the pointed ear) carries the signature Leica crimson (#E60012).
+ * Only the 5th bar (forming the pointed ear) carries the restrained Leica crimson (#C94A38).
  */
 export const PonySpeakMark: React.FC<PonySpeakMarkProps> = ({
   width,
@@ -23,7 +23,7 @@ export const PonySpeakMark: React.FC<PonySpeakMarkProps> = ({
 }) => {
   const w = width ?? size;
   const h = height ?? size;
-  const earFill = monochrome ? "currentColor" : "#E60012";
+  const earFill = monochrome ? "currentColor" : "#C94A38";
 
   return (
     <svg
@@ -44,7 +44,7 @@ export const PonySpeakMark: React.FC<PonySpeakMarkProps> = ({
       <path d="M33 22 L39 18.5 L39 81.5 L33 78.5 Z" fill="currentColor" />
       {/* Bar 4 — full vertical neck core */}
       <path d="M43.5 17 L49.5 16 L49.5 84 L43.5 83.2 Z" fill="currentColor" />
-      {/* Bar 5 — signature crimson pointed ear & cheek + lower throat */}
+      {/* Bar 5 — signature dimmed crimson pointed ear + lower throat */}
       <path d="M54 14 L60 7 L60 55 L54 52.5 Z" fill={earFill} />
       <path d="M54 67 L60 76 L60 84 L54 84 Z" fill="currentColor" />
       {/* Bar 6 — forehead slope */}

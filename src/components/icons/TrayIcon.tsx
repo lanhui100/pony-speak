@@ -16,7 +16,7 @@ const TrayIcon = ({
     <PonySpeakMark
       size={size}
       monochrome={state === "idle"}
-      className={`${state === "recording" ? "text-[#E60012]" : "text-current"} ${className}`}
+      className={`${state === "recording" ? "text-[#C94A38]" : "text-current"} ${className}`}
     />
   );
 };

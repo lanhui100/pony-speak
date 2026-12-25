@@ -1,5 +1,5 @@
 /* Pony Speak Colors: dark-only obsidian frosted glass palette.
- * Pure Leica crimson (#E60012) is reserved for active recording states,
+ * Restrained dimmed Leica crimson (#C94A38) is reserved for active recording states,
  * primary actions, and the voice capsule waveform. Surfaces separate via
  * tonal luminance and backdrop blur rather than hairline borders.
  *
@@ -17,15 +17,15 @@
   --color-surface-control: rgba(255, 255, 255, 0.06);
   --color-surface-control-hover: rgba(255, 255, 255, 0.11);
 
-  /* Brand accent: pure Leica crimson */
-  --color-logo-primary: #e60012;
-  --color-background-ui: #e60012;
+  /* Brand accent: restrained dimmed Leica crimson */
+  --color-logo-primary: #c94a38;
+  --color-background-ui: #c94a38;
   --color-mid-gray: #84848e;
 
   /* Status colors */
-  --color-warning: #f59e0b;
-  --color-error: #ef4444;
-  --color-moss: #34d399;
+  --color-warning: #d98a1c;
+  --color-error: #c93b3b;
+  --color-moss: #2ea87e;
 
   /* Monochrome ink for keycaps and picked items */
   --color-plum: var(--color-text);
@@ -90,11 +90,11 @@
   :root {
     --color-demo-window: #19191c;
     --demo-wallpaper:
-      radial-gradient(110% 80% at 90% 105%, #330e14 0%, transparent 60%),
+      radial-gradient(110% 80% at 90% 105%, #2f1a1b 0%, transparent 60%),
       radial-gradient(90% 80% at 5% -5%, #1f1f23 0%, transparent 62%), #0e0e12;
-    --color-moss-wash: #122923;
-    --color-warning-wash: #2d210f;
-    --color-error-wash: #2d1517;
+    --color-moss-wash: #12231f;
+    --color-warning-wash: #2a1f12;
+    --color-error-wash: #271416;
     --color-ink-2: rgba(245, 245, 247, 0.62);
     --color-line-strong: rgba(245, 245, 247, 0.14);
     --color-line: rgba(245, 245, 247, 0.06);
