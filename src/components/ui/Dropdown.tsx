@@ -53,10 +53,10 @@ export const Dropdown: React.FC<DropdownProps> = ({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // The trigger's hover; in the menu, hover is grey so it never looks chosen.
-  const hover =
-    tone === "neutral" ? "hover:bg-wash" : "hover:bg-logo-primary/10";
-  const chosen = tone === "neutral" ? "bg-line" : "bg-logo-primary/15";
+  const chosen =
+    tone === "neutral"
+      ? "bg-surface-control-hover text-text"
+      : "bg-white/[0.1] text-text";
 
   const selectedOption = options.find(
     (option) => option.value === selectedValue,
@@ -90,10 +90,10 @@ export const Dropdown: React.FC<DropdownProps> = ({
       <button
         type="button"
         ref={triggerRef}
-        className={`px-2 py-[5px] text-sm font-semibold bg-wash border border-line-strong rounded-md min-w-[200px] w-full text-start grid grid-cols-[1fr_auto] gap-2 items-center transition-all duration-150 ${
+        className={`px-3 py-[6px] text-sm font-medium bg-surface-control text-text rounded-xl min-w-[200px] w-full text-start grid grid-cols-[1fr_auto] gap-2 items-center transition-all duration-150 ${
           disabled
             ? "opacity-50 cursor-not-allowed"
-            : `${hover} cursor-pointer ${tone === "neutral" ? "hover:border-ink-3" : "hover:border-logo-primary"}`
+            : "hover:bg-surface-control-hover cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/25"
         }`}
         onClick={handleToggle}
         disabled={disabled}
@@ -101,7 +101,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
       >
         <span className="truncate">{selectedOption?.label || placeholder}</span>
         <svg
-          className={`w-4 h-4 transition-transform duration-200 ${isOpen ? "transform rotate-180" : ""}`}
+          className={`w-4 h-4 text-ink-3 transition-transform duration-200 ${isOpen ? "transform rotate-180" : ""}`}
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"
@@ -116,12 +116,12 @@ export const Dropdown: React.FC<DropdownProps> = ({
       </button>
       {isOpen && !disabled && (
         <div
-          className={`absolute ${placement === "above" ? "bottom-full mb-1" : "top-full mt-1"} bg-background border border-line rounded-lg shadow-lg z-50 max-h-60 overflow-y-auto p-1 ${
+          className={`glass-popover absolute ${placement === "above" ? "bottom-full mb-1.5" : "top-full mt-1.5"} rounded-xl z-50 max-h-60 overflow-y-auto p-1.5 ${
             menuClassName ?? "left-0 right-0"
           }`}
         >
           {options.length === 0 ? (
-            <div className="px-2 py-1.5 text-sm text-ink-3">
+            <div className="px-2.5 py-1.5 text-sm text-ink-3">
               {t("common.noOptionsFound")}
             </div>
           ) : (
@@ -131,9 +131,9 @@ export const Dropdown: React.FC<DropdownProps> = ({
                 <button
                   key={option.value}
                   type="button"
-                  className={`flex w-full items-center gap-2 rounded-md px-2 text-sm text-start transition-colors duration-150 ${
+                  className={`flex w-full items-center gap-2 rounded-lg px-2.5 text-sm text-start transition-colors duration-150 ${
                     option.description ? "py-2" : "py-1.5"
-                  } ${isChosen ? chosen : "hover:bg-wash"} ${
+                  } ${isChosen ? chosen : "hover:bg-surface-control"} ${
                     option.disabled ? "opacity-50 cursor-not-allowed" : ""
                   }`}
                   onClick={() => handleSelect(option.value)}
@@ -154,20 +154,10 @@ export const Dropdown: React.FC<DropdownProps> = ({
                     )}
                   </span>
                   {isChosen && (
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth={2.2}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                    <span
                       aria-hidden="true"
-                      className="shrink-0 text-ink-2"
-                    >
-                      <path d="M5 12.5l4.5 4.5L19 7.5" />
-                    </svg>
+                      className="w-1.5 h-1.5 rounded-full bg-logo-primary shrink-0"
+                    />
                   )}
                 </button>
               );

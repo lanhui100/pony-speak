@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Handy",
+  "productName": "Pony Speak",
   "version": "0.10.4",
   "identifier": "com.pais.handy",
   "build": {

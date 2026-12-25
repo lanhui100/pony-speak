@@ -21,35 +21,31 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const baseClasses =
-    "font-medium rounded-lg border focus:outline-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer";
+    "font-medium rounded-xl focus:outline-none transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer";
 
   const variantClasses = {
     primary:
-      "text-white bg-background-ui border-background-ui hover:bg-background-ui/80 hover:border-background-ui/80 focus:ring-1 focus:ring-background-ui",
+      "text-white bg-background-ui hover:bg-background-ui/90 focus-visible:ring-2 focus-visible:ring-background-ui/50",
     "primary-soft":
-      "text-text bg-logo-primary/20 border-transparent hover:bg-logo-primary/20 focus:ring-1 focus:ring-logo-primary",
+      "text-text bg-logo-primary/18 hover:bg-logo-primary/26 focus-visible:ring-1 focus-visible:ring-logo-primary/50",
     secondary:
-      "bg-wash border-line hover:bg-logo-primary/20 hover:border-logo-primary focus:outline-none",
-    // For screens where secondary's grey fill reads as disabled (onboarding)
+      "text-text bg-surface-control hover:bg-surface-control-hover focus-visible:ring-1 focus-visible:ring-white/25",
     outline:
-      "text-text bg-background border-line-strong hover:border-plum focus-visible:ring-1 focus-visible:ring-logo-primary",
-    // Secondary's neutral resting look, but hover/focus use the semantic
-    // --color-warning token (theme.css) instead of the pink accent — for
-    // buttons sitting on warning surfaces like SecureInputWarning
+      "text-text bg-surface-control hover:bg-surface-control-hover focus-visible:ring-1 focus-visible:ring-white/30",
     warning:
-      "text-text bg-wash border-line hover:bg-warning-wash hover:border-warning focus:ring-1 focus:ring-warning",
+      "text-text bg-surface-control hover:bg-warning-wash focus-visible:ring-1 focus-visible:ring-warning/50",
     danger:
-      "text-background bg-error border-error hover:bg-error/80 hover:border-error/80 focus:ring-1 focus:ring-error",
+      "text-white bg-error hover:bg-error/85 focus-visible:ring-1 focus-visible:ring-error/50",
     "danger-ghost":
-      "text-error border-transparent hover:bg-error-wash focus:bg-error-wash",
+      "text-error bg-transparent hover:bg-error-wash focus-visible:bg-error-wash",
     ghost:
-      "text-current border-transparent hover:bg-wash hover:border-logo-primary focus:bg-line",
+      "text-current bg-transparent hover:bg-surface-control focus-visible:bg-surface-control-hover",
   };
 
   const sizeClasses = {
-    sm: "px-2 py-1 text-xs",
-    md: "px-4 py-[5px] text-sm",
-    lg: "px-4 py-2 text-base",
+    sm: "px-2.5 py-1 text-xs",
+    md: "px-4 py-[6px] text-sm",
+    lg: "px-5 py-2.5 text-base",
   };
 
   return (
