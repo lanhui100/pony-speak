@@ -39,33 +39,29 @@ type NonCreatableProps = {
 
 export type SelectProps = BaseProps & (CreatableProps | NonCreatableProps);
 
-const baseBackground = "var(--color-wash)";
-const hoverBackground =
-  "color-mix(in srgb, var(--color-logo-primary) 10%, transparent)";
-const focusBackground =
-  "color-mix(in srgb, var(--color-logo-primary) 20%, transparent)";
-const neutralBorder = "var(--color-line-strong)";
+const baseBackground = "var(--color-surface-control)";
+const hoverBackground = "var(--color-surface-control-hover)";
+const focusBackground = "rgba(255, 255, 255, 0.12)";
 
 const selectStyles: StylesConfig<SelectOption, false> = {
   control: (base, state) => ({
     ...base,
-    minHeight: 40,
-    borderRadius: 6,
-    borderColor: state.isFocused ? "var(--color-logo-primary)" : neutralBorder,
-    boxShadow: state.isFocused ? "0 0 0 1px var(--color-logo-primary)" : "none",
+    minHeight: 38,
+    borderRadius: 12,
+    border: "none",
+    boxShadow: state.isFocused ? "0 0 0 1px rgba(255, 255, 255, 0.24)" : "none",
     backgroundColor: state.isFocused ? focusBackground : baseBackground,
     fontSize: "0.875rem",
     color: "var(--color-text)",
     transition: "all 150ms ease",
     ":hover": {
-      borderColor: "var(--color-logo-primary)",
       backgroundColor: hoverBackground,
     },
   }),
   valueContainer: (base) => ({
     ...base,
-    paddingInline: 10,
-    paddingBlock: 6,
+    paddingInline: 12,
+    paddingBlock: 5,
   }),
   input: (base) => ({
     ...base,
@@ -77,28 +73,35 @@ const selectStyles: StylesConfig<SelectOption, false> = {
   }),
   dropdownIndicator: (base, state) => ({
     ...base,
-    color: state.isFocused ? "var(--color-logo-primary)" : "var(--color-ink-3)",
+    color: state.isFocused ? "var(--color-text)" : "var(--color-ink-3)",
     ":hover": {
-      color: "var(--color-logo-primary)",
+      color: "var(--color-text)",
     },
   }),
   clearIndicator: (base) => ({
     ...base,
     color: "var(--color-ink-3)",
     ":hover": {
-      color: "var(--color-logo-primary)",
+      color: "var(--color-text)",
     },
+  }),
+  indicatorSeparator: () => ({
+    display: "none",
   }),
   menu: (provided) => ({
     ...provided,
     zIndex: 30,
-    backgroundColor: "var(--color-background)",
+    backgroundColor: "rgba(24, 24, 30, 0.96)",
+    backdropFilter: "blur(24px)",
     color: "var(--color-text)",
-    border: "1px solid var(--color-line)",
-    boxShadow: "0 10px 30px rgba(15, 15, 15, 0.2)",
+    border: "none",
+    borderRadius: 12,
+    padding: 4,
+    boxShadow: "0 18px 40px -10px rgba(0, 0, 0, 0.72)",
   }),
   option: (base, state) => ({
     ...base,
+    borderRadius: 8,
     backgroundColor: state.isSelected
       ? focusBackground
       : state.isFocused

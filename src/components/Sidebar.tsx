@@ -1,8 +1,15 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Cog, FlaskConical, History, Info, Sparkles, Cpu } from "lucide-react";
-import PonySpeakTextLogo from "./icons/PonySpeakTextLogo";
-import AppMark from "./icons/AppMark";
+import {
+  Cog,
+  FlaskConical,
+  History,
+  Info,
+  Sparkles,
+  Cpu,
+  SlidersHorizontal,
+} from "lucide-react";
+import PonySpeakWordmark from "./icons/PonySpeakWordmark";
 import { useSettings } from "../hooks/useSettings";
 import {
   GeneralSettings,
@@ -34,7 +41,7 @@ interface SectionConfig {
 export const SECTIONS_CONFIG = {
   general: {
     labelKey: "sidebar.general",
-    icon: AppMark,
+    icon: SlidersHorizontal,
     component: GeneralSettings,
     enabled: () => true,
   },
@@ -93,34 +100,53 @@ export const Sidebar: React.FC<SidebarProps> = ({
     .map(([id, config]) => ({ id: id as SidebarSection, ...config }));
 
   return (
-    <div className="flex flex-col w-40 h-full border-e border-line items-center px-2">
-      <PonySpeakTextLogo width={120} className="m-4" />
-      <div className="flex flex-col w-full items-center gap-1 pt-2 border-t border-line">
+    <aside className="glass-sidebar flex flex-col w-48 shrink-0 h-full px-3 py-5 select-none">
+      <div className="px-2 pb-6">
+        <PonySpeakWordmark height={24} />
+      </div>
+      <nav className="flex flex-col w-full gap-1">
         {availableSections.map((section) => {
           const Icon = section.icon;
           const isActive = activeSection === section.id;
 
           return (
-            <div
+            <button
               key={section.id}
-              className={`flex gap-2 items-center p-2 w-full rounded-lg cursor-pointer transition-colors ${
-                isActive
-                  ? "bg-logo-primary/80"
-                  : "hover:bg-line hover:opacity-100 opacity-85"
-              }`}
+              type="button"
               onClick={() => onSectionChange(section.id)}
+              className={`group flex items-center justify-between gap-2.5 px-3 py-2.5 w-full rounded-xl cursor-pointer text-start transition-all duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isActive
+                  ? "bg-surface-elevated text-text"
+                  : "text-ink-2 hover:text-text hover:bg-surface-control"
+              }`}
             >
-              <Icon width={24} height={24} className="shrink-0" />
-              <p
-                className="text-sm font-medium truncate"
-                title={t(section.labelKey)}
-              >
-                {t(section.labelKey)}
-              </p>
-            </div>
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon
+                  size={17}
+                  strokeWidth={isActive ? 2 : 1.75}
+                  className={`shrink-0 transition-colors duration-180 ${
+                    isActive
+                      ? "text-text"
+                      : "text-ink-3 group-hover:text-text"
+                  }`}
+                />
+                <span
+                  className="text-[13.5px] font-medium truncate tracking-[-0.005em]"
+                  title={t(section.labelKey)}
+                >
+                  {t(section.labelKey)}
+                </span>
+              </span>
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-logo-primary shrink-0"
+                />
+              )}
+            </button>
           );
         })}
-      </div>
-    </div>
+      </nav>
+    </aside>
   );
 };

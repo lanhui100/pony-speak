@@ -11,15 +11,15 @@ export const Input: React.FC<InputProps> = ({
   ...props
 }) => {
   const baseClasses =
-    "px-2 py-1 text-sm font-semibold bg-wash border border-line-strong rounded-md text-start transition-all duration-150";
+    "px-2.5 py-1.5 text-sm font-medium bg-surface-control text-text placeholder:text-ink-3 rounded-xl text-start transition-all duration-150";
 
   const interactiveClasses = disabled
-    ? "opacity-60 cursor-not-allowed bg-wash border-line"
-    : "hover:bg-logo-primary/10 hover:border-logo-primary focus:outline-none focus:bg-logo-primary/20 focus:border-logo-primary";
+    ? "opacity-50 cursor-not-allowed bg-surface-control"
+    : "hover:bg-surface-control-hover focus:outline-none focus:bg-white/[0.1] focus:ring-1 focus:ring-white/25";
 
   const variantClasses = {
     default: "px-3 py-2",
-    compact: "px-2 py-1",
+    compact: "px-2.5 py-1.5",
   } as const;
 
   return (

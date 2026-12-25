@@ -1,63 +1,29 @@
-import { commands, type Theme } from "@/bindings";
+import { type Theme } from "@/bindings";
 
 /**
- * Appearance theme handling.
- *
- * Pony Speak already ships a full light palette and a full dark palette (see
- * `App.css`). This module lets the user pick which one is used instead of
- * always following the OS:
- *  - `system` removes the override so the `prefers-color-scheme` media query
- *    governs (the historical behaviour).
- *  - `light` / `dark` set `data-theme` on the document root, whose
- *    higher-specificity CSS selectors win over the media query.
- *
- * The choice is persisted in `AppSettings` (source of truth) and mirrored to
- * localStorage so it can be applied synchronously on boot, before React mounts,
- * avoiding a flash of the wrong palette.
+ * Pony Speak uses a unified dark-only frosted obsidian palette.
+ * Theme helpers remain exported for compatibility with existing callers,
+ * always locking `data-theme` to `"dark"`.
  */
 
 export const THEME_STORAGE_KEY = "pony-speak.theme";
 
-export const THEME_OPTIONS: Theme[] = ["system", "light", "dark"];
+export const THEME_OPTIONS: Theme[] = ["dark"];
 
-const isTheme = (value: unknown): value is Theme =>
-  value === "system" || value === "light" || value === "dark";
-
-/** Apply a theme to the document root and remember it for the next launch. */
-export const applyTheme = (theme: Theme): void => {
-  const root = document.documentElement;
-  if (theme === "system") {
-    delete root.dataset.theme;
-  } else {
-    root.dataset.theme = theme;
-  }
+/** Lock the document root to the dark obsidian theme. */
+export const applyTheme = (_theme?: Theme): void => {
+  document.documentElement.dataset.theme = "dark";
   try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
+    localStorage.setItem(THEME_STORAGE_KEY, "dark");
   } catch {
-    // localStorage may be unavailable (e.g. private mode); the setting still
-    // persists in AppSettings, so this only costs a one-frame flash on boot.
+    // ignore storage errors in restricted environments
   }
 };
 
-/** Read the last-applied theme for synchronous boot-time application. */
-export const getStoredTheme = (): Theme => {
-  try {
-    const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    if (isTheme(stored)) return stored;
-  } catch {
-    // ignore
-  }
-  return "system";
-};
+/** Always return the locked dark theme. */
+export const getStoredTheme = (): Theme => "dark";
 
-/** Apply the persisted theme from AppSettings (the source of truth). */
+/** Ensure dark theme is applied on boot. */
 export const syncThemeFromSettings = async (): Promise<void> => {
-  try {
-    const result = await commands.getAppSettings();
-    if (result.status === "ok") {
-      applyTheme(result.data.theme ?? "system");
-    }
-  } catch (e) {
-    console.warn("Failed to sync theme from settings:", e);
-  }
+  applyTheme("dark");
 };
