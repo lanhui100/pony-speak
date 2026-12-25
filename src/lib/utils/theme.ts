@@ -6,7 +6,7 @@ import { type Theme } from "@/bindings";
  * always locking `data-theme` to `"dark"`.
  */
 
-export const THEME_STORAGE_KEY = "handy.theme";
+export const THEME_STORAGE_KEY = "pony-speak.theme";
 
 export const THEME_OPTIONS: Theme[] = ["dark"];
 

@@ -399,7 +399,7 @@
         "fits": "For your languages",
         "untested": "Untested"
       },
-      "untestedNote": "Not tested with Handy. They may be slower or make more mistakes.",
+      "untestedNote": "Not tested with Pony Speak. They may be slower or make more mistakes.",
       "untestedHidden_one": "{{count}} more model isn’t tuned for dictation. Search to find it.",
       "untestedHidden_other": "{{count}} more models aren’t tuned for dictation. Search to find one.",
       "emptyYours": "No models yet. Pick one below: it downloads, then Pony Speak uses it.",
@@ -497,7 +497,7 @@
       "startHidden": {
         "label": "Start Hidden",
         "description": "Launch without opening the window.",
-        "needsTray": "Needs the tray icon. Without it, closing the window quits Handy."
+        "needsTray": "Needs the tray icon. Without it, closing the window quits Pony Speak."
       },
       "autostart": {
         "label": "Launch on Startup",
@@ -505,7 +505,7 @@
       },
       "showTrayIcon": {
         "label": "Show Tray Icon",
-        "description": "Display the Pony Speak icon in the system tray. When it's off, closing the window quits Handy.",
+        "description": "Display the Pony Speak icon in the system tray. When it's off, closing the window quits Pony Speak.",
         "descriptionMacos": "Display the Pony Speak icon in the menu bar. When it's off, Pony Speak stays in the Dock."
       },
       "overlay": {
@@ -744,7 +744,7 @@
       "updateChecks": {
         "label": "Check for Updates",
         "description": "Automatically check for new versions of Pony Speak",
-        "lockedDescription": "Disabled by system configuration (HANDY_DISABLE_UPDATER)"
+        "lockedDescription": "Disabled by system configuration (PONY_SPEAK_DISABLE_UPDATER)"
       },
       "whatsNewPreview": {
         "title": "Preview What's New",
@@ -849,7 +849,7 @@
       },
       "keyboardDiagnostic": {
         "title": "Keyboard Diagnostic",
-        "description": "Checks whether keyboard events reach Handy. Only event counts are recorded — never which keys you press.",
+        "description": "Checks whether keyboard events reach Pony Speak. Only event counts are recorded — never which keys you press.",
         "run": "Run 10s diagnostic",
         "running": "Listening… press your shortcut a few times (e.g. Option+Space)",
         "secureInputLabel": "Secure Input",
