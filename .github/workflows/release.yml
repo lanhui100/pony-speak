@@ -166,7 +166,10 @@ jobs:
       platform: ${{ matrix.platform }}
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
-      asset-prefix: "handy"
+      asset-prefix: "Pony_Speak"
+      # 发布资产文件名：Pony_Speak_<version>_<arch>[-setup].<ext>
+      # （build.yml 的 patch-release-name 步骤会把 asset-prefix 与 pattern 拼成 assetNamePattern）
+      asset-name-pattern: "[version]_[arch][setup][ext]"
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
       # 固定检出待发布的 tag，而不是 dispatch 时的分支 HEAD。
