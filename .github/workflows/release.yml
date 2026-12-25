@@ -169,6 +169,8 @@ jobs:
       asset-prefix: "handy"
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
+      # 固定检出待发布的 tag，而不是 dispatch 时的分支 HEAD。
+      ref: ${{ github.event.inputs.tag || github.ref }}
       # Releases always build from scratch — never restore the Rust cache, so a
       # stale cached native lib can never be linked into a shipped artifact.
       no-cache: true
