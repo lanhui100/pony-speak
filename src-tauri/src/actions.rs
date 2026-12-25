@@ -1374,8 +1374,8 @@ mod tests {
     use super::{
         build_legacy_prompt, build_system_prompt, complete_unless_cancelled,
         is_blank_transcription, is_post_process_ready, non_blank_post_processed_text,
-        post_process_transcription, should_use_streaming_overlay, strip_invisible_chars,
-        strip_think_block, PostProcessOutcome,
+        post_process_transcription, should_use_streaming_overlay, strip_empty_transcript_wrapper,
+        strip_invisible_chars, strip_think_block, wrap_user_transcript, PostProcessOutcome,
     };
     use crate::settings::{get_default_settings, AppSettings, OverlayStyle};
     use std::future;
