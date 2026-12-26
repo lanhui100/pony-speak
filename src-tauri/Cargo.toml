@@ -1,6 +1,6 @@
 [package]
 name = "pony-speak"
-version = "0.11.2"
+version = "0.11.3"
 description = "Pony Speak"
 authors = ["Pony Speak contributors"]
 edition = "2021"
