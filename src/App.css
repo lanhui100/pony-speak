@@ -43,8 +43,8 @@
 
 @theme {
   --font-display:
-    "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display",
-    "Segoe UI", system-ui, sans-serif;
+    "SF Pro Display", -apple-system, BlinkMacSystemFont,
+    "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-ui:
     "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text",
     "Segoe UI", Roboto, "Noto Sans", sans-serif;

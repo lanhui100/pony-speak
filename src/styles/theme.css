@@ -53,8 +53,7 @@
     ),
     #0e0e12;
   --demo-pill-shadow:
-    0 12px 28px -8px rgba(0, 0, 0, 0.78),
-    0 2px 6px rgba(0, 0, 0, 0.5);
+    0 12px 28px -8px rgba(0, 0, 0, 0.78), 0 2px 6px rgba(0, 0, 0, 0.5);
 
   /* Status tints */
   --color-moss-wash: color-mix(
