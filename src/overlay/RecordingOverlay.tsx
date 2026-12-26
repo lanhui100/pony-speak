@@ -29,13 +29,10 @@ type OverlayState =
 const isNoticeState = (state: OverlayState) =>
   state === "notice" || state === "live_notice";
 
-// 11 symmetrical center-weighted soundwave bars with light placeholder baseline
-const WAVE_BARS = 11;
-const CENTER_IDX = Math.floor(WAVE_BARS / 2);
-const BELL_WEIGHTS = [
-  0.34, 0.5, 0.68, 0.84, 0.95, 1.0, 0.95, 0.84, 0.68, 0.5, 0.34,
-];
-const REST_HEIGHTS = [3.5, 4, 4.5, 5, 5.5, 6, 5.5, 5, 4.5, 4, 3.5];
+// 18 chronological left-scrolling soundwave bars (newest pushed on right, scrolling left)
+const WAVE_BARS = 18;
+const WAVE_REST_HEIGHT = 3.5;
+const WAVE_TICK_MS = 45;
 
 const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 300;
@@ -61,16 +58,11 @@ const formatShortcutLabel = (raw: string | undefined): string => {
 };
 
 /**
- * Transforms raw mic FFT/level bins into a natural, center-weighted symmetric
- * 11-bar voice envelope with fast attack and smooth exponential decay.
+ * Reduces a raw mic FFT/level frame into a single normalized voice energy
+ * sample in [0, 1] for the chronological left-scrolling waveform timeline.
  */
-const computeCenterWeightedLevels = (
-  prev: number[],
-  raw: number[],
-): number[] => {
-  if (!raw || raw.length === 0) {
-    return prev.map((v) => v * 0.72);
-  }
+const sampleVoiceEnergy = (raw: number[]): number => {
+  if (!raw || raw.length === 0) return 0;
 
   let sumSq = 0;
   let peak = 0;
@@ -80,26 +72,9 @@ const computeCenterWeightedLevels = (
     if (val > peak) peak = val;
   }
   const rms = Math.sqrt(sumSq / raw.length);
-  const overall = Math.min(1, rms * 0.65 + peak * 0.55);
-
-  const next = new Array<number>(WAVE_BARS);
-  for (let i = 0; i < WAVE_BARS; i++) {
-    const dist = Math.abs(i - CENTER_IDX);
-    const lowIdx = Math.min(raw.length - 1, dist);
-    const highIdx = Math.min(raw.length - 1, dist + 3);
-    const lowVal = Math.max(0, Math.min(1, raw[lowIdx] || 0));
-    const highVal = Math.max(0, Math.min(1, raw[highIdx] || 0));
-    const band = (lowVal * 0.6 + highVal * 0.4) * 0.45;
-    const rawTarget = Math.min(1, (overall * 0.7 + band) * BELL_WEIGHTS[i]);
-    // Gate very low noise floor cleanly so idle stays in light placeholder state
-    const target = rawTarget < 0.035 ? 0 : rawTarget;
-    const p = prev[i] || 0;
-    // Fast attack on speech onset, smooth exponential decay on silence
-    const alpha = target > p ? 0.55 : 0.22;
-    const smoothed = p + (target - p) * alpha;
-    next[i] = smoothed < 0.005 ? 0 : smoothed;
-  }
-  return next;
+  const combined = Math.min(1, rms * 0.7 + peak * 0.55);
+  // Gate low noise floor so silence scrolls cleanly at the light placeholder baseline
+  return combined < 0.035 ? 0 : combined;
 };
 
 const RecordingOverlay: React.FC = () => {
@@ -126,7 +101,7 @@ const RecordingOverlay: React.FC = () => {
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
-  const smoothedLevelsRef = useRef<number[]>(Array(WAVE_BARS).fill(0));
+  const pendingEnergyRef = useRef<number>(0);
   const showSeqRef = useRef(0);
   const capRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
@@ -184,7 +159,7 @@ const RecordingOverlay: React.FC = () => {
             overlayState === "deactivated"
           ) {
             setCaptureReady(false);
-            smoothedLevelsRef.current = Array(WAVE_BARS).fill(0);
+            pendingEnergyRef.current = 0;
             setLevels(Array(WAVE_BARS).fill(0));
             setStreamText({ committed: "", tentative: "" });
           }
@@ -206,6 +181,7 @@ const RecordingOverlay: React.FC = () => {
           showSeqRef.current += 1;
           setIsVisible(false);
           setCaptureReady(false);
+          pendingEnergyRef.current = 0;
           setDeactivatedHover(false);
           clearTimeout(fadeTimerRef.current);
           fadeTimerRef.current = setTimeout(() => {
@@ -234,12 +210,10 @@ const RecordingOverlay: React.FC = () => {
 
       register(
         await listen<number[]>("mic-level", (event) => {
-          const next = computeCenterWeightedLevels(
-            smoothedLevelsRef.current,
-            event.payload,
-          );
-          smoothedLevelsRef.current = next;
-          setLevels(next);
+          const energy = sampleVoiceEnergy(event.payload);
+          if (energy > pendingEnergyRef.current) {
+            pendingEnergyRef.current = energy;
+          }
         }),
       );
 
@@ -289,6 +263,27 @@ const RecordingOverlay: React.FC = () => {
     };
   }, []);
 
+  // Fixed-cadence chronological left-scroll ticker: pushes newest voice energy
+  // on the right and shifts the waveform timeline left every WAVE_TICK_MS.
+  const isActivelyListening =
+    isVisible &&
+    captureReady &&
+    (state === "recording" || (state === "streaming" && phase === "listening"));
+
+  useEffect(() => {
+    if (!isActivelyListening) return;
+    const id = setInterval(() => {
+      const sample = pendingEnergyRef.current;
+      pendingEnergyRef.current = sample < 0.01 ? 0 : sample * 0.35;
+      setLevels((prev) => {
+        const next = prev.slice(1);
+        next.push(sample);
+        return next;
+      });
+    }, WAVE_TICK_MS);
+    return () => clearInterval(id);
+  }, [isActivelyListening]);
+
   useLayoutEffect(() => {
     const el = capRef.current;
     if (!el) return;
@@ -333,23 +328,27 @@ const RecordingOverlay: React.FC = () => {
     }
   };
 
-  // Center-weighted waveform: light placeholder bars when quiet, crimson jump on voice
+  // Chronological left-scrolling waveform: newest bar enters on the right and scrolls left
   const renderWaveform = (mode: "ready" | "arming" | "processing") => (
-    <div className={`swave ${mode}`}>
+    <div className={`swave ${mode}`} dir="ltr">
       {levels.map((v, i) => {
-        const activation = Math.min(1, Math.max(0, (v - 0.04) / 0.32));
-        const restH = REST_HEIGHTS[i];
         const clampedV = Math.max(0, Math.min(1, v));
+        const activation = Math.min(1, Math.max(0, (clampedV - 0.035) / 0.32));
         const height =
           mode === "ready"
             ? Math.max(
-                restH,
-                Math.min(16, restH + Math.pow(clampedV, 0.72) * (16 - restH)),
+                WAVE_REST_HEIGHT,
+                Math.min(
+                  16,
+                  WAVE_REST_HEIGHT +
+                    Math.pow(clampedV, 0.68) * (16 - WAVE_REST_HEIGHT),
+                ),
               )
-            : restH;
+            : WAVE_REST_HEIGHT;
         const barStyle = {
           height: `${height.toFixed(2)}px`,
           "--bar-act": activation.toFixed(3),
+          "--bar-idx": i,
         } as React.CSSProperties;
         return (
           <i
