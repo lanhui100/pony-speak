@@ -328,8 +328,7 @@ const RecordingOverlay: React.FC = () => {
     ? t(noticeDisplay(shownNotice.code).title)
     : "";
   const focusCopiedLabel = t("overlay.copiedToClipboard", { pasteKey });
-  const probeLabel =
-    state === "focus_copied" ? focusCopiedLabel : noticeTitle;
+  const probeLabel = state === "focus_copied" ? focusCopiedLabel : noticeTitle;
 
   useLayoutEffect(() => {
     const probe = noticeProbeRef.current;
@@ -395,7 +394,9 @@ const RecordingOverlay: React.FC = () => {
   const stopBtn = (
     <button
       className="sx"
-      aria-label={handsFreeMode ? t("overlay.pauseHandsFree") : t("tray.cancel")}
+      aria-label={
+        handsFreeMode ? t("overlay.pauseHandsFree") : t("tray.cancel")
+      }
       title={handsFreeMode ? t("overlay.pauseHandsFree") : t("tray.cancel")}
       onClick={handleStopOrPause}
     >

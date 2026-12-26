@@ -1,7 +1,9 @@
 @import "../styles/theme.css";
 
 :root {
-  --s-font: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --s-font:
+    "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
+    sans-serif;
   /* Pure pitch-black capsule surface with restrained, dimmed Leica crimson waveform */
   --s-surface: #050506;
   --s-accent: #c94a38;
