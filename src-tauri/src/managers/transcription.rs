@@ -20,6 +20,7 @@ use crate::settings::{
     get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, OverlayStyle,
     TranscribeAcceleratorSetting,
 };
+use crate::turn_detection::TurnDetector;
 use anyhow::Result;
 use chunked::{ChunkSetup, ChunkedDecode};
 use live::LiveSession;
@@ -280,6 +281,7 @@ pub struct TranscriptionManager {
     /// Pony Speak's spoken-language detector, loaded in this process on first
     /// use and unloaded with the model.
     language_detector: Arc<LanguageDetector>,
+    pub(super) turn_detector: Arc<TurnDetector>,
 }
 
 impl TranscriptionManager {
@@ -301,6 +303,7 @@ impl TranscriptionManager {
             active_stream_worker: Arc::new(AtomicU64::new(0)),
             job_active: Arc::new(AtomicBool::new(false)),
             language_detector: Arc::new(LanguageDetector::default()),
+            turn_detector: Arc::new(TurnDetector::default()),
         };
 
         // Start the idle watcher
@@ -470,6 +473,7 @@ impl TranscriptionManager {
     fn begin_unload(&self) -> Unloading {
         let unloading = self.engine.unload();
         self.language_detector.unload();
+        self.turn_detector.unload();
         {
             let mut current_model = self.current_model_id.lock().unwrap();
             *current_model = None;

@@ -20,9 +20,10 @@ use super::chunked::{ChunkSetup, PendingSetup};
 use super::{emit_stream_text, join_chunks, PreviewScript, RunOutcome, TranscriptionManager};
 use crate::audio_toolkit::chunking::join_transcripts;
 use crate::engine_supervisor::{CancelMark, EngineError};
-use crate::observability::span::ATTR_DICTATION_TTFP_MS;
+use crate::observability::span::{ATTR_DICTATION_TTFP_MS, ATTR_DICTATION_UTTERANCE_COUNT};
 use crate::observability::{PreviewMetrics, PreviewSpan};
 use crate::settings::{get_settings, AppSettings};
+use crate::turn_detection::should_insert_paragraph_break;
 use transcribe_cpp::Transcript;
 
 const SAMPLE_RATE: usize = 16_000;
@@ -44,10 +45,13 @@ const SOFT_CAP_SEARCH_SAMPLES: usize = SAMPLE_RATE * 17;
 /// Hard cap on a single active preview buffer (20s) before auto-committing a segment
 /// so long monologues without pauses never grow O(N^2) on 16GB laptops.
 const MAX_ACTIVE_SEGMENT_SAMPLES: usize = SAMPLE_RATE * 20;
+/// Minimum speech audio (~0.8s) before invoking `smart-turn-v3.2` on a micro-pause.
+const MIN_TURN_CHECK_SAMPLES: usize = (SAMPLE_RATE * 8) / 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewTrigger {
     First,
+    FirstFromPause,
     Interval,
     MicroPause,
 }
@@ -55,10 +59,14 @@ enum PreviewTrigger {
 impl PreviewTrigger {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::First => "first",
+            Self::First | Self::FirstFromPause => "first",
             Self::Interval => "interval",
             Self::MicroPause => "micro_pause",
         }
+    }
+
+    const fn is_pause(self) -> bool {
+        matches!(self, Self::MicroPause | Self::FirstFromPause)
     }
 }
 
@@ -142,7 +150,7 @@ impl AdaptivePreviewScheduler {
                 if segment_samples >= MIN_MICRO_PAUSE_AUDIO_SAMPLES
                     && now.saturating_duration_since(silence_since) >= MICRO_PAUSE_DURATION
                 {
-                    return Some(PreviewTrigger::First);
+                    return Some(PreviewTrigger::FirstFromPause);
                 }
             }
             return None;
@@ -182,7 +190,7 @@ impl AdaptivePreviewScheduler {
         let silence_anchor = self.silence_started_at.or(self.last_speech_at)?;
         if now.saturating_duration_since(silence_anchor) >= MICRO_PAUSE_DURATION {
             if !self.has_emitted_first {
-                return Some(PreviewTrigger::First);
+                return Some(PreviewTrigger::FirstFromPause);
             }
             return Some(PreviewTrigger::MicroPause);
         }
@@ -243,6 +251,9 @@ fn join_preview_parts(prefix: &str, suffix: &str) -> String {
     if suffix.is_empty() {
         return prefix.to_string();
     }
+    if prefix.ends_with('\n') {
+        return format!("{prefix}{suffix}");
+    }
     join_transcripts(&[prefix, suffix])
 }
 
@@ -265,6 +276,9 @@ pub(super) struct ChunkedPreviewDecode<'a> {
     committed_transcripts: Vec<Transcript>,
     /// Text of committed segments joined for overlay display prefix.
     committed_draft_prefix: String,
+    /// Character count accumulated since the last paragraph break in the overlay
+    /// full-text draft (drives 500–800 char soft paragraph segmentation).
+    chars_since_paragraph_break: usize,
     /// Last raw preview hypothesis for the active segment (used for LCP & churn).
     last_active_hypothesis: String,
     /// Cached `(active_audio_len, transcript)` from the latest preview tick so
@@ -301,6 +315,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
             total_samples: 0,
             committed_transcripts: Vec::new(),
             committed_draft_prefix: String::new(),
+            chars_since_paragraph_break: 0,
             last_active_hypothesis: String::new(),
             last_preview_cache: None,
             ttfp_recorded: false,
@@ -324,7 +339,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
             && frame_rms(&pcm) < SPEECH_RMS_THRESHOLD;
         if self.active_audio.len() >= MAX_ACTIVE_SEGMENT_SAMPLES || hit_soft_pause {
             if self.scheduler.has_speech_in_segment() {
-                self.commit_active_segment();
+                self.commit_active_segment(false);
             } else {
                 self.active_audio.clear();
                 self.scheduler.reset_segment();
@@ -356,8 +371,9 @@ impl<'a> ChunkedPreviewDecode<'a> {
     }
 
     /// Lock the current active audio segment into `committed_transcripts` and
-    /// clear `active_audio` (also reusable by Phase 3 `smart-turn` cuts).
-    pub(super) fn commit_active_segment(&mut self) {
+    /// clear `active_audio` (used by 20s soft cap, `smart-turn-v3.2` semantic
+    /// turn boundaries, and final flush). Does not paste or invoke the LLM.
+    pub(super) fn commit_active_segment(&mut self, semantic_turn_ended: bool) {
         if self.active_audio.is_empty() || self.cancelled.is_some() || self.fallback_to_batch {
             return;
         }
@@ -382,9 +398,21 @@ impl<'a> ChunkedPreviewDecode<'a> {
             Ok(transcript) => {
                 let text = transcript.text.trim().to_string();
                 if !text.is_empty() {
-                    self.committed_draft_prefix =
-                        join_preview_parts(&self.committed_draft_prefix, &text);
+                    let insert_break = should_insert_paragraph_break(
+                        self.chars_since_paragraph_break,
+                        semantic_turn_ended,
+                    );
+                    if insert_break && !self.committed_draft_prefix.is_empty() {
+                        self.committed_draft_prefix.push('\n');
+                        self.committed_draft_prefix.push_str(&text);
+                        self.chars_since_paragraph_break = text.chars().count();
+                    } else {
+                        self.committed_draft_prefix =
+                            join_preview_parts(&self.committed_draft_prefix, &text);
+                        self.chars_since_paragraph_break += text.chars().count();
+                    }
                     self.committed_transcripts.push(transcript);
+                    self.record_utterance_count();
                 }
                 self.last_active_hypothesis.clear();
                 self.scheduler.reset_segment();
@@ -401,6 +429,62 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 );
                 self.fallback_to_batch = true;
             }
+        }
+    }
+
+    fn record_utterance_count(&self) {
+        if let Some(cx) = &self.parent_cx {
+            cx.span().set_attribute(KeyValue::new(
+                ATTR_DICTATION_UTTERANCE_COUNT,
+                self.committed_transcripts.len() as i64,
+            ));
+        }
+    }
+
+    /// On a micro-pause (~350ms silence), optionally run `smart-turn-v3.2` on
+    /// the active audio window. If the speaker finished a semantic turn, commit
+    /// the utterance into the full-text overlay draft and reset `active_audio`
+    /// so the next sentence decodes with a fresh window.
+    fn maybe_commit_semantic_turn(&mut self) {
+        if self.cancelled.is_some()
+            || self.fallback_to_batch
+            || self.active_audio.len() < MIN_TURN_CHECK_SAMPLES
+        {
+            return;
+        }
+        let mut turn_ended = false;
+        if let Some(turn_path) = self.tm.model_manager.turn_detector_path() {
+            let silence_ms = MICRO_PAUSE_DURATION.as_millis() as i64;
+            match self.tm.turn_detector.detect(
+                &turn_path,
+                &self.active_audio,
+                silence_ms,
+                self.parent_cx.as_ref(),
+            ) {
+                Ok(decision) => {
+                    debug!(
+                        "smart-turn check: ended={} prob={:.3} elapsed={}ms",
+                        decision.ended,
+                        decision.prob,
+                        decision.elapsed.as_millis()
+                    );
+                    turn_ended = decision.ended;
+                }
+                Err(e) => {
+                    debug!("smart-turn check failed (continuing without cut): {}", e);
+                }
+            }
+        }
+
+        // Visual paragraph breaks in `committed_draft_prefix` keep long
+        // monologues readable in the overlay (while `finish()` returns the
+        // complete utterance stream to full-context LLM polish). Crossing 800
+        // chars commits the current paragraph so the following utterance begins
+        // on a new line.
+        let current_chars =
+            self.chars_since_paragraph_break + self.last_active_hypothesis.chars().count();
+        if turn_ended || should_insert_paragraph_break(current_chars, false) {
+            self.commit_active_segment(turn_ended);
         }
     }
 
@@ -456,6 +540,9 @@ impl<'a> ChunkedPreviewDecode<'a> {
                     let full_committed =
                         join_preview_parts(&self.committed_draft_prefix, &seg_committed);
                     self.emit_overlay(&full_committed, &seg_tentative);
+                    if trigger.is_pause() {
+                        self.maybe_commit_semantic_turn();
+                    }
                 }
             }
             Err(EngineError::Cancelled) => {
@@ -505,7 +592,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
         // Only decode the trailing active buffer if it actually contains speech
         // (avoids hallucinating on trailing silence after a prior segment commit).
         if !self.active_audio.is_empty() && self.scheduler.has_speech_in_segment() {
-            self.commit_active_segment();
+            self.commit_active_segment(true);
         }
         if let Some(cancelled) = self.cancelled {
             return Err(cancelled);
@@ -562,6 +649,7 @@ mod tests {
         );
         assert_eq!(join_preview_parts("Hello", "world"), "Hello world");
         assert_eq!(join_preview_parts("", "测试"), "测试");
+        assert_eq!(join_preview_parts("第一段\n", "第二段"), "第一段\n第二段");
     }
 
     #[test]
@@ -614,7 +702,7 @@ mod tests {
         let t1 = t0 + Duration::from_millis(360);
         assert_eq!(
             sched.observe_idle_tick(12_000, t1),
-            Some(PreviewTrigger::First)
+            Some(PreviewTrigger::FirstFromPause)
         );
         sched.mark_refreshed(t1, true);
 

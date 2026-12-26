@@ -34,6 +34,7 @@ mod transcription_coordinator;
 mod transcription_hook;
 mod tray;
 mod tray_i18n;
+pub mod turn_detection;
 mod utils;
 pub mod webkit_renderer;
 
