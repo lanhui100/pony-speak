@@ -1,31 +1,17 @@
-import React, { useState, useEffect } from "react";
-import { getVersion } from "@tauri-apps/api/app";
+import React from "react";
 
 import ModelSelector from "../model-selector";
 import UpdateChecker from "../update-checker";
 import NoticeChip from "./NoticeChip";
 import TranscriptionStatus from "./TranscriptionStatus";
+import { useUpdateStore } from "../../stores/updateStore";
 
 interface FooterProps {
   onShowHistory: () => void;
 }
 
 const Footer: React.FC<FooterProps> = ({ onShowHistory }) => {
-  const [version, setVersion] = useState("");
-
-  useEffect(() => {
-    const fetchVersion = async () => {
-      try {
-        const appVersion = await getVersion();
-        setVersion(appVersion);
-      } catch (error) {
-        console.error("Failed to get app version:", error);
-        setVersion("0.1.2");
-      }
-    };
-
-    fetchVersion();
-  }, []);
+  const version = useUpdateStore((s) => s.currentVersion);
 
   return (
     <footer className="w-full bg-[#121216]/85 backdrop-blur-xl py-2.5">
@@ -39,9 +25,13 @@ const Footer: React.FC<FooterProps> = ({ onShowHistory }) => {
           {/* Update Status */}
           <div className="flex items-center gap-1.5 text-ink-3">
             <UpdateChecker />
-            <span>•</span>
-            {/* eslint-disable-next-line i18next/no-literal-string */}
-            <span className="font-mono">v{version}</span>
+            {version && (
+              <>
+                <span>•</span>
+                {/* eslint-disable-next-line i18next/no-literal-string */}
+                <span className="font-mono">v{version}</span>
+              </>
+            )}
           </div>
           <NoticeChip />
         </div>

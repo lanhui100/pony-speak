@@ -402,6 +402,11 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Signed updater artifacts (.sig + latest.json) are generated on release builds
+          # when TAURI_SIGNING_PRIVATE_KEY is provided; non-release CI/PR builds disable
+          # createUpdaterArtifacts via --config so fork PRs without signing secrets still build.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release-id != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release-id != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # The Vulkan loader and Wayland client library must come from the host
           # graphics stack. Bundling Ubuntu's copies ahead of the system libraries can
           # prevent a newer distro's Vulkan ICD or Mesa stack from loading.
@@ -417,7 +422,8 @@ jobs:
           releaseName: ${{ inputs.release-id && format('v{0}', steps.get-version.outputs.version) || '' }}
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
-          args: ${{ inputs.build-args }}
+          includeUpdaterJson: ${{ inputs.release-id != '' }}
+          args: ${{ inputs.release-id != '' && inputs.build-args || format('{0} --config src-tauri/tauri.no-updater.conf.json', inputs.build-args) }}
 
       # tauri-action uploads release assets before returning. All AppImage
       # filtering therefore happens inside linuxdeploy above; this verifies the

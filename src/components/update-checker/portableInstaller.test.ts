@@ -62,4 +62,33 @@ assert.equal(
   PORTABLE_RELEASES_URL,
 );
 
+
+// Untrusted / off-origin URLs in unsigned latest.json must fall back safely.
+assert.strictEqual(
+  resolvePortableInstallerUrl(
+    {
+      platforms: {
+        "windows-x86_64-nsis": { url: "https://evil.example/payload.exe" },
+      },
+    },
+    "windows",
+    "x86_64",
+  ),
+  PORTABLE_RELEASES_URL,
+);
+assert.strictEqual(
+  resolvePortableInstallerUrl(
+    {
+      platforms: {
+        "windows-x86_64-nsis": {
+          url: "http://github.com/lanhui100/pony-speak/releases/download/v0.10.7/setup.exe",
+        },
+      },
+    },
+    "windows",
+    "x86_64",
+  ),
+  PORTABLE_RELEASES_URL,
+);
+
 console.log("portableInstaller: all assertions passed");

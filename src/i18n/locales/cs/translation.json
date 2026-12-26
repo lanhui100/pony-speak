@@ -899,6 +899,25 @@
           "description": "Vysoce výkonné inferenční zpracování modelu automatického rozpoznávání řeči Whisper od OpenAI",
           "details": "Pony Speak používá ggml pro rychlé lokální zpracování řeči na text. Díky skvělé práci Georgiho Gerganova a přispěvatelů."
         }
+      },
+      "update": {
+        "title": "Software Update",
+        "lastChecked": "Last checked: {{date}}",
+        "newVersionBadge": "v{{version}} available",
+        "viewReleaseNotes": "Release notes",
+        "checkNow": "Check for updates",
+        "checking": "Checking…",
+        "installNow": "Install update",
+        "updating": "Updating…",
+        "restartNow": "Restart now",
+        "errors": {
+          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
+          "timeout": "Update check timed out. Please check your network and try again.",
+          "malformed": "Update service returned an unrecognized response.",
+          "network": "Unable to reach the update server. Please check your network.",
+          "signedFailed": "Signed update check or installation failed. Please try again later.",
+          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
+        }
       }
     }
   },

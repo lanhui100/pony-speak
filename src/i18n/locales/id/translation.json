@@ -899,6 +899,25 @@
           "description": "Pustaka tensor berkinerja tinggi untuk inferensi pembelajaran mesin di perangkat",
           "details": "Fitur ucapan-ke-teks lokal Pony Speak dibangun menggunakan transcribe.cpp dan ggml. Terima kasih kepada Georgi Gerganov dan para kontributor atas karya luar biasa mereka."
         }
+      },
+      "update": {
+        "title": "Software Update",
+        "lastChecked": "Last checked: {{date}}",
+        "newVersionBadge": "v{{version}} available",
+        "viewReleaseNotes": "Release notes",
+        "checkNow": "Check for updates",
+        "checking": "Checking…",
+        "installNow": "Install update",
+        "updating": "Updating…",
+        "restartNow": "Restart now",
+        "errors": {
+          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
+          "timeout": "Update check timed out. Please check your network and try again.",
+          "malformed": "Update service returned an unrecognized response.",
+          "network": "Unable to reach the update server. Please check your network.",
+          "signedFailed": "Signed update check or installation failed. Please try again later.",
+          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
+        }
       }
     }
   },
