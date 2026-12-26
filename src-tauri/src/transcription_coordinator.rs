@@ -212,7 +212,9 @@ enum Command {
         hotkey_string: String,
     },
     StopRecording,
-    Cancel { recording_was_active: bool },
+    Cancel {
+        recording_was_active: bool,
+    },
     ProcessingFinished,
 }
 

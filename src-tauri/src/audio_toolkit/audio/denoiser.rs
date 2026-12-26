@@ -143,7 +143,9 @@ mod tests {
         denoiser.flush(&mut out);
 
         assert_eq!(out.len(), total);
-        assert!(out.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        assert!(out
+            .iter()
+            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
     }
 
     #[test]
@@ -159,7 +161,9 @@ mod tests {
         denoiser.flush(&mut out);
 
         assert_eq!(out.len(), 320);
-        assert!(out.iter().all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+        assert!(out
+            .iter()
+            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
     }
 
     #[test]
