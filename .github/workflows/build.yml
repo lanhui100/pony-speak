@@ -398,6 +398,16 @@ jobs:
           chmod +x "$tools_dir/linuxdeploy-${arch}.AppImage"
           "$tools_dir/linuxdeploy-${arch}.AppImage" --appimage-extract-and-run --version
 
+      - name: Resolve Tauri build args
+        id: resolve-build-args
+        shell: bash
+        run: |
+          args="${{ inputs.build-args }}"
+          if [ -z "${{ inputs.release-id }}" ]; then
+            args="${args} --config src-tauri/tauri.no-updater.conf.json"
+          fi
+          echo "args=${args}" >> "$GITHUB_OUTPUT"
+
       - name: Build with Tauri
         uses: tauri-apps/tauri-action@v0
         env:
@@ -423,7 +433,7 @@ jobs:
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
           includeUpdaterJson: ${{ inputs.release-id != '' }}
-          args: ${{ inputs.release-id != '' && inputs.build-args || format('{0} --config src-tauri/tauri.no-updater.conf.json', inputs.build-args) }}
+          args: ${{ steps.resolve-build-args.outputs.args }}
 
       # tauri-action uploads release assets before returning. All AppImage
       # filtering therefore happens inside linuxdeploy above; this verifies the
