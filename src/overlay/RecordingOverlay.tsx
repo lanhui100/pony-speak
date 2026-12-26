@@ -9,7 +9,6 @@ import type {
   StreamPhase,
   StreamPhaseEvent,
   StreamTextEvent,
-  StreamWorkKind,
 } from "@/bindings";
 import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
 import i18n, { syncLanguageFromSettings } from "@/i18n";
@@ -108,18 +107,14 @@ const RecordingOverlay: React.FC = () => {
   const [isVisible, setIsVisible] = useState(false);
   const [state, setState] = useState<OverlayState>("recording");
   const [captureReady, setCaptureReady] = useState(false);
-  const [modelLoading, setModelLoading] = useState(false);
   const [modelLoadSlow, setModelLoadSlow] = useState(false);
   const modelLoadTimerRef = useRef<ReturnType<typeof setTimeout>>();
-  const [loadNoticeShown, setLoadNoticeShown] = useState(false);
   const [levels, setLevels] = useState<number[]>(Array(WAVE_BARS).fill(0));
   const [streamText, setStreamText] = useState<StreamTextEvent>({
     committed: "",
     tentative: "",
   });
   const [phase, setPhase] = useState<StreamPhase>("listening");
-  const [workKind, setWorkKind] = useState<StreamWorkKind>("transcribing");
-  const [elapsed, setElapsed] = useState(0);
   const [session, setSession] = useState(0);
   const [position, setPosition] = useState<"top" | "bottom">("bottom");
   const [overflowing, setOverflowing] = useState(false);
@@ -200,9 +195,6 @@ const RecordingOverlay: React.FC = () => {
           setState(overlayState);
           if (overlayState === "streaming") {
             setPhase("listening");
-            setWorkKind("transcribing");
-            setElapsed(0);
-            setLoadNoticeShown(false);
             setSession((s) => s + 1);
           }
           setIsVisible(true);
@@ -236,7 +228,6 @@ const RecordingOverlay: React.FC = () => {
 
       register(
         await listen("recording-ready", () => {
-          setElapsed(0);
           setCaptureReady(true);
         }),
       );
@@ -262,7 +253,6 @@ const RecordingOverlay: React.FC = () => {
         await events.streamPhaseEvent.listen((event) => {
           const payload: StreamPhaseEvent = event.payload;
           setPhase(payload.phase);
-          if (payload.kind) setWorkKind(payload.kind);
         }),
       );
 
@@ -271,7 +261,6 @@ const RecordingOverlay: React.FC = () => {
           const type = event.payload.event_type;
           if (type === "loading_started") {
             clearTimeout(modelLoadTimerRef.current);
-            setModelLoading(true);
             setModelLoadSlow(false);
             modelLoadTimerRef.current = setTimeout(
               () => setModelLoadSlow(true),
@@ -282,7 +271,6 @@ const RecordingOverlay: React.FC = () => {
             type === "loading_failed"
           ) {
             clearTimeout(modelLoadTimerRef.current);
-            setModelLoading(false);
             setModelLoadSlow(false);
           }
         }),
@@ -301,22 +289,12 @@ const RecordingOverlay: React.FC = () => {
     };
   }, []);
 
-  useEffect(() => {
-    if (state !== "streaming" || !isVisible || !captureReady) return;
-    const id = setInterval(() => setElapsed((e) => e + 1), 1000);
-    return () => clearInterval(id);
-  }, [state, isVisible, captureReady]);
-
   useLayoutEffect(() => {
     const el = capRef.current;
     if (!el) return;
     setOverflowing(el.scrollHeight > el.clientHeight + 1);
     if (pinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [streamText]);
-
-  useEffect(() => {
-    if (modelLoadSlow && state === "streaming") setLoadNoticeShown(true);
-  }, [modelLoadSlow, state, session]);
+  }, [streamText, modelLoadSlow, notice, state]);
 
   useEffect(() => {
     pinnedRef.current = true;
@@ -354,13 +332,6 @@ const RecordingOverlay: React.FC = () => {
       commands.cancelOperation();
     }
   };
-
-  const fmtTime = (s: number) =>
-    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-
-  const transcribingLabel = modelLoading
-    ? t("overlay.loadingModel")
-    : t("overlay.transcribing");
 
   // Center-weighted waveform: light placeholder bars when quiet, crimson jump on voice
   const renderWaveform = (mode: "ready" | "arming" | "processing") => (
@@ -516,26 +487,6 @@ const RecordingOverlay: React.FC = () => {
       <div className="sbase">{renderWaveform(mode)}</div>
     );
 
-  // Expanded live streaming row
-  const liveListeningRow = (
-    <div className="sbase sbase-live">
-      <div className="sbase-l" />
-      {renderWaveform(captureReady ? "ready" : "arming")}
-      <div className="sbase-r">
-        <span className="stimer">{fmtTime(elapsed)}</span>
-        {stopBtn}
-      </div>
-    </div>
-  );
-
-  const liveWorkingRow = (label: string) => (
-    <div className="sbase sbase-live">
-      <div className="sbase-l" />
-      <span className="swork-label">{label}</span>
-      <div className="sbase-r">{stopBtn}</div>
-    </div>
-  );
-
   const noticeRow = (
     <div className="sbase snotice">
       <NoticeBadgeIcon className="nglyph" />
@@ -552,7 +503,7 @@ const RecordingOverlay: React.FC = () => {
     ? () => commands.dismissOverlayNotice()
     : undefined;
 
-  // ---- State 3: Live streaming / transcribing / polishing overlay ----
+  // ---- State 3: Live streaming with detached floating preview above the capsule ----
   const liveNotice = state === "live_notice" ? shownNotice : null;
   if (state === "streaming" || liveNotice) {
     const hasText =
@@ -563,24 +514,22 @@ const RecordingOverlay: React.FC = () => {
         ? (noticeDisplay(liveNotice.code).explanation?.(t) ?? liveNotice.detail)
         : null;
     const loadingNotice = !liveNotice && modelLoadSlow && !working && !hasText;
-    const open = liveNotice
+    const showPreviewBubble = liveNotice
       ? hasText || !!noticeText
-      : hasText || loadingNotice || (loadNoticeShown && !working);
-    const collapsed = working && !hasText;
+      : hasText || loadingNotice;
 
     return (
       <div dir={direction} className={`ov-stage ${position}`}>
         {noticeProbe}
         <div
           key={session}
-          className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
-            handsFreeMode && !open ? "hf-compact" : ""
-          } ${isVisible ? "" : "leaving"} ${noticeClass}`}
-          style={liveNotice && !open ? { width: noticeWidth } : undefined}
-          onClick={dismissNotice}
+          className={`sstream-wrap ${position} ${isVisible ? "" : "leaving"}`}
         >
-          <div className="stext">
-            <div className="stext-clip">
+          {showPreviewBubble && (
+            <div
+              className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}
+              onClick={dismissNotice}
+            >
               <div
                 className={`stext-cap ${overflowing ? "overflowing" : ""}`}
                 ref={capRef}
@@ -603,20 +552,20 @@ const RecordingOverlay: React.FC = () => {
                 </p>
               </div>
             </div>
-          </div>
-          {liveNotice
-            ? noticeRow
-            : open
-              ? working
-                ? liveWorkingRow(
-                    workKind === "polishing"
-                      ? t("overlay.processing")
-                      : transcribingLabel,
-                  )
-                : liveListeningRow
+          )}
+          <div
+            className={`scard compact ${working ? "cworking" : ""} ${
+              handsFreeMode && !liveNotice ? "hf-compact" : ""
+            } ${noticeClass}`}
+            style={liveNotice ? { width: noticeWidth } : undefined}
+            onClick={dismissNotice}
+          >
+            {liveNotice
+              ? noticeRow
               : compactWaveRow(
                   working ? "processing" : captureReady ? "ready" : "arming",
                 )}
+          </div>
         </div>
       </div>
     );

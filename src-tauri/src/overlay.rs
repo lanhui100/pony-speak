@@ -57,9 +57,9 @@ const OVERLAY_HEIGHT: f64 = 50.0;
 const OVERLAY_DEACTIVATED_WIDTH: f64 = 340.0;
 const OVERLAY_DEACTIVATED_HEIGHT: f64 = 90.0;
 
-// Actual is 394x118, just a little extra
+// Detached preview bubble (up to ~76px) + 8px gap + 26px pill + padding
 const OVERLAY_STREAM_WIDTH: f64 = 400.0;
-const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
+const OVERLAY_STREAM_HEIGHT: f64 = 136.0;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
