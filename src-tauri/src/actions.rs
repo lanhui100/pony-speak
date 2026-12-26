@@ -275,7 +275,7 @@ fn take_utterance_session_for_binding(binding_id: &str) -> UtteranceSession {
         .lock()
         .ok()
         .and_then(|mut bguard| bguard.remove(binding_id))
-        .unwrap_or_else(|| RECORDING_SESSION.load(Ordering::SeqCst));
+        .unwrap_or(0);
 
     if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
         if let Some(entry) = guard.remove(&session_id) {
@@ -575,10 +575,20 @@ enum PostProcessOutcome {
     Failed,
 }
 
+#[cfg(test)]
 async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     active_app: Option<&str>,
+) -> PostProcessOutcome {
+    post_process_transcription_with_telemetry(settings, transcription, active_app, None).await
+}
+
+async fn post_process_transcription_with_telemetry(
+    settings: &AppSettings,
+    transcription: &str,
+    active_app: Option<&str>,
+    telemetry: Option<crate::llm_client::PolishTelemetry>,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -717,7 +727,7 @@ async fn post_process_transcription(
             "additionalProperties": false
         });
 
-        match crate::llm_client::send_chat_completion_with_schema(
+        match crate::llm_client::send_chat_completion_with_schema_and_telemetry(
             &provider,
             api_key.clone(),
             &model,
@@ -725,6 +735,7 @@ async fn post_process_transcription(
             Some(system_prompt),
             Some(json_schema),
             disable_reasoning,
+            telemetry,
         )
         .await
         {
@@ -776,12 +787,13 @@ async fn post_process_transcription(
         build_legacy_prompt(&prompt, transcription, &settings.custom_words, active_app);
     debug!("Processed prompt length: {} chars", processed_prompt.len());
 
-    match crate::llm_client::send_chat_completion(
+    match crate::llm_client::send_chat_completion_with_telemetry(
         &provider,
         api_key,
         &model,
         processed_prompt,
         disable_reasoning,
+        telemetry,
     )
     .await
     {
@@ -823,6 +835,17 @@ pub(crate) async fn process_transcription_output(
     post_process: bool,
     active_app: Option<&str>,
 ) -> ProcessedTranscription {
+    process_transcription_output_with_telemetry(app, transcription, post_process, active_app, None)
+        .await
+}
+
+pub(crate) async fn process_transcription_output_with_telemetry(
+    app: &AppHandle,
+    transcription: &str,
+    post_process: bool,
+    active_app: Option<&str>,
+    telemetry: Option<crate::llm_client::PolishTelemetry>,
+) -> ProcessedTranscription {
     let settings = get_settings(app);
     let mut final_text = transcription.to_string();
     let mut post_processed_text: Option<String> = None;
@@ -833,7 +856,12 @@ pub(crate) async fn process_transcription_output(
         // A reply that's blank once cleaned is no better than none.
         let outcome = match tokio::time::timeout(
             POST_PROCESS_TIMEOUT,
-            post_process_transcription(&settings, &final_text, active_app),
+            post_process_transcription_with_telemetry(
+                &settings,
+                &final_text,
+                active_app,
+                telemetry,
+            ),
         )
         .await
         {
@@ -1178,7 +1206,6 @@ impl ShortcutAction for TranscribeAction {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
                     });
 
-                    let _ = captured_window_handle;
                     let dictation_trace = captured_trace.unwrap_or_else(|| {
                         crate::observability::DictationTrace::start_with_metadata(
                             &captured_trace_session_id,
@@ -1246,7 +1273,7 @@ impl ShortcutAction for TranscribeAction {
                         Ok(Transcription {
                             text: transcription,
                             language,
-                            metrics: _,
+                            metrics,
                         }) => {
                             debug!(
                                 "Transcription completed in {:?}: '{}'",
@@ -1261,11 +1288,20 @@ impl ShortcutAction for TranscribeAction {
                                     show_processing_overlay(&ah);
                                 }
                             }
-                            let process_future = process_transcription_output(
+                            let polish_telemetry = Some(crate::llm_client::PolishTelemetry {
+                                app_category: captured_app_category,
+                                draft_chars: transcription.chars().count(),
+                                segment_count: metrics
+                                    .as_ref()
+                                    .and_then(|m| m.chunk_count)
+                                    .unwrap_or(1),
+                            });
+                            let process_future = process_transcription_output_with_telemetry(
                                 &ah,
                                 &transcription,
                                 effective_post_process,
                                 captured_active_app.as_deref(),
+                                polish_telemetry,
                             );
                             let Some(processed) = complete_unless_cancelled(
                                 async {
@@ -1351,12 +1387,13 @@ impl ShortcutAction for TranscribeAction {
                                 let paste_time = Instant::now();
                                 let post_process_failed = processed.post_process_failed;
                                 let rm_for_paste = Arc::clone(&rm);
+                                let paste_trace_cx = dictation_trace.context().cloned();
                                 let paste_trace =
                                     Arc::new(std::sync::Mutex::new(Some(dictation_trace)));
                                 let paste_trace_for_thread = Arc::clone(&paste_trace);
-                                // Taken before the paste thread exists, and so
-                                // before the next session can start.
-                                let session = RECORDING_SESSION.load(Ordering::SeqCst);
+                                // Use this utterance's bound session_id rather than
+                                // re-reading the global RECORDING_SESSION counter.
+                                let session = utterance_session.session_id;
                                 // Off the main thread: paste sleeps between steps, and a
                                 // paste into Pony Speak's own windows needs the main thread free.
                                 std::thread::Builder::new()
@@ -1385,7 +1422,67 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
-                                        let (outcome, notice) =
+                                        let mut paste_span =
+                                            crate::observability::PasteCommitSpan::start(
+                                                paste_trace_cx.as_ref(),
+                                            );
+                                        let hwnd_matched = captured_window_handle.map(|expected| {
+                                            crate::active_app::get_foreground_window_handle()
+                                                == Some(expected)
+                                        });
+                                        let blocked_by_focus_change = hwnd_matched == Some(false);
+
+                                        let (outcome, notice, trace_outcome_override) = if blocked_by_focus_change {
+                                            info!(
+                                                "Foreground window changed during dictation; copying to clipboard instead of pasting into another window"
+                                            );
+                                            paste_span.record(hwnd_matched, true);
+                                            match crate::clipboard::copy_text_to_clipboard(
+                                                &ah_clone,
+                                                &final_text,
+                                            ) {
+                                                Ok(()) => {
+                                                    let _ = ah_clone.emit(
+                                                        "dictation-focus-changed",
+                                                        true,
+                                                    );
+                                                    if owns_ui() {
+                                                        notices::clear(
+                                                            &ah_clone,
+                                                            NoticeSource::Dictation,
+                                                        );
+                                                    }
+                                                    let notice = post_process_failed.then(|| {
+                                                        Notice::new(
+                                                            NoticeCode::PostProcessFailed,
+                                                            NoticeSource::Dictation,
+                                                        )
+                                                    });
+                                                    (
+                                                        TranscriptionOutcome::Typed,
+                                                        notice,
+                                                        Some("focus_changed"),
+                                                    )
+                                                }
+                                                Err(e) => {
+                                                    error!(
+                                                        "Failed to copy transcription to clipboard after focus change: {}",
+                                                        e
+                                                    );
+                                                    paste_span
+                                                        .record_error("clipboard copy failed");
+                                                    (
+                                                        TranscriptionOutcome::Failed,
+                                                        Some(Notice::new(
+                                                            NoticeCode::PasteFailed,
+                                                            NoticeSource::Dictation,
+                                                        )),
+                                                        Some("focus_changed"),
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            paste_span.record(hwnd_matched, false);
                                             match utils::paste(final_text, ah_clone.clone()) {
                                                 Ok(utils::PasteOutcome::Pasted) => {
                                                     debug!(
@@ -1405,26 +1502,34 @@ impl ShortcutAction for TranscribeAction {
                                                             NoticeSource::Dictation,
                                                         )
                                                     });
-                                                    (TranscriptionOutcome::Typed, notice)
+                                                    (TranscriptionOutcome::Typed, notice, None)
                                                 }
-                                                Ok(utils::PasteOutcome::Blocked) => (
-                                                    TranscriptionOutcome::Failed,
-                                                    Some(Notice::new(
-                                                        NoticeCode::PasteBlockedElevated,
-                                                        NoticeSource::Dictation,
-                                                    )),
-                                                ),
+                                                Ok(utils::PasteOutcome::Blocked) => {
+                                                    paste_span.record_error("paste blocked");
+                                                    (
+                                                        TranscriptionOutcome::Failed,
+                                                        Some(Notice::new(
+                                                            NoticeCode::PasteBlockedElevated,
+                                                            NoticeSource::Dictation,
+                                                        )),
+                                                        None,
+                                                    )
+                                                }
                                                 Err(e) => {
                                                     error!("Failed to paste transcription: {}", e);
+                                                    paste_span.record_error("paste failed");
                                                     (
                                                         TranscriptionOutcome::Failed,
                                                         Some(Notice::new(
                                                             NoticeCode::PasteFailed,
                                                             NoticeSource::Dictation,
                                                         )),
+                                                        None,
                                                     )
                                                 }
-                                            };
+                                            }
+                                        };
+                                        drop(paste_span);
                                         match (owns_ui(), notice) {
                                             (true, Some(notice)) => {
                                                 notices::raise(&ah_clone, notice)
@@ -1440,12 +1545,14 @@ impl ShortcutAction for TranscribeAction {
                                         if owns_ui() {
                                             set_tray_state(&ah_clone, TrayIconState::Idle);
                                         }
-                                        let outcome_label = match outcome {
-                                            TranscriptionOutcome::Typed => "typed",
-                                            TranscriptionOutcome::Empty => "empty",
-                                            TranscriptionOutcome::Silent => "silent",
-                                            TranscriptionOutcome::Failed => "failed",
-                                        };
+                                        let outcome_label = trace_outcome_override.unwrap_or(
+                                            match outcome {
+                                                TranscriptionOutcome::Typed => "typed",
+                                                TranscriptionOutcome::Empty => "empty",
+                                                TranscriptionOutcome::Silent => "silent",
+                                                TranscriptionOutcome::Failed => "failed",
+                                            },
+                                        );
                                         if let Ok(mut guard) = paste_trace_for_thread.lock() {
                                             if let Some(trace) = guard.take() {
                                                 trace.record_outcome(
@@ -1454,7 +1561,14 @@ impl ShortcutAction for TranscribeAction {
                                                     post_process_failed,
                                                 );
                                                 if matches!(outcome, TranscriptionOutcome::Failed) {
-                                                    trace.record_error("paste failed");
+                                                    let err_msg = if trace_outcome_override
+                                                        == Some("focus_changed")
+                                                    {
+                                                        "clipboard copy failed"
+                                                    } else {
+                                                        "paste failed"
+                                                    };
+                                                    trace.record_error(err_msg);
                                                 }
                                                 trace.finish();
                                             }

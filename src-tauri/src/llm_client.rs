@@ -446,6 +446,15 @@ fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
 /// Send a chat completion request to an OpenAI-compatible API
 /// Returns Ok(Some(content)) on success, Ok(None) if response has no content,
 /// or Err on actual errors (HTTP, parsing, etc.)
+/// Privacy-safe metadata attached to the `llm.chat` Langfuse generation span
+/// during full-context dictation polishing.
+#[derive(Debug, Clone, Copy)]
+pub struct PolishTelemetry {
+    pub app_category: crate::active_app::ActiveAppCategory,
+    pub draft_chars: usize,
+    pub segment_count: i64,
+}
+
 pub async fn send_chat_completion(
     provider: &PostProcessProvider,
     api_key: String,
@@ -453,11 +462,23 @@ pub async fn send_chat_completion(
     prompt: String,
     disable_reasoning: bool,
 ) -> Result<Option<String>, String> {
+    send_chat_completion_with_telemetry(provider, api_key, model, prompt, disable_reasoning, None)
+        .await
+}
+
+pub async fn send_chat_completion_with_telemetry(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    prompt: String,
+    disable_reasoning: bool,
+    telemetry: Option<PolishTelemetry>,
+) -> Result<Option<String>, String> {
     if provider.api_format == PostProcessApiFormat::Anthropic {
-        return send_anthropic_message(provider, api_key, model, prompt).await;
+        return send_anthropic_message(provider, api_key, model, prompt, telemetry).await;
     }
 
-    send_chat_completion_with_schema(
+    send_chat_completion_with_schema_and_telemetry(
         provider,
         api_key,
         model,
@@ -465,6 +486,7 @@ pub async fn send_chat_completion(
         None,
         None,
         disable_reasoning,
+        telemetry,
     )
     .await
 }
@@ -479,6 +501,7 @@ pub async fn send_chat_completion(
 /// upstreams reject with 400), so a 400/422 answer to such a request triggers
 /// one retry without the fields, and the rejection is remembered per
 /// (base_url, model) so later requests skip the failing attempt entirely.
+#[allow(dead_code)]
 pub async fn send_chat_completion_with_schema(
     provider: &PostProcessProvider,
     api_key: String,
@@ -487,6 +510,30 @@ pub async fn send_chat_completion_with_schema(
     system_prompt: Option<String>,
     json_schema: Option<Value>,
     disable_reasoning: bool,
+) -> Result<Option<String>, String> {
+    send_chat_completion_with_schema_and_telemetry(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        json_schema,
+        disable_reasoning,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_completion_with_schema_and_telemetry(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    json_schema: Option<Value>,
+    disable_reasoning: bool,
+    telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
@@ -503,6 +550,9 @@ pub async fn send_chat_completion_with_schema(
         mode,
         &sanitized_endpoint,
     );
+    if let Some(t) = telemetry {
+        llm_span.record_polish_metrics(t.app_category, t.draft_chars, 0, t.segment_count);
+    }
 
     debug!("Sending chat completion request to: {}", sanitized_endpoint);
 
@@ -666,6 +716,15 @@ pub async fn send_chat_completion_with_schema(
         return Err(msg);
     }
 
+    if let (Some(t), Some(raw)) = (telemetry, choice.message.content.as_deref()) {
+        llm_span.record_polish_metrics(
+            t.app_category,
+            t.draft_chars,
+            raw.chars().count(),
+            t.segment_count,
+        );
+    }
+
     Ok(choice.message.content)
 }
 
@@ -679,6 +738,7 @@ async fn send_anthropic_message(
     api_key: String,
     model: &str,
     prompt: String,
+    telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
     let url = format!("{}/messages", provider.base_url.trim_end_matches('/'));
     let sanitized_endpoint = sanitized_url_for_log(&url);
@@ -689,6 +749,9 @@ async fn send_anthropic_message(
         "anthropic",
         &sanitized_endpoint,
     );
+    if let Some(t) = telemetry {
+        llm_span.record_polish_metrics(t.app_category, t.draft_chars, 0, t.segment_count);
+    }
 
     debug!(
         "Sending Anthropic Messages request to: {}",
@@ -774,7 +837,17 @@ async fn send_anthropic_message(
         return Err(msg);
     }
 
-    Ok(message.into_text())
+    let text = message.into_text();
+    if let (Some(t), Some(raw)) = (telemetry, text.as_deref()) {
+        llm_span.record_polish_metrics(
+            t.app_category,
+            t.draft_chars,
+            raw.chars().count(),
+            t.segment_count,
+        );
+    }
+
+    Ok(text)
 }
 
 /// Fetch available models from an OpenAI-compatible API
