@@ -677,14 +677,22 @@ mod tests {
         let t2 = t1 + Duration::from_millis(2000);
         assert_eq!(sched.observe_frame(&silence, 24_000, t2), None);
 
-        // New speech then 400ms silence -> MicroPause
+        // New speech after >1.6s idle triggers Interval immediately
         let t3 = t2 + Duration::from_millis(200);
-        assert_eq!(sched.observe_frame(&speech, 32_000, t3), None);
-        let t4 = t3 + Duration::from_millis(100);
-        assert_eq!(sched.observe_frame(&silence, 33_600, t4), None);
+        assert_eq!(
+            sched.observe_frame(&speech, 32_000, t3),
+            Some(PreviewTrigger::Interval)
+        );
+        sched.mark_refreshed(t3, true);
+
+        // Fresh speech within interval, followed by >350ms silence -> MicroPause
+        let t3b = t3 + Duration::from_millis(200);
+        assert_eq!(sched.observe_frame(&speech, 40_000, t3b), None);
+        let t4 = t3b + Duration::from_millis(100);
+        assert_eq!(sched.observe_frame(&silence, 41_600, t4), None);
         let t5 = t4 + Duration::from_millis(360);
         assert_eq!(
-            sched.observe_frame(&silence, 35_200, t5),
+            sched.observe_frame(&silence, 43_200, t5),
             Some(PreviewTrigger::MicroPause)
         );
     }
