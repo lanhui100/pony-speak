@@ -95,6 +95,7 @@ impl<'a> LiveSession<'a> {
                         setup: *setup,
                         text,
                         model_detected_language,
+                        chunk_count: Some(1),
                     }))
             }
             LiveDecoder::Chunked(chunks) => finish_chunks(*chunks, recorded_samples),
@@ -125,11 +126,13 @@ fn finish_chunks(
                     transcripts.len()
                 );
             }
+            let chunk_count = transcripts.len();
             let (text, model_detected_language) = join_chunks(transcripts);
             Ok(Some(RunOutcome {
                 setup,
                 text,
                 model_detected_language,
+                chunk_count: Some(chunk_count),
             }))
         }
         Err(EngineError::Cancelled) => Err(EngineError::Cancelled),

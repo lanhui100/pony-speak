@@ -19,6 +19,7 @@ mod llm_client;
 mod managers;
 mod memory;
 mod notices;
+pub mod observability;
 mod overlay;
 mod paste_tx;
 pub mod portable;
@@ -723,6 +724,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_auto_submit_key_setting,
             shortcut::change_post_process_enabled_setting,
             shortcut::change_experimental_enabled_setting,
+            shortcut::change_trace_reporting_enabled_setting,
             shortcut::change_post_process_base_url_setting,
             shortcut::change_post_process_api_format_setting,
             shortcut::change_post_process_api_key_setting,
@@ -1105,6 +1107,7 @@ pub fn run(cli_args: CliArgs) {
             let app_handle = app.handle().clone();
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
+            observability::init(settings.trace_reporting_enabled);
             initialize_core_logic(&app_handle);
 
             // Secure Input monitor (macOS): detects stuck secure input that
@@ -1220,6 +1223,9 @@ pub fn run(cli_args: CliArgs) {
         // worker process, which exits by itself as soon as this process's end
         // of its stdin closes, even if it is hung. Waiting on an unload here
         // could block quitting behind a hung model load.
+        tauri::RunEvent::Exit => {
+            observability::shutdown();
+        }
         _ => {}
     });
 }

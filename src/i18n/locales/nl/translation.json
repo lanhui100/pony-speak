@@ -477,6 +477,10 @@
         "label": "Experimentele functies",
         "description": "Schakel experimentele functies in die nog in ontwikkeling zijn."
       },
+      "traceReporting": {
+        "label": "Diagnose- en prestatiegegevens",
+        "description": "Standaard uitgeschakeld. Indien ingeschakeld worden anonieme prestatiegegevens (reactietijd, modelnaam, tokengebruik en succes-/foutstatus) gedeeld om snelheid en stabiliteit te verbeteren. Je audio, gedicteerde tekst, klembord en API-sleutels worden nooit geüpload."
+      },
       "lazyStreamClose": {
         "label": "Microfoon openhouden tussen transcripties",
         "description": "Houdt de microfoonstream tot 30 seconden open nadat een opname stopt. Dit vermindert de vertraging bij opeenvolgende opnames, maar kan de Bluetooth-audiokwaliteit tijdelijk verminderen."

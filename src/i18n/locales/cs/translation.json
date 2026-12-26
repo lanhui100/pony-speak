@@ -477,6 +477,10 @@
         "label": "Experimentální funkce",
         "description": "Povolit experimentální funkce, které jsou stále ve vývoji."
       },
+      "traceReporting": {
+        "label": "Diagnostická data a výkon",
+        "description": "Ve výchozím nastavení vypnuto. Po zapnutí sdílí anonymní údaje o výkonu (doba odezvy, název modelu, spotřeba tokenů a stav úspěchu/selhání) pro zlepšení rychlosti a stability. Vaše zvukové nahrávky, diktovaný text, schránka ani API klíče se nikdy neodesílají."
+      },
       "lazyStreamClose": {
         "label": "Ponechat mikrofon zapnutý mezi přepisy",
         "description": "Ponechá stream mikrofonu otevřený po dobu 30 sekund po zastavení nahrávání, čímž se sníží latence při opakovaném přepisu. Může zhoršit kvalitu zvuku Bluetooth."

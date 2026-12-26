@@ -477,6 +477,10 @@
         "label": "Fonctionnalités Expérimentales",
         "description": "Activer les fonctionnalités expérimentales encore en développement."
       },
+      "traceReporting": {
+        "label": "Données de diagnostic et de performance",
+        "description": "Désactivé par défaut. Une fois activé, partage des données de performance anonymes (temps de réponse, nom du modèle, utilisation de jetons et statut réussite/échec) pour améliorer la vitesse et la stabilité. Vos enregistrements audio, textes dictés, presse-papiers et clés API ne sont jamais envoyés."
+      },
       "lazyStreamClose": {
         "label": "Garder le micro ouvert entre les transcriptions",
         "description": "Maintient le flux du microphone ouvert pendant 30 secondes après l'arrêt de l'enregistrement, réduisant la latence pour les transcriptions consécutives. Peut dégrader la qualité audio Bluetooth."

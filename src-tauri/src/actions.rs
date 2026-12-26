@@ -18,6 +18,7 @@ use crate::utils::{
 use crate::TranscriptionCoordinator;
 use log::{debug, error, warn};
 use once_cell::sync::Lazy;
+use opentelemetry::trace::FutureExt as _;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -1034,12 +1035,29 @@ impl ShortcutAction for TranscribeAction {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
                     });
 
+                    let dictation_session_id = uuid::Uuid::new_v4().to_string();
+                    let dictation_trace =
+                        crate::observability::DictationTrace::start(&dictation_session_id);
+
                     // Transcribe concurrently with WAV save: the live decode's
                     // result when it has one (all audio was already fed to it),
                     // otherwise a batch run of the samples. A cancel is surfaced
                     // as an error, so it never starts a batch run.
                     let transcription_time = Instant::now();
+                    let mut transcription_span =
+                        crate::observability::TranscriptionSpan::start(dictation_trace.context());
                     let transcription_result = tm.transcribe_recording(samples);
+                    match &transcription_result {
+                        Ok(result) => {
+                            if let Some(metrics) = &result.metrics {
+                                transcription_span.record_metadata(metrics);
+                            }
+                        }
+                        Err(_) => {
+                            transcription_span.record_error("transcription failed");
+                        }
+                    }
+                    drop(transcription_span);
 
                     // Await WAV save and verify
                     let wav_saved = match wav_handle.await {
@@ -1067,6 +1085,8 @@ impl ShortcutAction for TranscribeAction {
 
                     if rm.was_cancelled_since(cancel_generation) {
                         debug!("Transcription operation cancelled before output handling");
+                        dictation_trace.record_outcome("cancelled", post_process, false);
+                        dictation_trace.finish();
                         utils::hide_recording_overlay(&ah);
                         set_tray_state(&ah, TrayIconState::Idle);
                         return;
@@ -1078,6 +1098,7 @@ impl ShortcutAction for TranscribeAction {
                         Ok(Transcription {
                             text: transcription,
                             language,
+                            metrics: _,
                         }) => {
                             debug!(
                                 "Transcription completed in {:?}: '{}'",
@@ -1092,18 +1113,31 @@ impl ShortcutAction for TranscribeAction {
                                     show_processing_overlay(&ah);
                                 }
                             }
+                            let process_future = process_transcription_output(
+                                &ah,
+                                &transcription,
+                                effective_post_process,
+                                captured_active_app.as_deref(),
+                            );
                             let Some(processed) = complete_unless_cancelled(
-                                process_transcription_output(
-                                    &ah,
-                                    &transcription,
-                                    effective_post_process,
-                                    captured_active_app.as_deref(),
-                                ),
+                                async {
+                                    if let Some(cx) = dictation_trace.context() {
+                                        process_future.with_context(cx.clone()).await
+                                    } else {
+                                        process_future.await
+                                    }
+                                },
                                 || rm.was_cancelled_since(cancel_generation),
                             )
                             .await
                             else {
                                 debug!("Transcription operation cancelled during output handling");
+                                dictation_trace.record_outcome(
+                                    "cancelled",
+                                    effective_post_process,
+                                    false,
+                                );
+                                dictation_trace.finish();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
@@ -1111,6 +1145,12 @@ impl ShortcutAction for TranscribeAction {
 
                             if rm.was_cancelled_since(cancel_generation) {
                                 debug!("Transcription operation cancelled before paste");
+                                dictation_trace.record_outcome(
+                                    "cancelled",
+                                    effective_post_process,
+                                    processed.post_process_failed,
+                                );
+                                dictation_trace.finish();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
@@ -1139,18 +1179,33 @@ impl ShortcutAction for TranscribeAction {
                             .await
                             else {
                                 debug!("Transcription operation cancelled during hook");
+                                dictation_trace.record_outcome(
+                                    "cancelled",
+                                    effective_post_process,
+                                    processed.post_process_failed,
+                                );
+                                dictation_trace.finish();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
                             };
 
                             if final_text.is_empty() {
+                                dictation_trace.record_outcome(
+                                    if input_silent { "silent" } else { "empty" },
+                                    effective_post_process,
+                                    processed.post_process_failed,
+                                );
+                                dictation_trace.finish();
                                 finish_without_text(&ah, input_silent, sample_count, stop_time);
                             } else {
                                 let ah_clone = ah.clone();
                                 let paste_time = Instant::now();
                                 let post_process_failed = processed.post_process_failed;
                                 let rm_for_paste = Arc::clone(&rm);
+                                let paste_trace =
+                                    Arc::new(std::sync::Mutex::new(Some(dictation_trace)));
+                                let paste_trace_for_thread = Arc::clone(&paste_trace);
                                 // Taken before the paste thread exists, and so
                                 // before the next session can start.
                                 let session = RECORDING_SESSION.load(Ordering::SeqCst);
@@ -1163,6 +1218,16 @@ impl ShortcutAction for TranscribeAction {
                                             debug!(
                                                 "Transcription operation cancelled before paste"
                                             );
+                                            if let Ok(mut guard) = paste_trace_for_thread.lock() {
+                                                if let Some(trace) = guard.take() {
+                                                    trace.record_outcome(
+                                                        "cancelled",
+                                                        effective_post_process,
+                                                        post_process_failed,
+                                                    );
+                                                    trace.finish();
+                                                }
+                                            }
                                             utils::hide_recording_overlay(&ah_clone);
                                             set_tray_state(&ah_clone, TrayIconState::Idle);
                                             return;
@@ -1227,6 +1292,25 @@ impl ShortcutAction for TranscribeAction {
                                         if owns_ui() {
                                             set_tray_state(&ah_clone, TrayIconState::Idle);
                                         }
+                                        let outcome_label = match outcome {
+                                            TranscriptionOutcome::Typed => "typed",
+                                            TranscriptionOutcome::Empty => "empty",
+                                            TranscriptionOutcome::Silent => "silent",
+                                            TranscriptionOutcome::Failed => "failed",
+                                        };
+                                        if let Ok(mut guard) = paste_trace_for_thread.lock() {
+                                            if let Some(trace) = guard.take() {
+                                                trace.record_outcome(
+                                                    outcome_label,
+                                                    effective_post_process,
+                                                    post_process_failed,
+                                                );
+                                                if matches!(outcome, TranscriptionOutcome::Failed) {
+                                                    trace.record_error("paste failed");
+                                                }
+                                                trace.finish();
+                                            }
+                                        }
                                         emit_transcription_complete(
                                             &ah_clone,
                                             outcome,
@@ -1237,6 +1321,17 @@ impl ShortcutAction for TranscribeAction {
                                     .map(|_| ())
                                     .unwrap_or_else(|e| {
                                         error!("Failed to start the paste thread: {:?}", e);
+                                        if let Ok(mut guard) = paste_trace.lock() {
+                                            if let Some(trace) = guard.take() {
+                                                trace.record_outcome(
+                                                    "failed",
+                                                    effective_post_process,
+                                                    post_process_failed,
+                                                );
+                                                trace.record_error("paste thread spawn failed");
+                                                trace.finish();
+                                            }
+                                        }
                                         utils::hide_recording_overlay(&ah);
                                         set_tray_state(&ah, TrayIconState::Idle);
                                         emit_transcription_complete(
@@ -1253,11 +1348,20 @@ impl ShortcutAction for TranscribeAction {
                                 debug!(
                                     "Transcription operation cancelled after transcription error"
                                 );
+                                dictation_trace.record_outcome(
+                                    "cancelled",
+                                    effective_post_process,
+                                    false,
+                                );
+                                dictation_trace.finish();
                                 utils::hide_recording_overlay(&ah);
                                 set_tray_state(&ah, TrayIconState::Idle);
                                 return;
                             }
 
+                            dictation_trace.record_outcome("failed", effective_post_process, false);
+                            dictation_trace.record_error("transcription failed");
+                            dictation_trace.finish();
                             error!("Transcription failed: {}", err);
                             notices::raise(
                                 &ah,

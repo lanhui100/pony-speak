@@ -477,6 +477,10 @@
         "label": "Kísérleti funkciók",
         "description": "A még fejlesztés alatt álló kísérleti funkciók engedélyezése."
       },
+      "traceReporting": {
+        "label": "Diagnosztikai és teljesítményadatok",
+        "description": "Alapértelmezés szerint kikapcsolva. Bekapcsoláskor névtelen teljesítményadatokat (válaszidő, modellnév, tokenhasználat és siker/hiba állapot) oszt meg a sebesség és stabilitás javítása érdekében. A hangfelvételek, diktált szövegek, vágólap és API-kulcsok soha nem kerülnek feltöltésre."
+      },
       "lazyStreamClose": {
         "label": "Mikrofon nyitva tartása átírások között",
         "description": "A felvétel leállítása után 30 másodpercig nyitva tartja a mikrofont, így gyorsabb az egymás utáni átírás. Amíg aktív, ronthatja a Bluetooth-hangminőséget."

@@ -1013,13 +1013,16 @@ impl TranscriptionManager {
             return Ok(Transcription {
                 text: String::new(),
                 language: None,
+                metrics: None,
             });
         }
 
+        let was_live = live.is_some();
         let outcome = match live {
             Some(outcome) => outcome,
             None => self.decode_batch(audio)?,
         };
+        let chunk_count = outcome.chunk_count;
         let settings = get_settings(&self.app_handle);
         let language = outcome
             .setup
@@ -1051,11 +1054,30 @@ impl TranscriptionManager {
             );
         }
 
+        let active_model = self.get_current_model().or_else(|| {
+            (!settings.selected_model.is_empty()).then(|| settings.selected_model.clone())
+        });
+        let rtf = if audio_secs > 0.0 {
+            elapsed_secs / audio_secs
+        } else {
+            0.0
+        };
+        let metrics = crate::observability::TranscriptionMetadata {
+            model: active_model,
+            audio_duration_ms: (audio_secs * 1000.0).round() as i64,
+            rtf,
+            language: Some(language.intent().to_string()),
+            chunk_count: chunk_count.map(|c| c as i64),
+            vad_filtered: settings.vad_enabled,
+            live_decode: was_live,
+        };
+
         self.maybe_unload_immediately("transcription");
 
         Ok(Transcription {
             text: final_result,
             language: Some(language),
+            metrics: Some(metrics),
         })
     }
 
@@ -1197,11 +1219,13 @@ impl TranscriptionManager {
                     (vec![transcript], setup)
                 }
             };
+        let chunk_count = transcripts.len();
         let (text, model_detected_language) = join_chunks(transcripts);
         Ok(RunOutcome {
             setup,
             text,
             model_detected_language,
+            chunk_count: Some(chunk_count),
         })
     }
 
@@ -1247,6 +1271,8 @@ pub struct Transcription {
     /// The language it ran in and how that was chosen; `None` when there was
     /// no audio to run.
     pub language: Option<LanguageDecision>,
+    /// Optional non-sensitive execution metrics for local ASR observability.
+    pub metrics: Option<crate::observability::TranscriptionMetadata>,
 }
 
 /// What one transcription decoded (live or in batch), with how its runs were
@@ -1256,6 +1282,7 @@ struct RunOutcome {
     text: String,
     /// The language the model itself detected, if it reported one.
     model_detected_language: Option<String>,
+    chunk_count: Option<usize>,
 }
 
 /// One transcription's final text: its output language resolved, then
@@ -1265,6 +1292,7 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
         setup,
         text,
         model_detected_language,
+        chunk_count: _,
     } = outcome;
     let output_language = setup.output_language(settings, model_detected_language);
     debug!("Output language evidence: {:?}", output_language);
