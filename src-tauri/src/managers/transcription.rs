@@ -932,12 +932,47 @@ impl TranscriptionManager {
                 }
             };
             match cmd {
-                StreamCmd::Feed(pcm) => {
+                StreamCmd::Feed(mut pcm) => {
                     // Audio queued ahead of a cancel is dropped, not decoded.
                     if cancelled.load(Ordering::Acquire) {
                         continue;
                     }
+                    // Coalesce any frames that queued up while a prior preview
+                    // inference was running, and let an already-queued Finalize
+                    // or Cancel preempt intermediate preview decodes.
+                    let mut pending_finalize = None;
+                    let mut saw_cancel = false;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(StreamCmd::Feed(more)) => {
+                                if !cancelled.load(Ordering::Acquire) {
+                                    pcm.extend_from_slice(&more);
+                                }
+                            }
+                            Ok(StreamCmd::Finalize { reply, samples }) => {
+                                pending_finalize = Some((reply, samples));
+                                break;
+                            }
+                            Ok(StreamCmd::Cancel) => {
+                                saw_cancel = true;
+                                break;
+                            }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                saw_cancel = true;
+                                break;
+                            }
+                        }
+                    }
+                    if saw_cancel || cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
                     self.touch_activity();
+                    if let Some((reply, samples)) = pending_finalize {
+                        session.feed_final(pcm);
+                        let _ = reply.send(session.finish(samples));
+                        return;
+                    }
                     session.feed(pcm);
                 }
                 StreamCmd::Finalize { reply, samples } => {

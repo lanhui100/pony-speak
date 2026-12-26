@@ -429,6 +429,10 @@ jobs:
           # createUpdaterArtifacts via --config so fork PRs without signing secrets still build.
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release-id != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release-id != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          # Optional OTLP trace reporting credentials for release packages (empty on fork/PR builds).
+          PONY_OTEL_BUILD_TOKEN: ${{ inputs.release-id != '' && secrets.PONY_OTEL_BUILD_TOKEN || '' }}
+          PONY_OTEL_BUILD_ENDPOINT: ${{ inputs.release-id != '' && secrets.PONY_OTEL_BUILD_ENDPOINT || '' }}
+          PONY_OTEL_ENVIRONMENT: ${{ inputs.release-id != '' && 'production' || 'development' }}
           # The Vulkan loader and Wayland client library must come from the host
           # graphics stack. Bundling Ubuntu's copies ahead of the system libraries can
           # prevent a newer distro's Vulkan ICD or Mesa stack from loading.

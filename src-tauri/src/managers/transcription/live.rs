@@ -114,6 +114,16 @@ impl<'a> LiveSession<'a> {
         }
     }
 
+    /// Feed trailing audio right before `finish()` when `Finalize` is already
+    /// queued: appends to the active buffer without running an extra preview.
+    pub(super) fn feed_final(&mut self, pcm: Vec<f32>) {
+        match &mut self.decoder {
+            LiveDecoder::Stream(stream, _) => stream.feed(pcm),
+            LiveDecoder::ChunkedPreview(preview) => preview.push_final_tail(pcm),
+            LiveDecoder::Chunked(chunks) => chunks.push(pcm),
+        }
+    }
+
     /// The live result; `None` to transcribe the recording in batch instead.
     /// `recorded_samples` is the whole recording's length.
     pub(super) fn finish(self, recorded_samples: usize) -> StreamFinalizeReply {
