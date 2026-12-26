@@ -19,6 +19,7 @@ import { ShowWhatsNewOnUpdate } from "../ShowWhatsNewOnUpdate";
 import { useSettings } from "../../../hooks/useSettings";
 import {
   selectHasUpdate,
+  selectIsRelaunchFailed,
   selectReleasePageUrl,
   useUpdateStore,
 } from "../../../stores/updateStore";
@@ -39,7 +40,7 @@ function formatCheckDate(ms: number | null, locale: string): string | null {
 
 export const SoftwareUpdateCard: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { settings, updateChecksLocked } = useSettings();
+  const { settings, isLoading, updateChecksLocked } = useSettings();
 
   const currentVersion = useUpdateStore((s) => s.currentVersion);
   const status = useUpdateStore((s) => s.status);
@@ -50,24 +51,26 @@ export const SoftwareUpdateCard: React.FC = () => {
   const signedCandidate = useUpdateStore((s) => s.signedCandidate);
   const downloadProgress = useUpdateStore((s) => s.downloadProgress);
   const signedError = useUpdateStore((s) => s.signedError);
-  const relaunchError = useUpdateStore((s) => s.relaunchError);
   const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
   const installSignedUpdate = useUpdateStore((s) => s.installSignedUpdate);
   const retryRelaunch = useUpdateStore((s) => s.retryRelaunch);
 
   const hasUpdate = useUpdateStore(selectHasUpdate);
+  const isRelaunchFailed = useUpdateStore(selectIsRelaunchFailed);
   const releasePageUrl = useUpdateStore(selectReleasePageUrl);
 
+  // Mirror UpdateChecker.tsx: stay disabled until settings and lock state both load.
   const updateChecksEnabled =
-    (settings?.update_checks_enabled ?? true) && updateChecksLocked !== true;
+    !isLoading &&
+    settings !== null &&
+    updateChecksLocked === false &&
+    settings.update_checks_enabled === true;
 
   const isChecking = status === "checking" || signedStatus === "checking";
   const isInstalling =
     signedStatus === "downloading" || signedStatus === "installing";
   const isSignedReady =
     signedStatus === "available" && signedCandidate !== null;
-  const isRelaunchFailed =
-    signedStatus === "relaunch-failed" || relaunchError;
 
   const latestVersionLabel =
     signedCandidate?.version ?? latest?.tagName?.replace(/^[vV]/, "") ?? "";
@@ -86,12 +89,6 @@ export const SoftwareUpdateCard: React.FC = () => {
     }
   };
 
-  // Dual-mode primary action modeled after pony-agent:
-  // Relaunch failed -> Restart now
-  // Installing -> Updating...
-  // Checking -> Checking...
-  // Signed update ready -> Install update
-  // Otherwise -> Check for updates
   const getPrimaryLabel = () => {
     if (isRelaunchFailed) return t("settings.about.update.restartNow");
     if (isInstalling) {
@@ -117,8 +114,7 @@ export const SoftwareUpdateCard: React.FC = () => {
     void checkForUpdates(true);
   };
 
-  const primaryDisabled =
-    !updateChecksEnabled || isChecking || isInstalling;
+  const primaryDisabled = !updateChecksEnabled || isChecking || isInstalling;
 
   return (
     <SettingsGroup title={t("settings.about.update.title")}>

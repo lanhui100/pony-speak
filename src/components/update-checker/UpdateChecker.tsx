@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -6,6 +6,7 @@ import { ProgressBar } from "../shared";
 import { useSettings } from "../../hooks/useSettings";
 import {
   selectHasUpdate,
+  selectIsRelaunchFailed,
   selectReleasePageUrl,
   useUpdateStore,
 } from "../../stores/updateStore";
@@ -39,9 +40,42 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const resetForDisabled = useUpdateStore((s) => s.resetForDisabled);
 
   const hasUpdate = useUpdateStore(selectHasUpdate);
+  const isRelaunchFailed = useUpdateStore(selectIsRelaunchFailed);
   const releasePageUrl = useUpdateStore(selectReleasePageUrl);
 
   const upToDateTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
+  const mountedRef = useRef(true);
+  const enabledRef = useRef(updateChecksEnabled);
+  enabledRef.current = updateChecksEnabled;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (upToDateTimeoutRef.current) {
+        clearTimeout(upToDateTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const handleManualUpdateCheck = useCallback(async () => {
+    if (!enabledRef.current) return;
+    await checkForUpdates(true);
+    if (!mountedRef.current || !enabledRef.current) return;
+    const current = useUpdateStore.getState();
+    const stillHasUpdate = selectHasUpdate(current);
+    if (!stillHasUpdate && current.status === "up-to-date") {
+      setShowUpToDate(true);
+      if (upToDateTimeoutRef.current) {
+        clearTimeout(upToDateTimeoutRef.current);
+      }
+      upToDateTimeoutRef.current = setTimeout(() => {
+        if (mountedRef.current) {
+          setShowUpToDate(false);
+        }
+      }, 3000);
+    }
+  }, [checkForUpdates]);
 
   useEffect(() => {
     if (!settingsLoaded) return;
@@ -57,40 +91,43 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
 
     void initialize(true);
 
-    const updateUnlisten = listen("check-for-updates", () => {
+    let disposed = false;
+    let unlistenFn: (() => void) | null = null;
+
+    listen("check-for-updates", () => {
       void handleManualUpdateCheck();
-    });
+    })
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenFn = fn;
+        }
+      })
+      .catch((error) => {
+        console.warn("[pony-speak][update] failed to register listener", error);
+      });
 
     return () => {
+      disposed = true;
       if (upToDateTimeoutRef.current) {
         clearTimeout(upToDateTimeoutRef.current);
       }
-      updateUnlisten.then((fn) => fn());
+      unlistenFn?.();
     };
-  }, [settingsLoaded, updateChecksEnabled]);
-
-  const handleManualUpdateCheck = async () => {
-    if (!updateChecksEnabled) return;
-    await checkForUpdates(true);
-    const current = useUpdateStore.getState();
-    const stillHasUpdate = selectHasUpdate(current);
-    if (!stillHasUpdate && current.status === "up-to-date") {
-      setShowUpToDate(true);
-      if (upToDateTimeoutRef.current) {
-        clearTimeout(upToDateTimeoutRef.current);
-      }
-      upToDateTimeoutRef.current = setTimeout(() => {
-        setShowUpToDate(false);
-      }, 3000);
-    }
-  };
+  }, [
+    settingsLoaded,
+    updateChecksEnabled,
+    initialize,
+    resetForDisabled,
+    handleManualUpdateCheck,
+  ]);
 
   const isChecking = status === "checking" || signedStatus === "checking";
   const isInstalling =
     signedStatus === "downloading" || signedStatus === "installing";
   const isSignedReady =
     signedStatus === "available" && signedCandidate !== null;
-  const isRelaunchFailed = signedStatus === "relaunch-failed";
 
   const getUpdateStatusText = () => {
     if (!updateChecksEnabled) {
@@ -100,13 +137,15 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
       return t("settings.about.update.restartNow");
     }
     if (isInstalling) {
-      return downloadProgress > 0 && downloadProgress < 100
-        ? t("footer.downloading", {
-            progress: downloadProgress.toString().padStart(3),
-          })
-        : downloadProgress === 100
-          ? t("footer.installing")
-          : t("footer.preparing");
+      if (downloadProgress > 0 && downloadProgress < 100) {
+        return t("footer.downloading", {
+          progress: downloadProgress.toString().padStart(3),
+        });
+      }
+      if (downloadProgress === 100 || signedStatus === "installing") {
+        return t("footer.installing");
+      }
+      return t("settings.about.update.updating");
     }
     if (isChecking) return t("footer.checkingUpdates");
     if (showUpToDate) return t("footer.upToDate");

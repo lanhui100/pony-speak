@@ -59,12 +59,32 @@ interface UpdateStoreState {
 
 /** Held outside reactive state because Tauri's Update object holds an IPC resource handle. */
 let activeSignedUpdate: Update | null = null;
+/** Monotonic epoch incremented on resetForDisabled() to invalidate in-flight async work. */
+let requestEpoch = 0;
+/** Shared in-flight promise so concurrent callers never race on getVersion(). */
+let versionPromise: Promise<string> | null = null;
 
 function isTauriRuntime(): boolean {
   return (
     typeof window !== "undefined" &&
     ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
   );
+}
+
+async function resolveCurrentVersion(existing: string): Promise<string> {
+  if (existing) {
+    return existing;
+  }
+  if (!versionPromise) {
+    versionPromise = (async () => {
+      try {
+        return isTauriRuntime() ? await getVersion() : "";
+      } catch {
+        return "";
+      }
+    })();
+  }
+  return versionPromise;
 }
 
 function shouldAutoCheck(
@@ -86,7 +106,9 @@ export function selectHasUpdate(state: {
 }): boolean {
   if (
     state.signedStatus === "available" &&
-    state.signedCandidate !== null
+    state.signedCandidate !== null &&
+    (!state.currentVersion ||
+      isNewerVersion(state.signedCandidate.version, state.currentVersion))
   ) {
     return true;
   }
@@ -96,15 +118,34 @@ export function selectHasUpdate(state: {
   return false;
 }
 
+export function selectIsRelaunchFailed(state: {
+  signedStatus: SignedUpdateStatus;
+  relaunchError: boolean;
+}): boolean {
+  return state.signedStatus === "relaunch-failed" || state.relaunchError;
+}
+
 export function selectReleasePageUrl(state: {
   latest: AppReleaseInfo | null;
+  signedStatus: SignedUpdateStatus;
   signedCandidate: SignedUpdateCandidateInfo | null;
 }): string | null {
-  if (state.latest !== null) {
-    return buildReleasePageUrl(state.latest.tagName);
+  const signedVer =
+    state.signedStatus === "available" && state.signedCandidate !== null
+      ? state.signedCandidate.version
+      : null;
+  const latestTag = state.latest?.tagName ?? null;
+
+  if (signedVer && latestTag) {
+    return isNewerVersion(signedVer, latestTag)
+      ? buildReleasePageUrl(signedVer)
+      : buildReleasePageUrl(latestTag);
   }
-  if (state.signedCandidate !== null) {
-    return buildReleasePageUrl(state.signedCandidate.version);
+  if (signedVer) {
+    return buildReleasePageUrl(signedVer);
+  }
+  if (latestTag) {
+    return buildReleasePageUrl(latestTag);
   }
   return null;
 }
@@ -127,16 +168,13 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   portableInstallerUrl: PORTABLE_RELEASES_URL,
 
   initialize: async (autoCheckEnabled: boolean) => {
-    const state = get();
-    let currentVersion = state.currentVersion;
-    if (!currentVersion) {
-      try {
-        currentVersion = isTauriRuntime() ? await getVersion() : "0.10.6";
-      } catch {
-        currentVersion = "0.10.6";
-      }
+    const epoch = requestEpoch;
+    const currentVersion = await resolveCurrentVersion(get().currentVersion);
+    if (epoch !== requestEpoch) {
+      return;
     }
 
+    const state = get();
     const cache = loadUpdateCache();
     const nowMs = Date.now();
     let lastCheckedAtMs = state.lastCheckedAtMs;
@@ -147,19 +185,28 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       lastCheckedAtMs = Math.min(cache.checkedAtMs, nowMs);
       latest = cache.release;
       if (latest !== null) {
-        status = isNewerVersion(latest.tagName, currentVersion)
-          ? "available"
-          : "up-to-date";
+        status =
+          currentVersion && isNewerVersion(latest.tagName, currentVersion)
+            ? "available"
+            : "up-to-date";
       } else {
         status = "unpublished";
       }
     }
+
+    // Re-enabling updates after resetForDisabled() must lift signedStatus out of "disabled".
+    const nextSignedStatus: SignedUpdateStatus = autoCheckEnabled
+      ? state.signedStatus === "disabled"
+        ? "idle"
+        : state.signedStatus
+      : "disabled";
 
     set({
       currentVersion,
       lastCheckedAtMs,
       latest,
       status,
+      signedStatus: nextSignedStatus,
       errorCode: null,
       initialized: true,
     });
@@ -168,13 +215,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       return;
     }
 
-    // Always run a silent signed check on startup if autoCheck is enabled, or when
-    // the 24h metadata throttle has elapsed, without blocking the startup chain.
     if (shouldAutoCheck(lastCheckedAtMs, nowMs)) {
       void get().checkForUpdates(false);
     } else if (isTauriRuntime() && status === "available") {
-      // Cache already knows a newer release exists: silently probe signed updater
-      // so the one-click "Install update" button is immediately ready.
       void get().checkForUpdates(false);
     }
   },
@@ -189,22 +232,35 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       return;
     }
 
-    const priorStatus = state.status;
-    const priorErrorCode = state.errorCode;
+    const epoch = requestEpoch;
+    const currentVersion = await resolveCurrentVersion(state.currentVersion);
+    if (epoch !== requestEpoch) {
+      return;
+    }
+    if (currentVersion && !get().currentVersion) {
+      set({ currentVersion });
+    }
+
+    const priorStatus = get().status;
+    const priorErrorCode = get().errorCode;
 
     set({
       status: "checking",
       errorCode: null,
-      signedStatus: isTauriRuntime() ? "checking" : state.signedStatus,
+      signedStatus: isTauriRuntime() ? "checking" : get().signedStatus,
       signedError: false,
     });
 
     const releaseCheckPromise = (async () => {
       try {
         const release = await fetchLatestRelease();
+        if (epoch !== requestEpoch) {
+          return;
+        }
         const checkedAtMs = Date.now();
-        const currentVersion = get().currentVersion;
-        const newer = isNewerVersion(release.tagName, currentVersion);
+        const newer =
+          currentVersion !== "" &&
+          isNewerVersion(release.tagName, currentVersion);
         saveUpdateCache({ checkedAtMs, release });
         set({
           latest: release,
@@ -213,6 +269,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           errorCode: null,
         });
       } catch (error) {
+        if (epoch !== requestEpoch) {
+          return;
+        }
         if (error instanceof UpdateCheckError && error.code === "unpublished") {
           const checkedAtMs = Date.now();
           saveUpdateCache({ checkedAtMs, release: null });
@@ -229,12 +288,18 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           const code: UpdateCheckErrorCode =
             error instanceof UpdateCheckError ? error.code : "network";
           set({ status: "error", errorCode: code });
-          console.warn("[pony-speak][update] manual release check failed", error);
+          console.warn(
+            "[pony-speak][update] manual release check failed",
+            error,
+          );
           return;
         }
 
         set({ status: priorStatus, errorCode: priorErrorCode });
-        console.warn("[pony-speak][update] background release check failed", error);
+        console.warn(
+          "[pony-speak][update] background release check failed",
+          error,
+        );
       }
     })();
 
@@ -244,7 +309,13 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       }
       try {
         const update = await check();
-        if (update) {
+        if (epoch !== requestEpoch) {
+          return;
+        }
+        if (
+          update &&
+          (!currentVersion || isNewerVersion(update.version, currentVersion))
+        ) {
           activeSignedUpdate = update;
           let portableUrl = PORTABLE_RELEASES_URL;
           try {
@@ -275,6 +346,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
           });
         }
       } catch (error) {
+        if (epoch !== requestEpoch) {
+          return;
+        }
         activeSignedUpdate = null;
         console.warn("[pony-speak][update] signed updater check failed", error);
         set({
@@ -297,9 +371,14 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       return;
     }
 
+    const epoch = requestEpoch;
+
     if (isTauriRuntime()) {
       try {
         const portable = await commands.isPortable();
+        if (epoch !== requestEpoch) {
+          return;
+        }
         if (portable) {
           set({ showPortableDialog: true });
           return;
@@ -318,6 +397,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
 
     try {
       const update = activeSignedUpdate ?? (await check());
+      if (epoch !== requestEpoch) {
+        return;
+      }
       if (!update) {
         set({
           signedStatus: "idle",
@@ -332,6 +414,9 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
       let contentLength = 0;
 
       await update.downloadAndInstall((event) => {
+        if (epoch !== requestEpoch) {
+          return;
+        }
         switch (event.event) {
           case "Started":
             downloadedBytes = 0;
@@ -342,7 +427,10 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
             downloadedBytes += event.data.chunkLength;
             const pct =
               contentLength > 0
-                ? Math.min(100, Math.round((downloadedBytes / contentLength) * 100))
+                ? Math.min(
+                    100,
+                    Math.round((downloadedBytes / contentLength) * 100),
+                  )
                 : 0;
             set({ downloadProgress: pct });
             break;
@@ -353,24 +441,33 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
         }
       });
 
+      if (epoch !== requestEpoch) {
+        return;
+      }
+
       set({ signedStatus: "installing", downloadProgress: 100 });
 
-      // Mirror pony-agent: distinguish committed install + relaunch failure
-      // from download/signature/install failure so the user can retry restarting.
       try {
         await relaunch();
-        set({ signedStatus: "pending-restart" });
+        if (epoch === requestEpoch) {
+          set({ signedStatus: "pending-restart" });
+        }
       } catch (error) {
         console.warn(
           "[pony-speak][update] relaunch failed after committed install",
           error,
         );
-        set({
-          signedStatus: "relaunch-failed",
-          relaunchError: true,
-        });
+        if (epoch === requestEpoch) {
+          set({
+            signedStatus: "relaunch-failed",
+            relaunchError: true,
+          });
+        }
       }
     } catch (error) {
+      if (epoch !== requestEpoch) {
+        return;
+      }
       console.error("[pony-speak][update] signed install failed", error);
       activeSignedUpdate = null;
       set({
@@ -397,6 +494,7 @@ export const useUpdateStore = create<UpdateStoreState>((set, get) => ({
   },
 
   resetForDisabled: () => {
+    requestEpoch += 1;
     activeSignedUpdate = null;
     set({
       status: "idle",
