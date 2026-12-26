@@ -48,13 +48,20 @@ impl RealtimeDenoiser {
         let consume = full_frames * INPUT_FRAME_SAMPLES;
         output.reserve(consume);
 
+        let mut frame_16k = [0.0_f32; INPUT_FRAME_SAMPLES];
         let mut in_48k = [0.0_f32; RNNOISE_FRAME_SAMPLES];
         let mut out_48k = [0.0_f32; RNNOISE_FRAME_SAMPLES];
 
         for frame_idx in 0..full_frames {
             let start = frame_idx * INPUT_FRAME_SAMPLES;
-            let frame_16k = &self.pending_16k[start..start + INPUT_FRAME_SAMPLES];
-            self.process_one_frame(frame_16k, &mut in_48k, &mut out_48k, output, INPUT_FRAME_SAMPLES);
+            frame_16k.copy_from_slice(&self.pending_16k[start..start + INPUT_FRAME_SAMPLES]);
+            self.process_one_frame(
+                &frame_16k,
+                &mut in_48k,
+                &mut out_48k,
+                output,
+                INPUT_FRAME_SAMPLES,
+            );
         }
 
         self.pending_16k.drain(..consume);
