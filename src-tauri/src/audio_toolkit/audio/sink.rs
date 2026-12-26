@@ -1,4 +1,5 @@
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use handy_recorder::{AudioChunk, Sink};
 
@@ -7,6 +8,19 @@ use crate::audio_toolkit::{
     constants,
     vad::{VadFrame, VoiceActivityDetector},
 };
+
+/// Minimum accumulated active-speech samples (~300 ms at 16 kHz) before
+/// post-speech silence is allowed to trigger auto-send.
+const MIN_AUTO_SEND_SPEECH_SAMPLES: usize = (constants::WHISPER_SAMPLE_RATE as usize * 3) / 10;
+/// Silence confirmation window after `smart-turn-v3.2` confirms a semantic turn ended.
+const AUTO_SEND_SEMANTIC_SILENCE: Duration = Duration::from_millis(900);
+/// Fallback silence confirmation window when no semantic turn signal is available.
+const AUTO_SEND_FALLBACK_SILENCE: Duration = Duration::from_millis(1800);
+/// Minimum RMS energy for a VAD-accepted frame to count as active speech rather
+/// than post-speech VAD hangover silence.
+const AUTO_SEND_SPEECH_RMS_FLOOR: f32 = 0.008;
+/// Higher RMS threshold when VAD is completely disabled.
+const AUTO_SEND_NO_VAD_RMS_FLOOR: f32 = 0.012;
 
 /// How 16 kHz mono frames should be filtered for one recording session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +81,76 @@ pub type LevelCallback = Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>;
 /// order. Used to feed live streaming transcription as audio arrives.
 pub type AudioFrameCallback = Arc<dyn Fn(&[f32]) + Send + Sync + 'static>;
 
+/// Callbacks that enable post-speech silence auto-send inside `CaptureSink`.
+pub struct AutoSendHooks {
+    /// Invoked once when post-speech silence crosses the active endpoint threshold.
+    pub on_auto_send: Arc<dyn Fn() + Send + Sync + 'static>,
+    /// Returns true if `smart-turn-v3.2` has confirmed semantic turn completion.
+    pub is_semantic_turn_ended: Arc<dyn Fn() -> bool + Send + Sync + 'static>,
+    /// Invoked when fresh active speech resumes so a stale semantic-turn flag is cleared.
+    pub on_speech_resumed: Arc<dyn Fn() + Send + Sync + 'static>,
+}
+
+/// Pure, deterministic post-speech silence tracker for automatic finalize & send.
+pub(crate) struct AutoSendTracker {
+    speech_samples: usize,
+    last_speech_at: Option<Instant>,
+    fired: bool,
+}
+
+impl AutoSendTracker {
+    pub(crate) fn new() -> Self {
+        Self {
+            speech_samples: 0,
+            last_speech_at: None,
+            fired: false,
+        }
+    }
+
+    /// Observe one frame and return `(should_fire_auto_send, speech_active)`.
+    pub(crate) fn observe(
+        &mut self,
+        is_active_speech: bool,
+        frame_samples: usize,
+        now: Instant,
+        semantic_turn_ended: bool,
+    ) -> (bool, bool) {
+        if self.fired {
+            return (false, false);
+        }
+        if is_active_speech {
+            self.speech_samples = self.speech_samples.saturating_add(frame_samples);
+            self.last_speech_at = Some(now);
+            return (false, true);
+        }
+
+        if self.speech_samples < MIN_AUTO_SEND_SPEECH_SAMPLES {
+            return (false, false);
+        }
+        let Some(last_speech) = self.last_speech_at else {
+            return (false, false);
+        };
+        let threshold = if semantic_turn_ended {
+            AUTO_SEND_SEMANTIC_SILENCE
+        } else {
+            AUTO_SEND_FALLBACK_SILENCE
+        };
+        if now.saturating_duration_since(last_speech) >= threshold {
+            self.fired = true;
+            return (true, false);
+        }
+        (false, false)
+    }
+}
+
+fn frame_rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+    (sum_sq / samples.len() as f32).sqrt()
+}
+
 /// What a finished recording hands back.
 pub struct CapturedAudio {
     /// 16 kHz mono samples that passed the VAD policy.
@@ -88,6 +172,8 @@ pub struct CaptureSink {
     denoised_buf: Vec<f32>,
     vad_pending: Vec<f32>,
     vad_frame_buf: Vec<f32>,
+    auto_send_hooks: Option<AutoSendHooks>,
+    auto_send_tracker: AutoSendTracker,
     visualizer: AudioVisualiser,
     on_levels: LevelCallback,
     on_audio: AudioFrameCallback,
@@ -109,6 +195,7 @@ impl CaptureSink {
         mut vad: CaptureVad,
         policy: VadPolicy,
         noise_suppression: bool,
+        auto_send_hooks: Option<AutoSendHooks>,
         on_levels: LevelCallback,
         on_audio: AudioFrameCallback,
         ready: mpsc::Sender<()>,
@@ -126,6 +213,8 @@ impl CaptureSink {
             denoised_buf: Vec::with_capacity(frame_samples),
             vad_pending: Vec::with_capacity(frame_samples * 2),
             vad_frame_buf: vec![0.0; frame_samples],
+            auto_send_hooks,
+            auto_send_tracker: AutoSendTracker::new(),
             visualizer: AudioVisualiser::new(
                 constants::WHISPER_SAMPLE_RATE,
                 VISUALIZER_WINDOW,
@@ -207,21 +296,47 @@ impl CaptureSink {
         }
     }
 
+    fn update_auto_send(&mut self, is_active_speech: bool, frame_samples: usize) {
+        let Some(hooks) = self.auto_send_hooks.as_ref() else {
+            return;
+        };
+        let semantic_ended = (hooks.is_semantic_turn_ended)();
+        let (should_fire, speech_active) = self.auto_send_tracker.observe(
+            is_active_speech,
+            frame_samples,
+            Instant::now(),
+            semantic_ended,
+        );
+        if speech_active {
+            (hooks.on_speech_resumed)();
+        } else if should_fire {
+            (hooks.on_auto_send)();
+        }
+    }
+
     fn drain_complete_vad_frames(&mut self) {
         let frame_samples = self.vad.frame_samples();
         while self.vad_pending.len() >= frame_samples {
             self.vad_frame_buf
                 .copy_from_slice(&self.vad_pending[..frame_samples]);
             self.vad_pending.drain(..frame_samples);
-            match self
+            let rms = frame_rms(&self.vad_frame_buf);
+            let vad_is_speech = match self
                 .vad
                 .detector
                 .push_frame(&self.vad_frame_buf)
                 .unwrap_or(VadFrame::Speech(&self.vad_frame_buf))
             {
-                VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
-                VadFrame::Noise => {}
-            }
+                VadFrame::Speech(frame) => {
+                    Self::emit(&mut self.samples, &self.on_audio, frame);
+                    true
+                }
+                VadFrame::Noise => false,
+            };
+            self.update_auto_send(
+                vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,
+                frame_samples,
+            );
         }
     }
 
@@ -253,7 +368,10 @@ impl Sink for CaptureSink {
                 (self.on_levels)(levels);
             }
             if self.policy == VadPolicy::Disabled {
+                let rms = frame_rms(&self.denoised_buf);
+                let len = self.denoised_buf.len();
                 Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
+                self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, len);
                 return;
             }
             self.vad_pending.extend_from_slice(&self.denoised_buf);
@@ -266,21 +384,31 @@ impl Sink for CaptureSink {
         }
 
         if self.policy == VadPolicy::Disabled {
+            let rms = frame_rms(real);
             Self::emit(&mut self.samples, &self.on_audio, real);
+            self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, real.len());
             return;
         }
 
         // The detector needs whole frames, so the final chunk goes in with its
         // zero padding; at most one frame of silence reaches the recording.
-        match self
+        let rms = frame_rms(real);
+        let vad_is_speech = match self
             .vad
             .detector
             .push_frame(chunk.samples)
             .unwrap_or(VadFrame::Speech(chunk.samples))
         {
-            VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
-            VadFrame::Noise => {}
-        }
+            VadFrame::Speech(frame) => {
+                Self::emit(&mut self.samples, &self.on_audio, frame);
+                true
+            }
+            VadFrame::Noise => false,
+        };
+        self.update_auto_send(
+            vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,
+            real.len(),
+        );
     }
 }
 

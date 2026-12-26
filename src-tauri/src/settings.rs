@@ -581,6 +581,10 @@ pub struct AppSettings {
     /// Real-time RNNoise background noise suppression before VAD and ASR.
     #[serde(default = "default_noise_suppression_enabled")]
     pub noise_suppression_enabled: bool,
+    /// Automatically finalize and paste when the speaker pauses in Toggle / locked mode.
+    /// (Hands-Free mode always auto-sends on post-speech silence.)
+    #[serde(default)]
+    pub auto_send_on_silence: bool,
 }
 
 fn default_noise_suppression_enabled() -> bool {
@@ -1166,6 +1170,7 @@ pub fn get_default_settings() -> AppSettings {
         overlay_style: default_overlay_style(),
         hands_free_mode: false,
         noise_suppression_enabled: default_noise_suppression_enabled(),
+        auto_send_on_silence: false,
     }
 }
 

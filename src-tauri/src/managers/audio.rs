@@ -4,7 +4,8 @@ use crate::audio_toolkit::{
         frames_for_duration_ms, EarshotVad, SmoothedVad, VAD_OFFLINE_HANGOVER_MS, VAD_ONSET_MS,
         VAD_PREFILL_MS, VAD_STREAMING_HANGOVER_MS,
     },
-    CaptureSink, CaptureVad, SileroVad, SpeechScorer, VadPolicy, VoiceActivityDetector,
+    AutoSendHooks, CaptureSink, CaptureVad, SileroVad, SpeechScorer, VadPolicy,
+    VoiceActivityDetector,
 };
 use crate::helpers::clamshell;
 use crate::managers::transcription::StreamRouter;
@@ -1164,11 +1165,26 @@ impl AudioRecordingManager {
             }
 
             let (ready_tx, receiver) = mpsc::channel();
-            let noise_suppression = get_settings(&self.app_handle).noise_suppression_enabled;
+            let current_settings = get_settings(&self.app_handle);
+            let noise_suppression = current_settings.noise_suppression_enabled;
+            crate::hands_free::clear_semantic_turn_ended();
+            let auto_send_enabled =
+                crate::hands_free::is_active() || current_settings.auto_send_on_silence;
+            let auto_send_hooks = auto_send_enabled.then(|| {
+                let app_for_send = self.app_handle.clone();
+                AutoSendHooks {
+                    on_auto_send: Arc::new(move || {
+                        crate::hands_free::trigger_auto_send(&app_for_send);
+                    }),
+                    is_semantic_turn_ended: Arc::new(crate::hands_free::is_semantic_turn_ended),
+                    on_speech_resumed: Arc::new(crate::hands_free::clear_semantic_turn_ended),
+                }
+            });
             let sink = CaptureSink::new(
                 self.lend_vad()?,
                 vad_policy,
                 noise_suppression,
+                auto_send_hooks,
                 Arc::clone(&self.on_levels),
                 Arc::clone(&self.on_audio),
                 ready_tx,

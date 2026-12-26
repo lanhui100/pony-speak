@@ -397,6 +397,10 @@
       "handsFree": {
         "label": "Hands-Free Mode",
         "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
+      },
+      "autoSendOnSilence": {
+        "label": "無音で自動送信",
+        "description": "トグル録音モードで話し終えて少し待つと、自動で確定して入力します（ハンズフリーでは常時有効）。"
       }
     },
     "models": {

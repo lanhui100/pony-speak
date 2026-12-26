@@ -9,6 +9,7 @@ import { SettingsGroup } from "../../ui/SettingsGroup";
 import { OutputDeviceSelector } from "../OutputDeviceSelector";
 import { ShortcutActivationSetting } from "../ShortcutActivation";
 import { HandsFreeMode } from "../HandsFreeMode";
+import { AutoSendOnSilence } from "../AutoSendOnSilence";
 import { AudioFeedback } from "../AudioFeedback";
 import { useSettings } from "../../../hooks/useSettings";
 import { VolumeSlider } from "../VolumeSlider";
@@ -32,6 +33,7 @@ export const GeneralSettings: React.FC = () => {
         <ShortcutInput shortcutId="transcribe" grouped={true} />
         <ShortcutActivationSetting descriptionMode="tooltip" grouped={true} />
         <HandsFreeMode descriptionMode="tooltip" grouped={true} />
+        <AutoSendOnSilence descriptionMode="tooltip" grouped={true} />
         {getSetting("hands_free_mode") && (
           <ShortcutInput shortcutId="hands_free_toggle" grouped={true} />
         )}

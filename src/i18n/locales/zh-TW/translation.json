@@ -397,6 +397,10 @@
       "handsFree": {
         "label": "免按鍵模式 (Hands-Free)",
         "description": "待機時收縮為圓形停用圖示並徹底釋放麥克風；可透過快捷鍵或點擊懸浮窗隨時啟停聽寫且不搶佔目前視窗焦點。"
+      },
+      "autoSendOnSilence": {
+        "label": "停說自動傳送",
+        "description": "在切換錄音模式下，說完話停頓片刻後自動結束辨識並上屏傳送（免手模式預設開啟）。"
       }
     },
     "models": {

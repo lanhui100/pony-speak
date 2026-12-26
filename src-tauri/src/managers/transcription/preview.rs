@@ -469,6 +469,9 @@ impl<'a> ChunkedPreviewDecode<'a> {
                         decision.elapsed.as_millis()
                     );
                     turn_ended = decision.ended;
+                    if turn_ended {
+                        crate::hands_free::mark_semantic_turn_ended();
+                    }
                 }
                 Err(e) => {
                     debug!("smart-turn check failed (continuing without cut): {}", e);
