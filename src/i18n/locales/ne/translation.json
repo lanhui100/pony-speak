@@ -348,6 +348,10 @@
           "transcribe_with_post_process": {
             "name": "पोस्ट-प्रोसेसिङ हटकी",
             "description": "वैकल्पिक: तपाईंको ट्रान्सक्रिप्सनमा सधैँ AI पोस्ट-प्रोसेसिङ लागू गर्ने छुट्टै हटकी।"
+          },
+          "hands_free_toggle": {
+            "name": "Hands-Free Toggle",
+            "description": "Start dictation or immediately pause without pasting and release the microphone."
           }
         },
         "errors": {
@@ -389,6 +393,10 @@
           "push_to_talk": "सर्टकट थिचिराखेसम्म रेकर्ड गर्छ",
           "toggle": "रेकर्डिङ सुरु गर्न सर्टकट ट्याप गर्नुहोस्, रोक्न फेरि ट्याप गर्नुहोस्"
         }
+      },
+      "handsFree": {
+        "label": "Hands-Free Mode",
+        "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
       }
     },
     "models": {
@@ -1007,7 +1015,11 @@
   "overlay": {
     "transcribing": "ट्रान्सक्राइब गरिँदैछ...",
     "processing": "प्रशोधन गरिँदैछ...",
-    "loadingModel": "मोडेल लोड गरिँदैछ..."
+    "loadingModel": "मोडेल लोड गरिँदैछ...",
+    "handsFreeDeactivatedTooltip": "Click or press {{shortcut}} to start dictating",
+    "handsFreeDeactivatedTooltipNoKey": "Click to start dictating",
+    "pauseHandsFree": "Pause hands-free dictation",
+    "copiedToClipboard": "Copied to clipboard · {{pasteKey}}"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} ले 1 सर्टकट रोकिरहेको हुन सक्छ",

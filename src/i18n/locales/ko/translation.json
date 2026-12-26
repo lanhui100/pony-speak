@@ -348,6 +348,10 @@
           "transcribe_with_post_process": {
             "name": "후처리 단축키",
             "description": "선택 사항: 항상 AI 후처리를 적용하는 전용 단축키입니다."
+          },
+          "hands_free_toggle": {
+            "name": "Hands-Free Toggle",
+            "description": "Start dictation or immediately pause without pasting and release the microphone."
           }
         },
         "errors": {
@@ -389,6 +393,10 @@
           "push_to_talk": "단축키를 누르고 있는 동안 녹음합니다",
           "toggle": "단축키를 탭하면 녹음을 시작하고, 다시 탭하면 중지합니다"
         }
+      },
+      "handsFree": {
+        "label": "Hands-Free Mode",
+        "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
       }
     },
     "models": {
@@ -1007,7 +1015,11 @@
   "overlay": {
     "transcribing": "텍스트로 변환 중...",
     "processing": "처리 중...",
-    "loadingModel": "모델 로딩 중..."
+    "loadingModel": "모델 로딩 중...",
+    "handsFreeDeactivatedTooltip": "Click or press {{shortcut}} to start dictating",
+    "handsFreeDeactivatedTooltipNoKey": "Click to start dictating",
+    "pauseHandsFree": "Pause hands-free dictation",
+    "copiedToClipboard": "Copied to clipboard · {{pasteKey}}"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}}이(가) 단축키 1개를 차단하고 있을 수 있습니다",

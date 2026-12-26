@@ -2577,6 +2577,16 @@ impl ModelManager {
         })
     }
 
+    /// The semantic end-of-turn detector (`smart-turn-v3.2`) file, when it is
+    /// present on disk (HF cache or local models directory).
+    pub fn turn_detector_path(&self) -> Option<PathBuf> {
+        let detector = crate::catalog::TURN_DETECTOR.as_ref()?;
+        hf_cached_path(&detector.repo_id, &detector.revision, &detector.filename).or_else(|| {
+            let local = self.models_dir.join(&detector.filename);
+            local.is_file().then_some(local)
+        })
+    }
+
     pub fn cancel_download(&self, model_id: &str) -> Result<()> {
         debug!("ModelManager: cancel_download called for: {}", model_id);
 

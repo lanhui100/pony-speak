@@ -1,3 +1,4 @@
+use crate::active_app::ActiveAppCategory;
 use crate::observability::provider::with_tracer;
 use crate::settings::PostProcessApiFormat;
 use log::debug;
@@ -15,7 +16,10 @@ pub const ATTR_DEPLOYMENT_ENVIRONMENT: &str = "deployment.environment";
 // ---- Langfuse / Trace Constants ----
 pub const SPAN_DICTATION: &str = "dictation";
 pub const SPAN_TRANSCRIPTION_LOCAL: &str = "transcription.local";
+pub const SPAN_TRANSCRIPTION_PREVIEW: &str = "transcription.preview";
+pub const SPAN_TURN_DETECT: &str = "turn.detect";
 pub const SPAN_LLM_CHAT: &str = "llm.chat";
+pub const SPAN_PASTE_COMMIT: &str = "paste.commit";
 
 pub const ATTR_LANGFUSE_TRACE_NAME: &str = "langfuse.trace.name";
 pub const ATTR_LANGFUSE_TRACE_TAGS: &str = "langfuse.trace.tags";
@@ -39,6 +43,10 @@ pub const ATTR_GEN_AI_RESPONSE_FINISH_REASON: &str = "gen_ai.response.finish_rea
 pub const ATTR_DICTATION_OUTCOME: &str = "pony.dictation.outcome";
 pub const ATTR_DICTATION_POST_PROCESS_ENABLED: &str = "pony.dictation.post_process_enabled";
 pub const ATTR_DICTATION_POST_PROCESS_FAILED: &str = "pony.dictation.post_process_failed";
+pub const ATTR_DICTATION_TRIGGER_MODE: &str = "pony.dictation.trigger_mode";
+pub const ATTR_DICTATION_ACTIVE_APP_CATEGORY: &str = "pony.dictation.active_app_category";
+pub const ATTR_DICTATION_TTFP_MS: &str = "pony.dictation.ttfp_ms";
+pub const ATTR_DICTATION_UTTERANCE_COUNT: &str = "pony.dictation.utterance_count";
 
 pub const ATTR_ASR_MODEL: &str = "pony.asr.model";
 pub const ATTR_ASR_AUDIO_DURATION_MS: &str = "pony.asr.audio_duration_ms";
@@ -48,8 +56,43 @@ pub const ATTR_ASR_CHUNK_COUNT: &str = "pony.asr.chunk_count";
 pub const ATTR_ASR_VAD_FILTERED: &str = "pony.asr.vad_filtered";
 pub const ATTR_ASR_LIVE_DECODE: &str = "pony.asr.live_decode";
 
+pub const ATTR_PREVIEW_TRIGGER: &str = "pony.preview.trigger";
+pub const ATTR_PREVIEW_AUDIO_MS: &str = "pony.preview.audio_ms";
+pub const ATTR_PREVIEW_RTF: &str = "pony.preview.rtf";
+pub const ATTR_PREVIEW_ROLLBACK_CHARS: &str = "pony.preview.rollback_chars";
+pub const ATTR_PREVIEW_TOTAL_CHARS: &str = "pony.preview.total_chars";
+
+pub const ATTR_TURN_SILENCE_MS: &str = "pony.turn.silence_ms";
+pub const ATTR_TURN_WINDOW_MS: &str = "pony.turn.window_ms";
+pub const ATTR_TURN_COMPLETE_PROB: &str = "pony.turn.complete_prob";
+pub const ATTR_TURN_DECISION: &str = "pony.turn.decision";
+
 pub const ATTR_LLM_MODE: &str = "pony.llm.mode";
 pub const ATTR_LLM_ENDPOINT_SANITIZED: &str = "pony.llm.endpoint";
+pub const ATTR_LLM_ACTIVE_APP_CATEGORY: &str = "pony.llm.active_app_category";
+pub const ATTR_LLM_DRAFT_CHARS: &str = "pony.llm.draft_chars";
+pub const ATTR_LLM_OUTPUT_CHARS: &str = "pony.llm.output_chars";
+pub const ATTR_LLM_SEGMENT_COUNT: &str = "pony.llm.segment_count";
+
+pub const ATTR_PASTE_HWND_MATCHED: &str = "pony.paste.hwnd_matched";
+pub const ATTR_PASTE_BLOCKED_BY_FOCUS_CHANGE: &str = "pony.paste.blocked_by_focus_change";
+
+/// How a dictation session was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TriggerMode {
+    #[default]
+    Hotkey,
+    HandsFree,
+}
+
+impl TriggerMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hotkey => "hotkey",
+            Self::HandsFree => "hands_free",
+        }
+    }
+}
 
 /// Whitelist mapping for `gen_ai.system` so arbitrary user strings never hit the wire.
 pub fn gen_ai_system_for_provider(
@@ -96,6 +139,25 @@ pub struct TranscriptionMetadata {
     pub live_decode: bool,
 }
 
+/// Privacy-safe numeric/categorical metrics for one adaptive preview refresh.
+#[derive(Debug, Clone, Default)]
+pub struct PreviewMetrics {
+    pub trigger: &'static str,
+    pub audio_ms: i64,
+    pub rtf: f64,
+    pub rollback_chars: i64,
+    pub total_chars: i64,
+}
+
+/// Privacy-safe metrics for one semantic end-of-turn check (`smart-turn-v3.2`).
+#[derive(Debug, Clone, Default)]
+pub struct TurnDetectMetrics {
+    pub silence_ms: i64,
+    pub window_ms: i64,
+    pub complete_prob: f64,
+    pub complete: bool,
+}
+
 /// Root trace guard for one dictation session (`dictation`).
 /// Holds `None` when trace reporting is disabled (zero allocation).
 pub struct DictationTrace {
@@ -104,6 +166,14 @@ pub struct DictationTrace {
 
 impl DictationTrace {
     pub fn start(session_id: &str) -> Self {
+        Self::start_with_metadata(session_id, TriggerMode::Hotkey, ActiveAppCategory::Other)
+    }
+
+    pub fn start_with_metadata(
+        session_id: &str,
+        trigger_mode: TriggerMode,
+        app_category: ActiveAppCategory,
+    ) -> Self {
         let cx = with_tracer(|tracer| {
             let span = tracer
                 .span_builder(SPAN_DICTATION)
@@ -112,9 +182,14 @@ impl DictationTrace {
                     KeyValue::new(ATTR_LANGFUSE_TRACE_NAME, SPAN_DICTATION),
                     KeyValue::new(
                         ATTR_LANGFUSE_TRACE_TAGS,
-                        Value::Array(opentelemetry::Array::String(vec!["desktop".into()])),
+                        Value::Array(opentelemetry::Array::String(vec![
+                            "desktop".into(),
+                            trigger_mode.as_str().into(),
+                        ])),
                     ),
                     KeyValue::new(ATTR_LANGFUSE_SESSION_ID, session_id.to_string()),
+                    KeyValue::new(ATTR_DICTATION_TRIGGER_MODE, trigger_mode.as_str()),
+                    KeyValue::new(ATTR_DICTATION_ACTIVE_APP_CATEGORY, app_category.as_str()),
                 ])
                 .start(&tracer);
 
@@ -128,6 +203,29 @@ impl DictationTrace {
 
     pub fn context(&self) -> Option<&Context> {
         self.cx.as_ref()
+    }
+
+    pub fn record_active_app_category(&self, app_category: ActiveAppCategory) {
+        if let Some(cx) = &self.cx {
+            cx.span().set_attribute(KeyValue::new(
+                ATTR_DICTATION_ACTIVE_APP_CATEGORY,
+                app_category.as_str(),
+            ));
+        }
+    }
+
+    pub fn record_ttfp_ms(&self, ttfp_ms: i64) {
+        if let Some(cx) = &self.cx {
+            cx.span()
+                .set_attribute(KeyValue::new(ATTR_DICTATION_TTFP_MS, ttfp_ms));
+        }
+    }
+
+    pub fn record_utterance_count(&self, count: i64) {
+        if let Some(cx) = &self.cx {
+            cx.span()
+                .set_attribute(KeyValue::new(ATTR_DICTATION_UTTERANCE_COUNT, count));
+        }
     }
 
     pub fn record_outcome(
@@ -234,6 +332,160 @@ impl Drop for TranscriptionSpan {
     }
 }
 
+/// Child span guard for one adaptive preview refresh (`transcription.preview`).
+/// Accepts an explicit `parent_cx` so worker threads across `mpsc` channels stay
+/// attached to the root `dictation` trace.
+pub struct PreviewSpan {
+    span: Option<SdkSpan>,
+}
+
+impl PreviewSpan {
+    pub fn start(parent_cx: Option<&Context>) -> Self {
+        let span = with_tracer(|tracer| {
+            let builder = tracer
+                .span_builder(SPAN_TRANSCRIPTION_PREVIEW)
+                .with_kind(SpanKind::Internal);
+            match parent_cx {
+                Some(cx) => tracer.build_with_context(builder, cx),
+                None => tracer.build(builder),
+            }
+        });
+        Self { span }
+    }
+
+    pub fn record(&mut self, metrics: &PreviewMetrics) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(ATTR_PREVIEW_TRIGGER, metrics.trigger));
+        span.set_attribute(KeyValue::new(ATTR_PREVIEW_AUDIO_MS, metrics.audio_ms));
+        span.set_attribute(KeyValue::new(ATTR_PREVIEW_RTF, metrics.rtf));
+        span.set_attribute(KeyValue::new(
+            ATTR_PREVIEW_ROLLBACK_CHARS,
+            metrics.rollback_chars,
+        ));
+        span.set_attribute(KeyValue::new(ATTR_PREVIEW_TOTAL_CHARS, metrics.total_chars));
+    }
+
+    pub fn record_error(&mut self, message: &str) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "ERROR"));
+            span.set_status(Status::error(message.to_string()));
+        }
+    }
+}
+
+impl Drop for PreviewSpan {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            span.end();
+        }
+    }
+}
+
+/// Child span guard for one semantic end-of-turn check (`turn.detect`).
+pub struct TurnDetectSpan {
+    span: Option<SdkSpan>,
+}
+
+impl TurnDetectSpan {
+    pub fn start(parent_cx: Option<&Context>) -> Self {
+        let span = with_tracer(|tracer| {
+            let builder = tracer
+                .span_builder(SPAN_TURN_DETECT)
+                .with_kind(SpanKind::Internal);
+            match parent_cx {
+                Some(cx) => tracer.build_with_context(builder, cx),
+                None => tracer.build(builder),
+            }
+        });
+        Self { span }
+    }
+
+    pub fn record(&mut self, metrics: &TurnDetectMetrics) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(ATTR_TURN_SILENCE_MS, metrics.silence_ms));
+        span.set_attribute(KeyValue::new(ATTR_TURN_WINDOW_MS, metrics.window_ms));
+        span.set_attribute(KeyValue::new(
+            ATTR_TURN_COMPLETE_PROB,
+            metrics.complete_prob,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_TURN_DECISION,
+            if metrics.complete {
+                "complete"
+            } else {
+                "incomplete"
+            },
+        ));
+    }
+
+    pub fn record_error(&mut self, message: &str) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "ERROR"));
+            span.set_status(Status::error(message.to_string()));
+        }
+    }
+}
+
+impl Drop for TurnDetectSpan {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            span.end();
+        }
+    }
+}
+
+/// Child span guard for final paste commit (`paste.commit`).
+pub struct PasteCommitSpan {
+    span: Option<SdkSpan>,
+}
+
+impl PasteCommitSpan {
+    pub fn start(parent_cx: Option<&Context>) -> Self {
+        let span = with_tracer(|tracer| {
+            let builder = tracer
+                .span_builder(SPAN_PASTE_COMMIT)
+                .with_kind(SpanKind::Internal);
+            match parent_cx {
+                Some(cx) => tracer.build_with_context(builder, cx),
+                None => tracer.build(builder),
+            }
+        });
+        Self { span }
+    }
+
+    pub fn record(&mut self, hwnd_matched: Option<bool>, blocked_by_focus_change: bool) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        if let Some(matched) = hwnd_matched {
+            span.set_attribute(KeyValue::new(ATTR_PASTE_HWND_MATCHED, matched));
+        }
+        span.set_attribute(KeyValue::new(
+            ATTR_PASTE_BLOCKED_BY_FOCUS_CHANGE,
+            blocked_by_focus_change,
+        ));
+    }
+
+    pub fn record_error(&mut self, message: &str) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "ERROR"));
+            span.set_status(Status::error(message.to_string()));
+        }
+    }
+}
+
+impl Drop for PasteCommitSpan {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            span.end();
+        }
+    }
+}
+
 /// Child span guard for an LLM post-processing request (`llm.chat`, Langfuse `generation`).
 /// Automatically attaches to `Context::current()` when invoked inside a `DictationTrace`.
 pub struct LlmChatSpan {
@@ -276,6 +528,31 @@ impl LlmChatSpan {
         if let Some(span) = self.span.as_mut() {
             span.set_attribute(KeyValue::new(ATTR_GEN_AI_REQUEST_RETRY_COUNT, retry_count));
         }
+    }
+
+    pub fn record_polish_metrics(
+        &mut self,
+        app_category: ActiveAppCategory,
+        draft_chars: usize,
+        output_chars: usize,
+        segment_count: i64,
+    ) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_ACTIVE_APP_CATEGORY,
+            app_category.as_str(),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_DRAFT_CHARS,
+            i64::try_from(draft_chars).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_OUTPUT_CHARS,
+            i64::try_from(output_chars).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(ATTR_LLM_SEGMENT_COUNT, segment_count));
     }
 
     pub fn record_usage(&mut self, usage: &LlmUsage) {

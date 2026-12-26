@@ -348,6 +348,10 @@
           "transcribe_with_post_process": {
             "name": "Post-Processing Hotkey",
             "description": "Optional: A dedicated hotkey that always applies AI post-processing to your transcription."
+          },
+          "hands_free_toggle": {
+            "name": "Hands-Free Toggle",
+            "description": "Start dictation or immediately pause without pasting and release the microphone."
           }
         },
         "errors": {
@@ -389,6 +393,10 @@
           "push_to_talk": "Records while you hold the shortcut",
           "toggle": "Tap the shortcut to start recording, tap again to stop"
         }
+      },
+      "handsFree": {
+        "label": "Hands-Free Mode",
+        "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
       }
     },
     "models": {
@@ -1007,7 +1015,11 @@
   "overlay": {
     "transcribing": "Transcribing...",
     "processing": "Processing...",
-    "loadingModel": "Loading model..."
+    "loadingModel": "Loading model...",
+    "handsFreeDeactivatedTooltip": "Click or press {{shortcut}} to start dictating",
+    "handsFreeDeactivatedTooltipNoKey": "Click to start dictating",
+    "pauseHandsFree": "Pause hands-free dictation",
+    "copiedToClipboard": "Copied to clipboard · {{pasteKey}}"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} may be blocking 1 shortcut",

@@ -251,12 +251,18 @@ pub fn change_binding(
         });
     }
 
+    let is_hands_free_binding = id == "hands_free_toggle";
+
     // Update the binding in the settings
     settings.bindings.insert(id, updated_binding.clone());
 
     // Save the settings and synchronize any active Secure Input shadows.
     settings::write_settings(&app, settings);
     crate::secure_input::reconcile_fallback(&app);
+
+    if is_hands_free_binding {
+        let _ = app.emit_to("recording_overlay", "hands-free-state", "binding-updated");
+    }
 
     // Return the updated binding
     Ok(BindingResponse {
@@ -312,6 +318,9 @@ pub fn resume_all_shortcuts(app: &AppHandle) {
             continue;
         }
         if id == "transcribe_with_post_process" && !settings.post_process_enabled {
+            continue;
+        }
+        if id == "hands_free_toggle" && !settings.hands_free_mode {
             continue;
         }
         if let Err(e) = register_shortcut(app, binding.clone()) {
@@ -508,6 +517,11 @@ fn register_all_shortcuts_for_implementation(
 
         // Skip post-processing shortcut when the feature is disabled
         if id == "transcribe_with_post_process" && !current_settings.post_process_enabled {
+            continue;
+        }
+
+        // Skip hands-free toggle shortcut when hands-free mode is disabled
+        if id == "hands_free_toggle" && !current_settings.hands_free_mode {
             continue;
         }
 
@@ -773,6 +787,18 @@ pub fn change_overlay_style_setting(app: AppHandle, style: String) -> Result<(),
     // Keep the cached overlay-enabled flag in sync so emit_levels stops (or
     // resumes) emitting on the next audio callback.
     crate::overlay::update_overlay_enabled_cache(parsed != OverlayStyle::None);
+
+    // Sync Hands-Free circular capsule visibility with overlay_style changes.
+    if parsed == OverlayStyle::None {
+        if !crate::overlay::is_session_showing() {
+            crate::overlay::force_hide_recording_overlay(&app);
+        }
+    } else if settings::get_settings(&app).hands_free_mode
+        && !crate::overlay::is_session_showing()
+        && !crate::hands_free::is_active()
+    {
+        crate::overlay::show_deactivated_overlay(&app);
+    }
 
     // Reposition in case the window needs to re-center for the new style.
     crate::utils::update_overlay_position(&app);
@@ -1425,6 +1451,32 @@ pub fn change_vad_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), S
     settings.vad_enabled = enabled;
     settings::write_settings(&app, settings);
     Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_hands_free_mode_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.hands_free_mode = enabled;
+    settings::write_settings(&app, settings.clone());
+
+    if let Some(binding) = settings.bindings.get("hands_free_toggle").cloned() {
+        if enabled {
+            let _ = register_shortcut(&app, binding);
+        } else {
+            let _ = unregister_shortcut(&app, binding);
+        }
+    }
+
+    crate::hands_free::on_hands_free_mode_changed(&app, enabled);
+    crate::secure_input::reconcile_fallback(&app);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn toggle_hands_free_active(app: AppHandle) -> Result<(), String> {
+    crate::hands_free::toggle_active(&app)
 }
 
 #[tauri::command]

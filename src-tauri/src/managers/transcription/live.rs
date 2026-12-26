@@ -1,14 +1,17 @@
 //! A recording's live decode: a stream the model decodes as audio arrives,
-//! or long-form chunks decoded as the recording goes.
+//! adaptive chunked preview for non-streaming models, or long-form chunks
+//! decoded as the recording goes.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use log::{debug, error, info};
+use opentelemetry::Context;
 use transcribe_cpp::StreamOptions;
 
 use super::chunked::{ChunkSetup, ChunkedDecode, PendingSetup};
 use super::policy::LiveDecode;
+use super::preview::ChunkedPreviewDecode;
 use super::{
     emit_stream_text, join_chunks, lock_perf, PreviewScript, RunOutcome, RunSetup,
     StreamFinalizeReply, StreamPerf, TranscriptionManager,
@@ -25,6 +28,8 @@ pub(super) struct LiveSession<'a> {
 enum LiveDecoder<'a> {
     /// With the run setup its result finishes with.
     Stream(StreamSession<'a>, Box<RunSetup>),
+    /// App-layer adaptive chunked preview for non-streaming models.
+    ChunkedPreview(Box<ChunkedPreviewDecode<'a>>),
     /// Its setup is resolved by its first chunk.
     Chunked(Box<ChunkedDecode<'a>>),
 }
@@ -41,6 +46,7 @@ impl<'a> LiveSession<'a> {
         mode: LiveDecode,
         info: &LoadedInfo,
         model_id: &str,
+        parent_cx: Option<Context>,
     ) -> Option<Self> {
         if mode == LiveDecode::None {
             return None;
@@ -57,6 +63,19 @@ impl<'a> LiveSession<'a> {
                 let setup = tm.setup_for(info, &settings, &plan, &[]);
                 let stream = StreamSession::begin(tm, info, &settings, &setup, model_id)?;
                 LiveDecoder::Stream(stream, Box::new(setup))
+            }
+            LiveDecode::ChunkedPreview => {
+                LiveDecoder::ChunkedPreview(Box::new(ChunkedPreviewDecode::new(
+                    tm,
+                    tm.engine.cancel_mark(),
+                    PendingSetup {
+                        plan,
+                        info: info.clone(),
+                        settings,
+                    },
+                    model_id,
+                    parent_cx,
+                )))
             }
             LiveDecode::Chunked => {
                 info!("Live long-form chunking started (model '{}')", model_id);
@@ -77,9 +96,20 @@ impl<'a> LiveSession<'a> {
         Some(Self { decoder })
     }
 
+    pub(super) fn wants_idle_tick(&self) -> bool {
+        matches!(self.decoder, LiveDecoder::ChunkedPreview(_))
+    }
+
+    pub(super) fn on_idle_tick(&mut self) {
+        if let LiveDecoder::ChunkedPreview(preview) = &mut self.decoder {
+            preview.on_idle_tick();
+        }
+    }
+
     pub(super) fn feed(&mut self, pcm: Vec<f32>) {
         match &mut self.decoder {
             LiveDecoder::Stream(stream, _) => stream.feed(pcm),
+            LiveDecoder::ChunkedPreview(preview) => preview.feed(pcm),
             LiveDecoder::Chunked(chunks) => chunks.push(pcm),
         }
     }
@@ -98,6 +128,7 @@ impl<'a> LiveSession<'a> {
                         chunk_count: Some(1),
                     }))
             }
+            LiveDecoder::ChunkedPreview(preview) => preview.finish(recorded_samples),
             LiveDecoder::Chunked(chunks) => finish_chunks(*chunks, recorded_samples),
         }
     }

@@ -1,5 +1,6 @@
 //! How audio is decoded: the one place the model's traits and the settings
-//! choose between streaming, long-form chunking and a single run.
+//! choose between streaming, adaptive chunked preview, long-form chunking
+//! and a single run.
 
 use crate::engine_supervisor::LoadedInfo;
 
@@ -28,6 +29,9 @@ impl ModelTraits {
 pub enum LiveDecode {
     /// The model decodes the audio as it arrives.
     Stream,
+    /// Non-streaming model running app-layer adaptive chunked preview while
+    /// recording (fast first preview, throttled refresh, micro-pause refresh).
+    ChunkedPreview,
     /// Long audio is cut at pauses and each chunk decoded once its cut is
     /// certain.
     Chunked,
@@ -49,8 +53,20 @@ pub enum BatchDecode {
 /// Streaming wins: a streaming model handles long audio itself. Otherwise
 /// long audio is chunked unless the model keeps its accuracy on it.
 pub fn live_decode(model: ModelTraits, long_form_chunking: bool) -> LiveDecode {
+    live_decode_with_preview(model, long_form_chunking, false)
+}
+
+/// Extended live decode selector that enables `LiveDecode::ChunkedPreview`
+/// for non-streaming models when the live overlay preview is enabled.
+pub fn live_decode_with_preview(
+    model: ModelTraits,
+    long_form_chunking: bool,
+    live_preview_enabled: bool,
+) -> LiveDecode {
     if model.streaming {
         LiveDecode::Stream
+    } else if live_preview_enabled {
+        LiveDecode::ChunkedPreview
     } else if long_form_chunking && !model.long_form {
         LiveDecode::Chunked
     } else {

@@ -29,7 +29,7 @@ pub(super) struct PendingSetup {
 
 impl ChunkSetup {
     /// The setup, resolving a pending one with `audio`.
-    fn resolve(&mut self, tm: &TranscriptionManager, audio: &[f32]) -> &RunSetup {
+    pub(super) fn resolve(&mut self, tm: &TranscriptionManager, audio: &[f32]) -> &RunSetup {
         if let Self::Pending(pending) = self {
             let setup = tm.setup_for(&pending.info, &pending.settings, &pending.plan, audio);
             *self = Self::Ready(Box::new(setup));

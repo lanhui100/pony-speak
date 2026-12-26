@@ -371,6 +371,30 @@ pub static LANGUAGE_DETECTOR: Lazy<Option<LanguageDetectorFile>> = Lazy::new(|| 
     })
 });
 
+/// Catalog metadata for the bundled semantic end-of-turn detector (`smart-turn-v3.2`).
+pub struct TurnDetectorFile {
+    pub repo_id: String,
+    pub revision: String,
+    pub filename: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+pub static TURN_DETECTOR: Lazy<Option<TurnDetectorFile>> = Lazy::new(|| {
+    let model = ROOT
+        .models
+        .iter()
+        .find(|m| m.id == "smart-turn-v3.2" && m.role == "turn")?;
+    let file = model.default_file()?;
+    Some(TurnDetectorFile {
+        repo_id: model.repository.clone(),
+        revision: model.revision.clone(),
+        filename: file.filename.clone(),
+        size_bytes: file.size,
+        sha256: file.sha256.clone(),
+    })
+});
+
 /// A mirror copy of a catalog model's file, with the expected content hash for
 /// end-to-end verification. Mirrors are untrusted bit-pipes: the sha256 here
 /// (from the catalog compiled into the binary) is the trust anchor.
@@ -410,6 +434,20 @@ pub fn mirror_fallbacks(model_id: &str) -> Vec<MirrorFile> {
 /// Ordered mirror URLs for the language detector's file.
 pub fn language_detector_mirrors() -> Vec<MirrorFile> {
     LANGUAGE_DETECTOR.as_ref().map_or_else(Vec::new, |d| {
+        mirror_files(
+            &d.repo_id,
+            &d.revision,
+            &d.filename,
+            &d.sha256,
+            d.size_bytes,
+        )
+    })
+}
+
+/// Ordered mirror URLs for the semantic end-of-turn detector (`smart-turn-v3.2`).
+#[allow(dead_code)]
+pub fn turn_detector_mirrors() -> Vec<MirrorFile> {
+    TURN_DETECTOR.as_ref().map_or_else(Vec::new, |d| {
         mirror_files(
             &d.repo_id,
             &d.revision,
@@ -499,6 +537,16 @@ mod tests {
         let before = ids.len();
         ids.dedup();
         assert_eq!(before, ids.len(), "catalog descriptor ids must be unique");
+    }
+
+    #[test]
+    fn names_a_turn_detector() {
+        let detector = TURN_DETECTOR
+            .as_ref()
+            .expect("smart-turn-v3.2 should be in catalog");
+        assert!(detector.filename.ends_with(".gguf"));
+        assert!(!detector.sha256.is_empty());
+        assert!(detector.size_bytes > 0);
     }
 
     #[test]

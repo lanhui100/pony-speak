@@ -10,8 +10,9 @@ pub mod span;
 pub use config::{resolve_config, OtelConfig};
 pub use provider::{init, is_enabled, set_enabled, shutdown};
 pub use span::{
-    gen_ai_system_for_provider, DictationTrace, LlmChatSpan, LlmUsage, TranscriptionMetadata,
-    TranscriptionSpan,
+    gen_ai_system_for_provider, DictationTrace, LlmChatSpan, LlmUsage, PasteCommitSpan,
+    PreviewMetrics, PreviewSpan, TranscriptionMetadata, TranscriptionSpan, TriggerMode,
+    TurnDetectMetrics, TurnDetectSpan,
 };
 
 #[cfg(test)]

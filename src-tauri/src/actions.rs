@@ -5,7 +5,7 @@ use crate::audio_toolkit::VadPolicy;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;
-use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
+use crate::managers::transcription::policy::{live_decode_with_preview, LiveDecode, ModelTraits};
 use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::{Transcription, TranscriptionManager};
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
@@ -16,7 +16,7 @@ use crate::utils::{
     self, show_processing_overlay, show_recording_overlay, show_transcribing_overlay,
 };
 use crate::TranscriptionCoordinator;
-use log::{debug, error, warn};
+use log::{debug, error, info, warn};
 use once_cell::sync::Lazy;
 use opentelemetry::trace::FutureExt as _;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_specta::Event;
 
 /// How a dictation ended.
@@ -132,32 +132,132 @@ pub trait ShortcutAction: Send + Sync {
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
 }
 
-/// Foreground application captured when a dictation session starts, bound to
-/// `RECORDING_SESSION` so cancelled/failed takes or background file-drop jobs
-/// never consume stale app context.
-static LAST_ACTIVE_APP: Lazy<std::sync::Mutex<Option<(u64, String)>>> =
-    Lazy::new(|| std::sync::Mutex::new(None));
+/// Per-utterance context captured when a dictation session begins.
+/// Stored in a session-keyed map rather than a global singleton so overlapping
+/// async polishing or rapid hands-free utterances never clobber each other's
+/// foreground application, window handle (`HWND`), or root `DictationTrace`.
+pub(crate) struct UtteranceSession {
+    pub session_id: u64,
+    pub trace_session_uuid: String,
+    pub trigger_mode: crate::observability::TriggerMode,
+    pub window: crate::active_app::ActiveWindowContext,
+    pub trace: Option<crate::observability::DictationTrace>,
+}
 
-/// Clear any captured foreground app context (called on cancellation).
-pub(crate) fn clear_last_active_app() {
-    if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
-        *guard = None;
+static ACTIVE_UTTERANCE_SESSIONS: Lazy<std::sync::Mutex<HashMap<u64, UtteranceSession>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Maps an active recording `binding_id` to its `session_id` so `stop()`
+/// retrieves the exact session started for that binding instead of racing on
+/// the global `RECORDING_SESSION` counter.
+static ACTIVE_BINDING_SESSIONS: Lazy<std::sync::Mutex<HashMap<String, u64>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Remove a specific utterance session with an explicit trace outcome.
+pub(crate) fn remove_utterance_session_with_outcome(
+    session_id: u64,
+    binding_id: Option<&str>,
+    outcome: &str,
+) {
+    if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+        if let Some(mut removed) = guard.remove(&session_id) {
+            if let Some(trace) = removed.trace.take() {
+                trace.record_outcome(outcome, false, false);
+                trace.finish();
+            }
+        }
+    }
+    if let Some(bid) = binding_id {
+        if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
+            if bguard.get(bid).copied() == Some(session_id) {
+                bguard.remove(bid);
+            }
+        }
     }
 }
 
-fn capture_active_app_for_session(app: &AppHandle, session: u64) {
-    clear_last_active_app();
+/// Remove a specific utterance session (e.g., on start error or cancel).
+pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>) {
+    remove_utterance_session_with_outcome(session_id, binding_id, "cancelled");
+}
+
+/// Clear only the currently active recording session context with a custom trace outcome.
+/// Leaves any other already-detached sessions untouched.
+pub(crate) fn clear_active_utterance_with_outcome(outcome: &str) {
+    let current = RECORDING_SESSION.load(Ordering::SeqCst);
+    if current != 0 {
+        remove_utterance_session_with_outcome(current, None, outcome);
+    }
+    if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
+        bguard.retain(|_, &mut sid| sid != current);
+    }
+}
+
+/// Clear only the currently active recording session context (called on cancellation).
+/// Leaves any other already-detached sessions untouched.
+pub(crate) fn clear_last_active_app() {
+    clear_active_utterance_with_outcome("cancelled");
+}
+
+/// Return a cloned OTel `Context` for the given active session so worker threads
+/// (preview, smart-turn, VAD) can attach child spans during recording.
+pub(crate) fn active_session_trace_context(session_id: u64) -> Option<opentelemetry::Context> {
+    let guard = ACTIVE_UTTERANCE_SESSIONS.lock().ok()?;
+    guard
+        .get(&session_id)
+        .and_then(|s| s.trace.as_ref())
+        .and_then(|t| t.context().cloned())
+}
+
+fn store_utterance_session(binding_id: &str, session: UtteranceSession) {
+    let sid = session.session_id;
+    if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+        // Bound map growth if a previous session exited abnormally without stop().
+        if guard.len() >= 16 {
+            let min_keep = sid.saturating_sub(8);
+            guard.retain(|&id, _| id >= min_keep);
+        }
+        guard.insert(sid, session);
+    }
+    if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
+        bguard.insert(binding_id.to_string(), sid);
+    }
+}
+
+fn capture_utterance_session(
+    app: &AppHandle,
+    binding_id: &str,
+    session: u64,
+    trigger_mode: crate::observability::TriggerMode,
+) {
+    let trace_session_uuid = uuid::Uuid::new_v4().to_string();
+
     #[cfg(target_os = "macos")]
     {
+        let trace = crate::observability::DictationTrace::start_with_metadata(
+            &trace_session_uuid,
+            trigger_mode,
+            crate::active_app::ActiveAppCategory::Other,
+        );
+        store_utterance_session(
+            binding_id,
+            UtteranceSession {
+                session_id: session,
+                trace_session_uuid,
+                trigger_mode,
+                window: crate::active_app::ActiveWindowContext::default(),
+                trace: Some(trace),
+            },
+        );
         // NSWorkspace::frontmostApplication() must run on the macOS main thread.
         let _ = app.run_on_main_thread(move || {
-            if RECORDING_SESSION.load(Ordering::SeqCst) != session {
-                return;
-            }
-            if let Some(name) = crate::active_app::get_active_app_name() {
-                if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
-                    if RECORDING_SESSION.load(Ordering::SeqCst) == session {
-                        *guard = Some((session, name));
+            let window = crate::active_app::capture_active_window();
+            let category = window.category();
+            if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+                if let Some(entry) = guard.get_mut(&session) {
+                    entry.window = window;
+                    if let Some(trace) = entry.trace.as_ref() {
+                        trace.record_active_app_category(category);
                     }
                 }
             }
@@ -166,21 +266,49 @@ fn capture_active_app_for_session(app: &AppHandle, session: u64) {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        if let Some(name) = crate::active_app::get_active_app_name() {
-            if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
-                if RECORDING_SESSION.load(Ordering::SeqCst) == session {
-                    *guard = Some((session, name));
-                }
-            }
-        }
+        let window = crate::active_app::capture_active_window();
+        let trace = crate::observability::DictationTrace::start_with_metadata(
+            &trace_session_uuid,
+            trigger_mode,
+            window.category(),
+        );
+        store_utterance_session(
+            binding_id,
+            UtteranceSession {
+                session_id: session,
+                trace_session_uuid,
+                trigger_mode,
+                window,
+                trace: Some(trace),
+            },
+        );
     }
 }
 
-fn take_active_app_for_session(session: u64) -> Option<String> {
-    let mut guard = LAST_ACTIVE_APP.lock().ok()?;
-    match guard.take() {
-        Some((captured_session, name)) if captured_session == session => Some(name),
-        _ => None,
+fn take_utterance_session_for_binding(binding_id: &str) -> UtteranceSession {
+    let session_id = ACTIVE_BINDING_SESSIONS
+        .lock()
+        .ok()
+        .and_then(|mut bguard| bguard.remove(binding_id))
+        .unwrap_or(0);
+
+    if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+        if let Some(entry) = guard.remove(&session_id) {
+            return entry;
+        }
+    }
+    let trace_session_uuid = uuid::Uuid::new_v4().to_string();
+    let trace = crate::observability::DictationTrace::start_with_metadata(
+        &trace_session_uuid,
+        crate::observability::TriggerMode::Hotkey,
+        crate::active_app::ActiveAppCategory::Other,
+    );
+    UtteranceSession {
+        session_id,
+        trace_session_uuid,
+        trigger_mode: crate::observability::TriggerMode::Hotkey,
+        window: crate::active_app::ActiveWindowContext::default(),
+        trace: Some(trace),
     }
 }
 
@@ -462,10 +590,20 @@ enum PostProcessOutcome {
     Failed,
 }
 
+#[cfg(test)]
 async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     active_app: Option<&str>,
+) -> PostProcessOutcome {
+    post_process_transcription_with_telemetry(settings, transcription, active_app, None).await
+}
+
+async fn post_process_transcription_with_telemetry(
+    settings: &AppSettings,
+    transcription: &str,
+    active_app: Option<&str>,
+    telemetry: Option<crate::llm_client::PolishTelemetry>,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
         debug!("Post-processing skipped because the transcription is empty");
@@ -604,7 +742,7 @@ async fn post_process_transcription(
             "additionalProperties": false
         });
 
-        match crate::llm_client::send_chat_completion_with_schema(
+        match crate::llm_client::send_chat_completion_with_schema_and_telemetry(
             &provider,
             api_key.clone(),
             &model,
@@ -612,6 +750,7 @@ async fn post_process_transcription(
             Some(system_prompt),
             Some(json_schema),
             disable_reasoning,
+            telemetry,
         )
         .await
         {
@@ -663,12 +802,13 @@ async fn post_process_transcription(
         build_legacy_prompt(&prompt, transcription, &settings.custom_words, active_app);
     debug!("Processed prompt length: {} chars", processed_prompt.len());
 
-    match crate::llm_client::send_chat_completion(
+    match crate::llm_client::send_chat_completion_with_telemetry(
         &provider,
         api_key,
         &model,
         processed_prompt,
         disable_reasoning,
+        telemetry,
     )
     .await
     {
@@ -710,6 +850,17 @@ pub(crate) async fn process_transcription_output(
     post_process: bool,
     active_app: Option<&str>,
 ) -> ProcessedTranscription {
+    process_transcription_output_with_telemetry(app, transcription, post_process, active_app, None)
+        .await
+}
+
+pub(crate) async fn process_transcription_output_with_telemetry(
+    app: &AppHandle,
+    transcription: &str,
+    post_process: bool,
+    active_app: Option<&str>,
+    telemetry: Option<crate::llm_client::PolishTelemetry>,
+) -> ProcessedTranscription {
     let settings = get_settings(app);
     let mut final_text = transcription.to_string();
     let mut post_processed_text: Option<String> = None;
@@ -720,7 +871,12 @@ pub(crate) async fn process_transcription_output(
         // A reply that's blank once cleaned is no better than none.
         let outcome = match tokio::time::timeout(
             POST_PROCESS_TIMEOUT,
-            post_process_transcription(&settings, &final_text, active_app),
+            post_process_transcription_with_telemetry(
+                &settings,
+                &final_text,
+                active_app,
+                telemetry,
+            ),
         )
         .await
         {
@@ -806,8 +962,14 @@ impl ShortcutAction for TranscribeAction {
         }
 
         let binding_id = binding_id.to_string();
+        crate::hands_free::clear_paused_by_user();
         let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
-        capture_active_app_for_session(app, session);
+        capture_utterance_session(
+            app,
+            &binding_id,
+            session,
+            crate::observability::TriggerMode::Hotkey,
+        );
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
         let tray_elapsed = tray_started.elapsed();
@@ -828,13 +990,6 @@ impl ShortcutAction for TranscribeAction {
             .as_ref()
             .map(|m| m.supports_streaming)
             .unwrap_or(false);
-        let vad_policy = if !settings.vad_enabled {
-            VadPolicy::Disabled
-        } else if model_supports_streaming {
-            VadPolicy::Streaming
-        } else {
-            VadPolicy::Offline
-        };
         // Before the model loads, whether it keeps its accuracy on long audio
         // is unknown, so assume not: the worker decides again with the loaded
         // model, and a wrong guess costs only an idle worker.
@@ -842,17 +997,34 @@ impl ShortcutAction for TranscribeAction {
             streaming: model_supports_streaming,
             long_form: false,
         };
-        if live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None {
-            tm.start_stream();
+        let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
+        let planned_live_mode = live_decode_with_preview(
+            expected_model,
+            settings.long_form_chunking,
+            live_preview_enabled,
+        );
+        let uses_live_overlay = matches!(
+            planned_live_mode,
+            LiveDecode::Stream | LiveDecode::ChunkedPreview
+        );
+        let vad_policy = if !settings.vad_enabled {
+            VadPolicy::Disabled
+        } else if uses_live_overlay {
+            VadPolicy::Streaming
+        } else {
+            VadPolicy::Offline
+        };
+        if planned_live_mode != LiveDecode::None {
+            tm.start_stream_with_context(active_session_trace_context(session));
         }
         let plan_elapsed = plan_started.elapsed();
 
-        // Sizing the overlay follows the same advertised capability. A model that
-        // doesn't stream (or whose capability is not known yet) gets the compact
-        // pill instead of an oversized transparent live window.
+        // Sizing the overlay follows the planned live mode: both native streaming
+        // models and non-streaming models using adaptive chunked preview open the
+        // streaming overlay when `OverlayStyle::Live` is selected.
         let overlay_started = Instant::now();
         match settings.overlay_style {
-            OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
+            OverlayStyle::Live if uses_live_overlay => utils::show_streaming_overlay(app),
             OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
             OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
         }
@@ -931,6 +1103,7 @@ impl ShortcutAction for TranscribeAction {
         } else {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
+            remove_utterance_session(session, Some(&binding_id));
             tm.cancel_stream();
             set_tray_state(app, TrayIconState::Idle);
             if let Some(err) = recording_error {
@@ -989,8 +1162,13 @@ impl ShortcutAction for TranscribeAction {
         let binding_id = binding_id.to_string(); // Clone binding_id for the async task
         let post_process = self.post_process;
         let cancel_generation = rm.cancel_generation();
-        let stop_session = RECORDING_SESSION.load(Ordering::SeqCst);
-        let captured_active_app = take_active_app_for_session(stop_session);
+        let mut utterance_session = take_utterance_session_for_binding(&binding_id);
+        let captured_active_app = utterance_session.window.app_name.clone();
+        let captured_window_handle = utterance_session.window.window_handle;
+        let captured_app_category = utterance_session.window.category();
+        let captured_trigger_mode = utterance_session.trigger_mode;
+        let captured_trace_session_id = utterance_session.trace_session_uuid.clone();
+        let captured_trace = utterance_session.trace.take();
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
@@ -1012,6 +1190,11 @@ impl ShortcutAction for TranscribeAction {
 
                 if rm.was_cancelled_since(cancel_generation) {
                     debug!("Transcription operation cancelled after recording stop");
+                    let cancel_outcome = crate::hands_free::take_cancel_outcome();
+                    if let Some(trace) = captured_trace {
+                        trace.record_outcome(cancel_outcome, post_process, false);
+                        trace.finish();
+                    }
                     tm.cancel_stream();
                     utils::hide_recording_overlay(&ah);
                     set_tray_state(&ah, TrayIconState::Idle);
@@ -1020,6 +1203,11 @@ impl ShortcutAction for TranscribeAction {
 
                 if samples.is_empty() {
                     debug!("Recording produced no audio samples; skipping persistence");
+                    if let Some(trace) = captured_trace {
+                        let outcome_label = if input_silent { "silent" } else { "empty" };
+                        trace.record_outcome(outcome_label, post_process, false);
+                        trace.finish();
+                    }
                     // Tear down any streaming worker so its channel doesn't leak
                     // and block the next start_stream.
                     tm.cancel_stream();
@@ -1035,9 +1223,13 @@ impl ShortcutAction for TranscribeAction {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
                     });
 
-                    let dictation_session_id = uuid::Uuid::new_v4().to_string();
-                    let dictation_trace =
-                        crate::observability::DictationTrace::start(&dictation_session_id);
+                    let dictation_trace = captured_trace.unwrap_or_else(|| {
+                        crate::observability::DictationTrace::start_with_metadata(
+                            &captured_trace_session_id,
+                            captured_trigger_mode,
+                            captured_app_category,
+                        )
+                    });
 
                     // Transcribe concurrently with WAV save: the live decode's
                     // result when it has one (all audio was already fed to it),
@@ -1085,7 +1277,11 @@ impl ShortcutAction for TranscribeAction {
 
                     if rm.was_cancelled_since(cancel_generation) {
                         debug!("Transcription operation cancelled before output handling");
-                        dictation_trace.record_outcome("cancelled", post_process, false);
+                        dictation_trace.record_outcome(
+                            crate::hands_free::take_cancel_outcome(),
+                            post_process,
+                            false,
+                        );
                         dictation_trace.finish();
                         utils::hide_recording_overlay(&ah);
                         set_tray_state(&ah, TrayIconState::Idle);
@@ -1098,7 +1294,7 @@ impl ShortcutAction for TranscribeAction {
                         Ok(Transcription {
                             text: transcription,
                             language,
-                            metrics: _,
+                            metrics,
                         }) => {
                             debug!(
                                 "Transcription completed in {:?}: '{}'",
@@ -1113,11 +1309,20 @@ impl ShortcutAction for TranscribeAction {
                                     show_processing_overlay(&ah);
                                 }
                             }
-                            let process_future = process_transcription_output(
+                            let polish_telemetry = Some(crate::llm_client::PolishTelemetry {
+                                app_category: captured_app_category,
+                                draft_chars: transcription.chars().count(),
+                                segment_count: metrics
+                                    .as_ref()
+                                    .and_then(|m| m.chunk_count)
+                                    .unwrap_or(1),
+                            });
+                            let process_future = process_transcription_output_with_telemetry(
                                 &ah,
                                 &transcription,
                                 effective_post_process,
                                 captured_active_app.as_deref(),
+                                polish_telemetry,
                             );
                             let Some(processed) = complete_unless_cancelled(
                                 async {
@@ -1133,7 +1338,7 @@ impl ShortcutAction for TranscribeAction {
                             else {
                                 debug!("Transcription operation cancelled during output handling");
                                 dictation_trace.record_outcome(
-                                    "cancelled",
+                                    crate::hands_free::take_cancel_outcome(),
                                     effective_post_process,
                                     false,
                                 );
@@ -1146,7 +1351,7 @@ impl ShortcutAction for TranscribeAction {
                             if rm.was_cancelled_since(cancel_generation) {
                                 debug!("Transcription operation cancelled before paste");
                                 dictation_trace.record_outcome(
-                                    "cancelled",
+                                    crate::hands_free::take_cancel_outcome(),
                                     effective_post_process,
                                     processed.post_process_failed,
                                 );
@@ -1180,7 +1385,7 @@ impl ShortcutAction for TranscribeAction {
                             else {
                                 debug!("Transcription operation cancelled during hook");
                                 dictation_trace.record_outcome(
-                                    "cancelled",
+                                    crate::hands_free::take_cancel_outcome(),
                                     effective_post_process,
                                     processed.post_process_failed,
                                 );
@@ -1203,12 +1408,13 @@ impl ShortcutAction for TranscribeAction {
                                 let paste_time = Instant::now();
                                 let post_process_failed = processed.post_process_failed;
                                 let rm_for_paste = Arc::clone(&rm);
+                                let paste_trace_cx = dictation_trace.context().cloned();
                                 let paste_trace =
                                     Arc::new(std::sync::Mutex::new(Some(dictation_trace)));
                                 let paste_trace_for_thread = Arc::clone(&paste_trace);
-                                // Taken before the paste thread exists, and so
-                                // before the next session can start.
-                                let session = RECORDING_SESSION.load(Ordering::SeqCst);
+                                // Use this utterance's bound session_id rather than
+                                // re-reading the global RECORDING_SESSION counter.
+                                let session = utterance_session.session_id;
                                 // Off the main thread: paste sleeps between steps, and a
                                 // paste into Pony Speak's own windows needs the main thread free.
                                 std::thread::Builder::new()
@@ -1221,7 +1427,7 @@ impl ShortcutAction for TranscribeAction {
                                             if let Ok(mut guard) = paste_trace_for_thread.lock() {
                                                 if let Some(trace) = guard.take() {
                                                     trace.record_outcome(
-                                                        "cancelled",
+                                                        crate::hands_free::take_cancel_outcome(),
                                                         effective_post_process,
                                                         post_process_failed,
                                                     );
@@ -1237,7 +1443,67 @@ impl ShortcutAction for TranscribeAction {
                                         // UI while this paste ran.
                                         let owns_ui =
                                             || RECORDING_SESSION.load(Ordering::SeqCst) == session;
-                                        let (outcome, notice) =
+                                        let mut paste_span =
+                                            crate::observability::PasteCommitSpan::start(
+                                                paste_trace_cx.as_ref(),
+                                            );
+                                        let hwnd_matched = captured_window_handle.map(|expected| {
+                                            crate::active_app::get_foreground_window_handle()
+                                                == Some(expected)
+                                        });
+                                        let blocked_by_focus_change = hwnd_matched == Some(false);
+
+                                        let (outcome, notice, trace_outcome_override) = if blocked_by_focus_change {
+                                            info!(
+                                                "Foreground window changed during dictation; copying to clipboard instead of pasting into another window"
+                                            );
+                                            paste_span.record(hwnd_matched, true);
+                                            match crate::clipboard::copy_text_to_clipboard(
+                                                &ah_clone,
+                                                &final_text,
+                                            ) {
+                                                Ok(()) => {
+                                                    let _ = ah_clone.emit(
+                                                        "dictation-focus-changed",
+                                                        true,
+                                                    );
+                                                    if owns_ui() {
+                                                        notices::clear(
+                                                            &ah_clone,
+                                                            NoticeSource::Dictation,
+                                                        );
+                                                    }
+                                                    let notice = post_process_failed.then(|| {
+                                                        Notice::new(
+                                                            NoticeCode::PostProcessFailed,
+                                                            NoticeSource::Dictation,
+                                                        )
+                                                    });
+                                                    (
+                                                        TranscriptionOutcome::Typed,
+                                                        notice,
+                                                        Some("focus_changed_clipboard"),
+                                                    )
+                                                }
+                                                Err(e) => {
+                                                    error!(
+                                                        "Failed to copy transcription to clipboard after focus change: {}",
+                                                        e
+                                                    );
+                                                    paste_span
+                                                        .record_error("clipboard copy failed");
+                                                    (
+                                                        TranscriptionOutcome::Failed,
+                                                        Some(Notice::new(
+                                                            NoticeCode::PasteFailed,
+                                                            NoticeSource::Dictation,
+                                                        )),
+                                                        Some("focus_changed"),
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            paste_span.record(hwnd_matched, false);
                                             match utils::paste(final_text, ah_clone.clone()) {
                                                 Ok(utils::PasteOutcome::Pasted) => {
                                                     debug!(
@@ -1257,32 +1523,46 @@ impl ShortcutAction for TranscribeAction {
                                                             NoticeSource::Dictation,
                                                         )
                                                     });
-                                                    (TranscriptionOutcome::Typed, notice)
+                                                    (TranscriptionOutcome::Typed, notice, None)
                                                 }
-                                                Ok(utils::PasteOutcome::Blocked) => (
-                                                    TranscriptionOutcome::Failed,
-                                                    Some(Notice::new(
-                                                        NoticeCode::PasteBlockedElevated,
-                                                        NoticeSource::Dictation,
-                                                    )),
-                                                ),
+                                                Ok(utils::PasteOutcome::Blocked) => {
+                                                    paste_span.record_error("paste blocked");
+                                                    (
+                                                        TranscriptionOutcome::Failed,
+                                                        Some(Notice::new(
+                                                            NoticeCode::PasteBlockedElevated,
+                                                            NoticeSource::Dictation,
+                                                        )),
+                                                        None,
+                                                    )
+                                                }
                                                 Err(e) => {
                                                     error!("Failed to paste transcription: {}", e);
+                                                    paste_span.record_error("paste failed");
                                                     (
                                                         TranscriptionOutcome::Failed,
                                                         Some(Notice::new(
                                                             NoticeCode::PasteFailed,
                                                             NoticeSource::Dictation,
                                                         )),
+                                                        None,
                                                     )
                                                 }
-                                            };
+                                            }
+                                        };
+                                        drop(paste_span);
                                         match (owns_ui(), notice) {
                                             (true, Some(notice)) => {
                                                 notices::raise(&ah_clone, notice)
                                             }
                                             (true, None) => {
-                                                utils::hide_recording_overlay(&ah_clone)
+                                                if trace_outcome_override
+                                                    == Some("focus_changed_clipboard")
+                                                {
+                                                    utils::show_focus_copied_overlay(&ah_clone);
+                                                } else {
+                                                    utils::hide_recording_overlay(&ah_clone);
+                                                }
                                             }
                                             (false, Some(notice)) => {
                                                 notices::raise_without_overlay(&ah_clone, notice)
@@ -1292,12 +1572,14 @@ impl ShortcutAction for TranscribeAction {
                                         if owns_ui() {
                                             set_tray_state(&ah_clone, TrayIconState::Idle);
                                         }
-                                        let outcome_label = match outcome {
-                                            TranscriptionOutcome::Typed => "typed",
-                                            TranscriptionOutcome::Empty => "empty",
-                                            TranscriptionOutcome::Silent => "silent",
-                                            TranscriptionOutcome::Failed => "failed",
-                                        };
+                                        let outcome_label = trace_outcome_override.unwrap_or(
+                                            match outcome {
+                                                TranscriptionOutcome::Typed => "typed",
+                                                TranscriptionOutcome::Empty => "empty",
+                                                TranscriptionOutcome::Silent => "silent",
+                                                TranscriptionOutcome::Failed => "failed",
+                                            },
+                                        );
                                         if let Ok(mut guard) = paste_trace_for_thread.lock() {
                                             if let Some(trace) = guard.take() {
                                                 trace.record_outcome(
@@ -1306,7 +1588,14 @@ impl ShortcutAction for TranscribeAction {
                                                     post_process_failed,
                                                 );
                                                 if matches!(outcome, TranscriptionOutcome::Failed) {
-                                                    trace.record_error("paste failed");
+                                                    let err_msg = if trace_outcome_override
+                                                        == Some("focus_changed")
+                                                    {
+                                                        "clipboard copy failed"
+                                                    } else {
+                                                        "paste failed"
+                                                    };
+                                                    trace.record_error(err_msg);
                                                 }
                                                 trace.finish();
                                             }
@@ -1396,11 +1685,17 @@ impl ShortcutAction for TranscribeAction {
                 }
             } else {
                 debug!("No samples retrieved from recording stop");
+                let cancelled = rm.was_cancelled_since(cancel_generation);
+                if let Some(trace) = captured_trace {
+                    let outcome_label = if cancelled { "cancelled" } else { "empty" };
+                    trace.record_outcome(outcome_label, post_process, false);
+                    trace.finish();
+                }
                 // Tear down any streaming worker so its channel doesn't leak.
                 tm.cancel_stream();
                 utils::hide_recording_overlay(&ah);
                 set_tray_state(&ah, TrayIconState::Idle);
-                if !rm.was_cancelled_since(cancel_generation) {
+                if !cancelled {
                     emit_transcription_complete(&ah, TranscriptionOutcome::Empty, 0, stop_time);
                 }
             }
@@ -1423,6 +1718,21 @@ impl ShortcutAction for CancelAction {
 
     fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
         // Nothing to do on stop for cancel
+    }
+}
+
+// Hands-Free Toggle Action
+struct HandsFreeToggleAction;
+
+impl ShortcutAction for HandsFreeToggleAction {
+    fn start(&self, app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        if let Err(e) = crate::hands_free::toggle_active(app) {
+            warn!("HandsFreeToggleAction failed: {}", e);
+        }
+    }
+
+    fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        // Toggle fires on press only
     }
 }
 
@@ -1465,6 +1775,10 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
     map.insert(
         "cancel".to_string(),
         Arc::new(CancelAction) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
+        "hands_free_toggle".to_string(),
+        Arc::new(HandsFreeToggleAction) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "test".to_string(),

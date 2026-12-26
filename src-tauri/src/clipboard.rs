@@ -47,6 +47,14 @@ fn with_enigo<T: Send + 'static>(
         .map_err(|_| "Main thread dropped the input request".to_string())?
 }
 
+/// Write text directly to the system clipboard without simulating a paste
+/// keystroke (used when focus-change protection prevents blind pasting into a
+/// different window).
+pub fn copy_text_to_clipboard(app_handle: &AppHandle, text: &str) -> Result<(), String> {
+    let _paste = PASTE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_text_to_clipboard(app_handle, text)
+}
+
 fn write_text_to_clipboard(app_handle: &AppHandle, text: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if is_wayland() && is_wl_copy_available() {
