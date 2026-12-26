@@ -153,12 +153,16 @@ static ACTIVE_UTTERANCE_SESSIONS: Lazy<std::sync::Mutex<HashMap<u64, UtteranceSe
 static ACTIVE_BINDING_SESSIONS: Lazy<std::sync::Mutex<HashMap<String, u64>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
-/// Remove a specific utterance session (e.g., on start error or cancel).
-pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>) {
+/// Remove a specific utterance session with an explicit trace outcome.
+pub(crate) fn remove_utterance_session_with_outcome(
+    session_id: u64,
+    binding_id: Option<&str>,
+    outcome: &str,
+) {
     if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
         if let Some(mut removed) = guard.remove(&session_id) {
             if let Some(trace) = removed.trace.take() {
-                trace.record_outcome("cancelled", false, false);
+                trace.record_outcome(outcome, false, false);
                 trace.finish();
             }
         }
@@ -172,16 +176,27 @@ pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>
     }
 }
 
-/// Clear only the currently active recording session context (called on cancellation).
+/// Remove a specific utterance session (e.g., on start error or cancel).
+pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>) {
+    remove_utterance_session_with_outcome(session_id, binding_id, "cancelled");
+}
+
+/// Clear only the currently active recording session context with a custom trace outcome.
 /// Leaves any other already-detached sessions untouched.
-pub(crate) fn clear_last_active_app() {
+pub(crate) fn clear_active_utterance_with_outcome(outcome: &str) {
     let current = RECORDING_SESSION.load(Ordering::SeqCst);
     if current != 0 {
-        remove_utterance_session(current, None);
+        remove_utterance_session_with_outcome(current, None, outcome);
     }
     if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
         bguard.retain(|_, &mut sid| sid != current);
     }
+}
+
+/// Clear only the currently active recording session context (called on cancellation).
+/// Leaves any other already-detached sessions untouched.
+pub(crate) fn clear_last_active_app() {
+    clear_active_utterance_with_outcome("cancelled");
 }
 
 /// Return a cloned OTel `Context` for the given active session so worker threads
@@ -947,6 +962,7 @@ impl ShortcutAction for TranscribeAction {
         }
 
         let binding_id = binding_id.to_string();
+        crate::hands_free::clear_paused_by_user();
         let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
         capture_utterance_session(
             app,
@@ -1174,8 +1190,9 @@ impl ShortcutAction for TranscribeAction {
 
                 if rm.was_cancelled_since(cancel_generation) {
                     debug!("Transcription operation cancelled after recording stop");
+                    let cancel_outcome = crate::hands_free::take_cancel_outcome();
                     if let Some(trace) = captured_trace {
-                        trace.record_outcome("cancelled", post_process, false);
+                        trace.record_outcome(cancel_outcome, post_process, false);
                         trace.finish();
                     }
                     tm.cancel_stream();
@@ -1260,7 +1277,11 @@ impl ShortcutAction for TranscribeAction {
 
                     if rm.was_cancelled_since(cancel_generation) {
                         debug!("Transcription operation cancelled before output handling");
-                        dictation_trace.record_outcome("cancelled", post_process, false);
+                        dictation_trace.record_outcome(
+                            crate::hands_free::take_cancel_outcome(),
+                            post_process,
+                            false,
+                        );
                         dictation_trace.finish();
                         utils::hide_recording_overlay(&ah);
                         set_tray_state(&ah, TrayIconState::Idle);
@@ -1317,7 +1338,7 @@ impl ShortcutAction for TranscribeAction {
                             else {
                                 debug!("Transcription operation cancelled during output handling");
                                 dictation_trace.record_outcome(
-                                    "cancelled",
+                                    crate::hands_free::take_cancel_outcome(),
                                     effective_post_process,
                                     false,
                                 );
@@ -1330,7 +1351,7 @@ impl ShortcutAction for TranscribeAction {
                             if rm.was_cancelled_since(cancel_generation) {
                                 debug!("Transcription operation cancelled before paste");
                                 dictation_trace.record_outcome(
-                                    "cancelled",
+                                    crate::hands_free::take_cancel_outcome(),
                                     effective_post_process,
                                     processed.post_process_failed,
                                 );
@@ -1364,7 +1385,7 @@ impl ShortcutAction for TranscribeAction {
                             else {
                                 debug!("Transcription operation cancelled during hook");
                                 dictation_trace.record_outcome(
-                                    "cancelled",
+                                    crate::hands_free::take_cancel_outcome(),
                                     effective_post_process,
                                     processed.post_process_failed,
                                 );
@@ -1406,7 +1427,7 @@ impl ShortcutAction for TranscribeAction {
                                             if let Ok(mut guard) = paste_trace_for_thread.lock() {
                                                 if let Some(trace) = guard.take() {
                                                     trace.record_outcome(
-                                                        "cancelled",
+                                                        crate::hands_free::take_cancel_outcome(),
                                                         effective_post_process,
                                                         post_process_failed,
                                                     );
@@ -1461,7 +1482,7 @@ impl ShortcutAction for TranscribeAction {
                                                     (
                                                         TranscriptionOutcome::Typed,
                                                         notice,
-                                                        Some("focus_changed"),
+                                                        Some("focus_changed_clipboard"),
                                                     )
                                                 }
                                                 Err(e) => {
@@ -1535,7 +1556,13 @@ impl ShortcutAction for TranscribeAction {
                                                 notices::raise(&ah_clone, notice)
                                             }
                                             (true, None) => {
-                                                utils::hide_recording_overlay(&ah_clone)
+                                                if trace_outcome_override
+                                                    == Some("focus_changed_clipboard")
+                                                {
+                                                    utils::show_focus_copied_overlay(&ah_clone);
+                                                } else {
+                                                    utils::hide_recording_overlay(&ah_clone);
+                                                }
                                             }
                                             (false, Some(notice)) => {
                                                 notices::raise_without_overlay(&ah_clone, notice)
@@ -1694,6 +1721,21 @@ impl ShortcutAction for CancelAction {
     }
 }
 
+// Hands-Free Toggle Action
+struct HandsFreeToggleAction;
+
+impl ShortcutAction for HandsFreeToggleAction {
+    fn start(&self, app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        if let Err(e) = crate::hands_free::toggle_active(app) {
+            warn!("HandsFreeToggleAction failed: {}", e);
+        }
+    }
+
+    fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        // Toggle fires on press only
+    }
+}
+
 // Test Action
 struct TestAction;
 
@@ -1733,6 +1775,10 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
     map.insert(
         "cancel".to_string(),
         Arc::new(CancelAction) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
+        "hands_free_toggle".to_string(),
+        Arc::new(HandsFreeToggleAction) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "test".to_string(),

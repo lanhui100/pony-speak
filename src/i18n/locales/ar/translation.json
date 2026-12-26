@@ -348,6 +348,10 @@
           "transcribe_with_post_process": {
             "name": "مفتاح المعالجة اللاحقة",
             "description": "اختياري: مفتاح اختصار مخصص يطبق دائماً المعالجة اللاحقة بالذكاء الاصطناعي على التفريغ الصوتي."
+          },
+          "hands_free_toggle": {
+            "name": "Hands-Free Toggle",
+            "description": "Start dictation or immediately pause without pasting and release the microphone."
           }
         },
         "errors": {
@@ -389,6 +393,10 @@
           "push_to_talk": "يسجّل أثناء الضغط على الاختصار",
           "toggle": "انقر على الاختصار لبدء التسجيل، وانقر مرة أخرى للإيقاف"
         }
+      },
+      "handsFree": {
+        "label": "Hands-Free Mode",
+        "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
       }
     },
     "models": {
@@ -1007,7 +1015,11 @@
   "overlay": {
     "transcribing": "جاري التفريغ...",
     "processing": "جاري المعالجة...",
-    "loadingModel": "جارٍ تحميل النموذج..."
+    "loadingModel": "جارٍ تحميل النموذج...",
+    "handsFreeDeactivatedTooltip": "Click or press {{shortcut}} to start dictating",
+    "handsFreeDeactivatedTooltipNoKey": "Click to start dictating",
+    "pauseHandsFree": "Pause hands-free dictation",
+    "copiedToClipboard": "Copied to clipboard · {{pasteKey}}"
   },
   "secureInput": {
     "blockedWithCulprit_one": "قد يحظر {{name}} اختصارًا واحدًا",

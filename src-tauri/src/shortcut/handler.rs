@@ -67,6 +67,14 @@ pub fn handle_shortcut_event(
         return;
     }
 
+    // Hands-Free toggle: trigger only on key press so release never double-toggles
+    if binding_id == "hands_free_toggle" {
+        if is_pressed {
+            action.start(app, binding_id, hotkey_string);
+        }
+        return;
+    }
+
     // Remaining bindings (e.g. "test") use simple start/stop on press/release.
     if is_pressed {
         action.start(app, binding_id, hotkey_string);

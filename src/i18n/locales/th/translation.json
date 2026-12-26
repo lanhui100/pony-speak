@@ -348,6 +348,10 @@
           "transcribe_with_post_process": {
             "name": "ปุ่มลัดปรับแต่งข้อความ",
             "description": "ตัวเลือกเสริม: ปุ่มลัดเฉพาะสำหรับใช้ AI ปรับแต่งข้อความที่ถอดได้ทุกครั้ง"
+          },
+          "hands_free_toggle": {
+            "name": "Hands-Free Toggle",
+            "description": "Start dictation or immediately pause without pasting and release the microphone."
           }
         },
         "errors": {
@@ -389,6 +393,10 @@
           "push_to_talk": "บันทึกเสียงระหว่างที่กดปุ่มลัดค้างไว้",
           "toggle": "กดปุ่มลัดครั้งเดียวเพื่อเริ่มบันทึกเสียง และกดอีกครั้งเพื่อหยุด"
         }
+      },
+      "handsFree": {
+        "label": "Hands-Free Mode",
+        "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
       }
     },
     "models": {
@@ -1007,7 +1015,11 @@
   "overlay": {
     "transcribing": "กำลังถอดเสียง...",
     "processing": "กำลังประมวลผล...",
-    "loadingModel": "กำลังโหลดโมเดล..."
+    "loadingModel": "กำลังโหลดโมเดล...",
+    "handsFreeDeactivatedTooltip": "Click or press {{shortcut}} to start dictating",
+    "handsFreeDeactivatedTooltipNoKey": "Click to start dictating",
+    "pauseHandsFree": "Pause hands-free dictation",
+    "copiedToClipboard": "Copied to clipboard · {{pasteKey}}"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} อาจกำลังบล็อกปุ่มลัด 1 รายการ",

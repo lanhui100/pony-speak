@@ -348,6 +348,10 @@
           "transcribe_with_post_process": {
             "name": "後處理快捷鍵",
             "description": "可選：專用快捷鍵，使用時一律對轉錄結果套用 AI 後處理"
+          },
+          "hands_free_toggle": {
+            "name": "免按鍵啟停快捷鍵",
+            "description": "隨時開啟免按鍵聽寫，或在說話中途立即暫停（不貼上）並釋放麥克風。"
           }
         },
         "errors": {
@@ -389,6 +393,10 @@
           "push_to_talk": "按住快捷鍵期間錄音",
           "toggle": "輕按快捷鍵開始錄音，再次輕按停止"
         }
+      },
+      "handsFree": {
+        "label": "免按鍵模式 (Hands-Free)",
+        "description": "待機時收縮為圓形停用圖示並徹底釋放麥克風；可透過快捷鍵或點擊懸浮窗隨時啟停聽寫且不搶佔目前視窗焦點。"
       }
     },
     "models": {
@@ -1007,7 +1015,11 @@
   "overlay": {
     "transcribing": "正在轉錄...",
     "processing": "處理中...",
-    "loadingModel": "正在載入模型..."
+    "loadingModel": "正在載入模型...",
+    "handsFreeDeactivatedTooltip": "點擊或按 {{shortcut}} 開始聽寫",
+    "handsFreeDeactivatedTooltipNoKey": "點擊開始聽寫",
+    "pauseHandsFree": "暫停免按鍵聽寫",
+    "copiedToClipboard": "已複製到剪貼簿 · {{pasteKey}}"
   },
   "secureInput": {
     "blockedWithCulprit_one": "{{name}} 可能正在阻擋 1 個快捷鍵",

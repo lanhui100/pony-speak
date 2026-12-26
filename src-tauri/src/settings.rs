@@ -574,6 +574,10 @@ pub struct AppSettings {
     /// `overlay_position` (position `none` → style `None`).
     #[serde(default = "default_overlay_style")]
     pub overlay_style: OverlayStyle,
+    /// Hands-Free mode: shows a circular deactivated capsule when idle and lets
+    /// the user toggle dictation via hotkey or click without stealing focus.
+    #[serde(default)]
+    pub hands_free_mode: bool,
 }
 
 fn default_model() -> String {
@@ -1064,6 +1068,25 @@ pub fn get_default_settings() -> AppSettings {
             current_binding: "escape".to_string(),
         },
     );
+    #[cfg(target_os = "windows")]
+    let default_hands_free_shortcut = "ctrl+shift+h";
+    #[cfg(target_os = "macos")]
+    let default_hands_free_shortcut = "option+shift+h";
+    #[cfg(target_os = "linux")]
+    let default_hands_free_shortcut = "ctrl+alt+shift+h";
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let default_hands_free_shortcut = "alt+shift+h";
+
+    bindings.insert(
+        "hands_free_toggle".to_string(),
+        ShortcutBinding {
+            id: "hands_free_toggle".to_string(),
+            name: "Hands-Free Toggle".to_string(),
+            description: "Toggles hands-free listening on or off.".to_string(),
+            default_binding: default_hands_free_shortcut.to_string(),
+            current_binding: default_hands_free_shortcut.to_string(),
+        },
+    );
 
     AppSettings {
         settings_schema_version: default_settings_schema_version(),
@@ -1134,6 +1157,7 @@ pub fn get_default_settings() -> AppSettings {
         language_detection: LanguageDetectionMode::default(),
         language_detection_window_secs: default_language_detection_window_secs(),
         overlay_style: default_overlay_style(),
+        hands_free_mode: false,
     }
 }
 

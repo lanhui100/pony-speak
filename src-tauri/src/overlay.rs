@@ -2,6 +2,8 @@ use crate::input;
 use crate::notices::Notice;
 use crate::settings;
 use crate::settings::{OverlayPosition, OverlayStyle};
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize};
@@ -51,15 +53,25 @@ tauri_panel! {
 const OVERLAY_WIDTH: f64 = 266.0;
 const OVERLAY_HEIGHT: f64 = 50.0;
 
+// Circular Hands-Free deactivated capsule (40x40 circle + room for hover tooltip)
+const OVERLAY_DEACTIVATED_WIDTH: f64 = 340.0;
+const OVERLAY_DEACTIVATED_HEIGHT: f64 = 90.0;
+
 // Actual is 394x118, just a little extra
 const OVERLAY_STREAM_WIDTH: f64 = 400.0;
 const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
+const DEACTIVATED_STATE: &str = "deactivated";
+const FOCUS_COPIED_STATE: &str = "focus_copied";
 
 /// How long a notice holds before the overlay fades it.
 const NOTICE_HOLD: Duration = Duration::from_secs(4);
+
+/// How long the focus-changed clipboard badge holds before hiding or returning
+/// to Hands-Free deactivated state.
+const FOCUS_COPIED_HOLD: Duration = Duration::from_secs(3);
 
 fn is_live_state(state: &str) -> bool {
     state == "streaming" || state == LIVE_NOTICE_STATE
@@ -79,6 +91,8 @@ fn notice_state(session_is_live: bool) -> &'static str {
 fn overlay_dimensions(state: &str) -> (f64, f64) {
     if is_live_state(state) {
         (OVERLAY_STREAM_WIDTH, OVERLAY_STREAM_HEIGHT)
+    } else if state == DEACTIVATED_STATE {
+        (OVERLAY_DEACTIVATED_WIDTH, OVERLAY_DEACTIVATED_HEIGHT)
     } else {
         (OVERLAY_WIDTH, OVERLAY_HEIGHT)
     }
@@ -167,31 +181,72 @@ fn init_gtk_layer_shell(overlay_window: &tauri::webview::WebviewWindow) -> bool 
     false
 }
 
+/// Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` on `hwnd` (must run on UI thread)
+/// and returns `true` if the extended style changed so callers can pass `SWP_FRAMECHANGED`.
+#[cfg(target_os = "windows")]
+unsafe fn ensure_windows_noactivate_hwnd(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    };
+
+    let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+    let desired = ex_style | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+    if desired != ex_style {
+        let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
+        true
+    } else {
+        false
+    }
+}
+
+/// Ensures the Windows overlay window has `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`
+/// so clicking the Hands-Free circular capsule or stop button never steals focus
+/// from the user's target application.
+#[cfg(target_os = "windows")]
+fn apply_windows_noactivate(overlay_window: &tauri::webview::WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let overlay_for_closure = overlay_window.clone();
+    let _ = overlay_window.run_on_main_thread(move || {
+        if let Ok(hwnd) = overlay_for_closure.hwnd() {
+            unsafe {
+                if ensure_windows_noactivate_hwnd(hwnd) {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                    );
+                }
+            }
+        }
+    });
+}
+
 /// Forces a window to be topmost using Win32 API (Windows only)
 /// This is more reliable than Tauri's set_always_on_top which can be overridden
 #[cfg(target_os = "windows")]
 fn force_overlay_topmost(overlay_window: &tauri::webview::WebviewWindow) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW,
     };
 
-    // Clone because run_on_main_thread takes 'static
-    let overlay_clone = overlay_window.clone();
-
-    // Make sure the Win32 call happens on the UI thread
-    let _ = overlay_clone.clone().run_on_main_thread(move || {
-        if let Ok(hwnd) = overlay_clone.hwnd() {
+    let overlay_for_closure = overlay_window.clone();
+    let _ = overlay_window.run_on_main_thread(move || {
+        if let Ok(hwnd) = overlay_for_closure.hwnd() {
             unsafe {
+                let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                if ensure_windows_noactivate_hwnd(hwnd) {
+                    flags |= SWP_FRAMECHANGED;
+                }
                 // Force Z-order: make this window topmost without changing size/pos or stealing focus
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
             }
         }
     });
@@ -309,7 +364,14 @@ fn current_overlay_logical_size(window: &tauri::webview::WebviewWindow) -> Optio
 }
 
 #[cfg(target_os = "windows")]
-static WINDOWS_OVERLAY_IS_STREAMING: AtomicBool = AtomicBool::new(false);
+const WINDOWS_OVERLAY_MODE_COMPACT: u8 = 0;
+#[cfg(target_os = "windows")]
+const WINDOWS_OVERLAY_MODE_STREAMING: u8 = 1;
+#[cfg(target_os = "windows")]
+const WINDOWS_OVERLAY_MODE_DEACTIVATED: u8 = 2;
+
+#[cfg(target_os = "windows")]
+static WINDOWS_OVERLAY_MODE: AtomicU8 = AtomicU8::new(WINDOWS_OVERLAY_MODE_COMPACT);
 
 /// Windows accessibility text size (Settings > Accessibility > Text size), a
 /// separate axis from display scaling that WebView2 applies as a document zoom.
@@ -462,6 +524,11 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     #[allow(unused_variables)]
     match builder.build() {
         Ok(window) => {
+            #[cfg(target_os = "windows")]
+            {
+                apply_windows_noactivate(&window);
+            }
+
             #[cfg(target_os = "linux")]
             {
                 // Try to initialize GTK layer shell, ignore errors if compositor doesn't support it
@@ -578,7 +645,16 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             let _ =
                 overlay_window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
             #[cfg(target_os = "windows")]
-            WINDOWS_OVERLAY_IS_STREAMING.store(is_live_state(state), Ordering::Relaxed);
+            WINDOWS_OVERLAY_MODE.store(
+                if is_live_state(state) {
+                    WINDOWS_OVERLAY_MODE_STREAMING
+                } else if state == DEACTIVATED_STATE {
+                    WINDOWS_OVERLAY_MODE_DEACTIVATED
+                } else {
+                    WINDOWS_OVERLAY_MODE_COMPACT
+                },
+                Ordering::Relaxed,
+            );
             let size_elapsed = size_started.elapsed();
 
             let pos_started = std::time::Instant::now();
@@ -670,6 +746,48 @@ pub fn show_processing_overlay(app_handle: &AppHandle) {
     show_overlay_state(app_handle, "processing");
 }
 
+/// Shows the circular Hands-Free deactivated capsule (zero mic capture).
+/// Does not mark `OVERLAY_SESSION_SHOWING` as active.
+pub fn show_deactivated_overlay(app_handle: &AppHandle) {
+    let settings = settings::get_settings(app_handle);
+    if settings.overlay_style == OverlayStyle::None || !settings.hands_free_mode {
+        return;
+    }
+    OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
+    OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+
+    let handle = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        show_overlay_state_on_main(&handle, DEACTIVATED_STATE);
+    });
+}
+
+/// Shows a brief non-intrusive badge indicating the transcript was safely
+/// copied to the clipboard because the active window changed mid-dictation.
+pub fn show_focus_copied_overlay(app_handle: &AppHandle) {
+    crate::hands_free::clear_active();
+    if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
+        hide_recording_overlay(app_handle);
+        return;
+    }
+    OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
+    OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+
+    let handle = app_handle.clone();
+    let _ = app_handle.run_on_main_thread(move || {
+        show_overlay_state_on_main(&handle, FOCUS_COPIED_STATE);
+
+        let generation = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
+        OVERLAY_NOTICE_GENERATION.store(generation, Ordering::SeqCst);
+        std::thread::spawn(move || {
+            std::thread::sleep(FOCUS_COPIED_HOLD);
+            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) == generation {
+                hide_recording_overlay(&handle);
+            }
+        });
+    });
+}
+
 /// Shows `notice` in place of the session's overlay and fades it after
 /// [`NOTICE_HOLD`] unless something newer has shown. With the overlay off, it
 /// still hides the session's overlay in case the setting changed mid-session.
@@ -733,10 +851,10 @@ fn update_overlay_position_on_main(app_handle: &AppHandle) {
 
         #[cfg(target_os = "windows")]
         {
-            let state = if WINDOWS_OVERLAY_IS_STREAMING.load(Ordering::Relaxed) {
-                "streaming"
-            } else {
-                "recording"
+            let state = match WINDOWS_OVERLAY_MODE.load(Ordering::Relaxed) {
+                WINDOWS_OVERLAY_MODE_STREAMING => "streaming",
+                WINDOWS_OVERLAY_MODE_DEACTIVATED => DEACTIVATED_STATE,
+                _ => "recording",
             };
             let (width, height) = overlay_dimensions(state);
             if let Err(error) = place_windows_overlay(app_handle, &overlay_window, width, height) {
@@ -777,8 +895,30 @@ static OVERLAY_SESSION_SHOWING: AtomicBool = AtomicBool::new(false);
 /// can't say: a model that doesn't stream gets the compact pill under Live too.
 static OVERLAY_SESSION_LIVE: AtomicBool = AtomicBool::new(false);
 
-/// Hides the recording overlay window with fade-out animation
+/// Hides the recording overlay window with fade-out animation, or returns it
+/// to the circular Hands-Free `deactivated` capsule when `hands_free_mode` is enabled.
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
+    crate::hands_free::clear_active();
+    let settings = settings::get_settings(app_handle);
+    if settings.hands_free_mode && settings.overlay_style != OverlayStyle::None {
+        // Guarantee the deactivated state invariant: release microphone completely
+        // (zero capture/inference) when no recording is active.
+        if let Some(audio_manager) =
+            app_handle.try_state::<std::sync::Arc<crate::managers::audio::AudioRecordingManager>>()
+        {
+            if !audio_manager.is_recording() {
+                audio_manager.stop_microphone_stream();
+            }
+        }
+        show_deactivated_overlay(app_handle);
+        return;
+    }
+    force_hide_recording_overlay(app_handle);
+}
+
+/// Unconditionally hides the recording overlay window with fade-out animation
+/// (used when Hands-Free mode is turned off or overlay is disabled).
+pub fn force_hide_recording_overlay(app_handle: &AppHandle) {
     OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
     OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
     // Always hide the overlay regardless of settings - if setting was changed while recording,
@@ -863,6 +1003,19 @@ pub fn emit_levels(app_handle: &AppHandle, levels: &[f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deactivated_state_uses_deactivated_dimensions() {
+        assert_eq!(
+            overlay_dimensions(DEACTIVATED_STATE),
+            (OVERLAY_DEACTIVATED_WIDTH, OVERLAY_DEACTIVATED_HEIGHT)
+        );
+        assert!(!is_live_state(DEACTIVATED_STATE));
+        assert_eq!(
+            overlay_dimensions(FOCUS_COPIED_STATE),
+            (OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        );
+    }
 
     #[test]
     fn a_notice_keeps_the_size_of_its_session() {
