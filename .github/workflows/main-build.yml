@@ -22,7 +22,6 @@ jobs:
   build:
     permissions:
       contents: read
-    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -56,4 +55,3 @@ jobs:
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
       upload-artifacts: true
-    secrets: inherit

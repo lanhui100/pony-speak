@@ -62,7 +62,6 @@ assert.equal(
   PORTABLE_RELEASES_URL,
 );
 
-
 // Untrusted / off-origin URLs in unsigned latest.json must fall back safely.
 assert.strictEqual(
   resolvePortableInstallerUrl(

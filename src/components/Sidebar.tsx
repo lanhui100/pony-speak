@@ -128,9 +128,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   size={17}
                   strokeWidth={isActive ? 2 : 1.75}
                   className={`shrink-0 transition-colors duration-180 ${
-                    isActive
-                      ? "text-text"
-                      : "text-ink-3 group-hover:text-text"
+                    isActive ? "text-text" : "text-ink-3 group-hover:text-text"
                   }`}
                 />
                 <span
