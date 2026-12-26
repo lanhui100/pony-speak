@@ -471,6 +471,10 @@
       "volume": {
         "title": "音量",
         "description": "オーディオフィードバックの音量を調整"
+      },
+      "noiseSuppression": {
+        "label": "環境ノイズ抑制",
+        "description": "音声検出と文字起こしの前に、ファンやキーボード音などの周囲のノイズをリアルタイムで抑えます。"
       }
     },
     "advanced": {

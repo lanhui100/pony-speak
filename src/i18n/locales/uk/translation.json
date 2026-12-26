@@ -471,6 +471,10 @@
       "volume": {
         "title": "Гучність",
         "description": "Налаштуйте гучність звукових сповіщень"
+      },
+      "noiseSuppression": {
+        "label": "Background Noise Suppression",
+        "description": "Suppress ambient noise such as fans, air conditioning, and keyboard clicks in real time before voice detection and transcription."
       }
     },
     "advanced": {

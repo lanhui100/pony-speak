@@ -61,6 +61,7 @@ fn harness(policy: VadPolicy) -> Harness {
     let sink = CaptureSink::new(
         CaptureVad::new(Box::new(vad), 10, 20),
         policy,
+        false,
         on_levels,
         on_audio,
         ready_tx,
@@ -175,4 +176,38 @@ fn finish_returns_the_detector_for_the_next_recording() {
     let captured = h.sink.finish();
     assert_eq!(captured.vad.frame_samples(), FRAME);
     assert_eq!(captured.vad.hangover_for(VadPolicy::Streaming), 20);
+}
+
+#[test]
+fn noise_suppression_flushes_aligned_frames_and_preserves_sample_count() {
+    let vad = ScriptedVad {
+        frame_samples: 512,
+        ..Default::default()
+    };
+    let fed = Arc::new(Mutex::new(Vec::new()));
+    let on_audio: AudioFrameCallback = {
+        let fed = Arc::clone(&fed);
+        Arc::new(move |frame: &[f32]| fed.lock().unwrap().extend_from_slice(frame))
+    };
+    let on_levels: LevelCallback = Arc::new(|_| {});
+    let (ready_tx, _ready) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(vad), 10, 20),
+        VadPolicy::Disabled,
+        true,
+        on_levels,
+        on_audio,
+        ready_tx,
+    );
+
+    let signal: Vec<f32> = (0..1024)
+        .map(|i| ((i as f32) * 440.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.25)
+        .collect();
+    sink.process_chunk(chunk(&signal[..512], 512));
+    sink.process_chunk(chunk(&signal[512..], 512));
+
+    let captured = sink.finish();
+    assert_eq!(captured.samples.len(), 1024);
+    assert_eq!(fed.lock().unwrap().len(), 1024);
+    assert!(!captured.input_silent);
 }

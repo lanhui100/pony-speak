@@ -578,6 +578,13 @@ pub struct AppSettings {
     /// the user toggle dictation via hotkey or click without stealing focus.
     #[serde(default)]
     pub hands_free_mode: bool,
+    /// Real-time RNNoise background noise suppression before VAD and ASR.
+    #[serde(default = "default_noise_suppression_enabled")]
+    pub noise_suppression_enabled: bool,
+}
+
+fn default_noise_suppression_enabled() -> bool {
+    true
 }
 
 fn default_model() -> String {
@@ -1158,6 +1165,7 @@ pub fn get_default_settings() -> AppSettings {
         language_detection_window_secs: default_language_detection_window_secs(),
         overlay_style: default_overlay_style(),
         hands_free_mode: false,
+        noise_suppression_enabled: default_noise_suppression_enabled(),
     }
 }
 

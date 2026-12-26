@@ -471,6 +471,10 @@
       "volume": {
         "title": "音量",
         "description": "调整音频反馈的音量"
+      },
+      "noiseSuppression": {
+        "label": "环境降噪",
+        "description": "在语音检测与识别前实时抑制风扇、空调、键盘敲击等环境底噪，减少误识别。"
       }
     },
     "advanced": {

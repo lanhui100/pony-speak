@@ -744,6 +744,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_append_trailing_space_setting,
             shortcut::change_lazy_stream_close_setting,
             shortcut::change_vad_enabled_setting,
+            shortcut::change_noise_suppression_setting,
             shortcut::change_hands_free_mode_setting,
             shortcut::toggle_hands_free_active,
             shortcut::change_long_form_chunking_setting,

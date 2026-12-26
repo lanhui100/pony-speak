@@ -3,7 +3,7 @@ use std::sync::{mpsc, Arc};
 use handy_recorder::{AudioChunk, Sink};
 
 use crate::audio_toolkit::{
-    audio::AudioVisualiser,
+    audio::{AudioVisualiser, RealtimeDenoiser},
     constants,
     vad::{VadFrame, VoiceActivityDetector},
 };
@@ -80,10 +80,14 @@ pub struct CapturedAudio {
 
 /// One recording's consumer of 16 kHz mono audio from the recorder crate. Runs on
 /// the recorder's delivery thread, never the real-time audio thread, so it
-/// can run VAD inline. Chunks are exactly one VAD frame long.
+/// can run RNNoise denoising and VAD inline. Chunks are one VAD frame long.
 pub struct CaptureSink {
     vad: CaptureVad,
     policy: VadPolicy,
+    denoiser: Option<RealtimeDenoiser>,
+    denoised_buf: Vec<f32>,
+    vad_pending: Vec<f32>,
+    vad_frame_buf: Vec<f32>,
     visualizer: AudioVisualiser,
     on_levels: LevelCallback,
     on_audio: AudioFrameCallback,
@@ -104,6 +108,7 @@ impl CaptureSink {
     pub fn new(
         mut vad: CaptureVad,
         policy: VadPolicy,
+        noise_suppression: bool,
         on_levels: LevelCallback,
         on_audio: AudioFrameCallback,
         ready: mpsc::Sender<()>,
@@ -113,9 +118,14 @@ impl CaptureSink {
             vad.detector.set_hangover_frames(hangover);
             vad.detector.reset();
         }
+        let frame_samples = vad.frame_samples();
         Self {
             vad,
             policy,
+            denoiser: noise_suppression.then(RealtimeDenoiser::new),
+            denoised_buf: Vec::with_capacity(frame_samples),
+            vad_pending: Vec::with_capacity(frame_samples * 2),
+            vad_frame_buf: vec![0.0; frame_samples],
             visualizer: AudioVisualiser::new(
                 constants::WHISPER_SAMPLE_RATE,
                 VISUALIZER_WINDOW,
@@ -138,7 +148,41 @@ impl CaptureSink {
 
     /// Hands back the recording and the detector. Logs what VAD still held
     /// back when the recording stopped.
-    pub fn finish(self) -> CapturedAudio {
+    pub fn finish(mut self) -> CapturedAudio {
+        // Flush any <10ms denoiser tail and remaining VAD-aligned buffer.
+        if let Some(denoiser) = self.denoiser.as_mut() {
+            self.denoised_buf.clear();
+            denoiser.flush(&mut self.denoised_buf);
+            if !self.denoised_buf.is_empty() {
+                if self.policy == VadPolicy::Disabled {
+                    Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
+                } else {
+                    self.vad_pending.extend_from_slice(&self.denoised_buf);
+                }
+            }
+            if self.policy != VadPolicy::Disabled && !self.vad_pending.is_empty() {
+                self.drain_complete_vad_frames();
+                if !self.vad_pending.is_empty() {
+                    let frame_samples = self.vad.frame_samples();
+                    let valid = self.vad_pending.len().min(frame_samples);
+                    self.vad_frame_buf.fill(0.0);
+                    self.vad_frame_buf[..valid].copy_from_slice(&self.vad_pending[..valid]);
+                    self.vad_pending.clear();
+                    match self
+                        .vad
+                        .detector
+                        .push_frame(&self.vad_frame_buf)
+                        .unwrap_or(VadFrame::Speech(&self.vad_frame_buf))
+                    {
+                        VadFrame::Speech(frame) => {
+                            Self::emit(&mut self.samples, &self.on_audio, frame)
+                        }
+                        VadFrame::Noise => {}
+                    }
+                }
+            }
+        }
+
         // Diagnostic for audio still withheld when capture stopped; it is not
         // conclusive in either direction.
         if self.policy != VadPolicy::Disabled {
@@ -163,6 +207,24 @@ impl CaptureSink {
         }
     }
 
+    fn drain_complete_vad_frames(&mut self) {
+        let frame_samples = self.vad.frame_samples();
+        while self.vad_pending.len() >= frame_samples {
+            self.vad_frame_buf
+                .copy_from_slice(&self.vad_pending[..frame_samples]);
+            self.vad_pending.drain(..frame_samples);
+            match self
+                .vad
+                .detector
+                .push_frame(&self.vad_frame_buf)
+                .unwrap_or(VadFrame::Speech(&self.vad_frame_buf))
+            {
+                VadFrame::Speech(frame) => Self::emit(&mut self.samples, &self.on_audio, frame),
+                VadFrame::Noise => {}
+            }
+        }
+    }
+
     fn emit(samples: &mut Vec<f32>, on_audio: &AudioFrameCallback, frame: &[f32]) {
         samples.extend_from_slice(frame);
         on_audio(frame);
@@ -180,6 +242,25 @@ impl Sink for CaptureSink {
 
         // Mono by construction: the recorder mixes down or picks one channel.
         let real = &chunk.samples[..chunk.valid_frames];
+
+        if let Some(denoiser) = self.denoiser.as_mut() {
+            self.denoised_buf.clear();
+            denoiser.process(real, &mut self.denoised_buf);
+            if self.denoised_buf.is_empty() {
+                return;
+            }
+            if let Some(levels) = self.visualizer.feed(&self.denoised_buf) {
+                (self.on_levels)(levels);
+            }
+            if self.policy == VadPolicy::Disabled {
+                Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
+                return;
+            }
+            self.vad_pending.extend_from_slice(&self.denoised_buf);
+            self.drain_complete_vad_frames();
+            return;
+        }
+
         if let Some(levels) = self.visualizer.feed(real) {
             (self.on_levels)(levels);
         }

@@ -471,6 +471,10 @@
       "volume": {
         "title": "Volume",
         "description": "Ajustar o volume dos sons de feedback de áudio"
+      },
+      "noiseSuppression": {
+        "label": "Background Noise Suppression",
+        "description": "Suppress ambient noise such as fans, air conditioning, and keyboard clicks in real time before voice detection and transcription."
       }
     },
     "advanced": {

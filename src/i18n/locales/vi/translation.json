@@ -471,6 +471,10 @@
       "volume": {
         "title": "Âm lượng",
         "description": "Điều chỉnh âm lượng của âm thanh phản hồi"
+      },
+      "noiseSuppression": {
+        "label": "Background Noise Suppression",
+        "description": "Suppress ambient noise such as fans, air conditioning, and keyboard clicks in real time before voice detection and transcription."
       }
     },
     "advanced": {

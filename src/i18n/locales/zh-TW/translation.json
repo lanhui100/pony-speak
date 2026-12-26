@@ -471,6 +471,10 @@
       "volume": {
         "title": "音量",
         "description": "調整聲音回饋的音量"
+      },
+      "noiseSuppression": {
+        "label": "環境降噪",
+        "description": "在語音偵測與辨識前即時抑制風扇、冷氣、鍵盤敲擊等環境底噪，減少誤辨識。"
       }
     },
     "advanced": {

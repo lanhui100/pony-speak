@@ -66,7 +66,11 @@ impl VoiceActivityDetector for SileroVad {
                 frame.len()
             );
         }
-        if self.score(frame)?[0] > self.threshold {
+        let prob = self.score(frame)?[0];
+        let rms = (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt();
+        // Keep LSTM state synced by always scoring first, then gate sub-floor electrical hum.
+        const SILERO_MIN_RMS: f32 = 0.002;
+        if prob > self.threshold && rms >= SILERO_MIN_RMS {
             Ok(VadFrame::Speech(frame))
         } else {
             Ok(VadFrame::Noise)

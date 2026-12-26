@@ -471,6 +471,10 @@
       "volume": {
         "title": "볼륨",
         "description": "오디오 피드백 사운드의 볼륨 조절"
+      },
+      "noiseSuppression": {
+        "label": "배경 소음 억제",
+        "description": "음성 감지 및 받아쓰기 전에 팬, 에어컨, 키보드 소리 같은 주변 소음을 실시간으로 줄입니다."
       }
     },
     "advanced": {
