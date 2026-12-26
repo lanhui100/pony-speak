@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "pony-speak"
-version = "0.10.6"
+version = "0.10.7"
 dependencies = [
  "anyhow",
  "arboard",
