@@ -9,7 +9,6 @@ import type {
   StreamPhase,
   StreamPhaseEvent,
   StreamTextEvent,
-  StreamWorkKind,
 } from "@/bindings";
 import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
 import i18n, { syncLanguageFromSettings } from "@/i18n";
@@ -30,13 +29,10 @@ type OverlayState =
 const isNoticeState = (state: OverlayState) =>
   state === "notice" || state === "live_notice";
 
-// 11 symmetrical center-weighted soundwave bars with light placeholder baseline
-const WAVE_BARS = 11;
-const CENTER_IDX = Math.floor(WAVE_BARS / 2);
-const BELL_WEIGHTS = [
-  0.34, 0.5, 0.68, 0.84, 0.95, 1.0, 0.95, 0.84, 0.68, 0.5, 0.34,
-];
-const REST_HEIGHTS = [3.5, 4, 4.5, 5, 5.5, 6, 5.5, 5, 4.5, 4, 3.5];
+// 18 chronological left-scrolling soundwave bars (newest pushed on right, scrolling left)
+const WAVE_BARS = 18;
+const WAVE_REST_HEIGHT = 3.5;
+const WAVE_TICK_MS = 45;
 
 const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 300;
@@ -62,16 +58,11 @@ const formatShortcutLabel = (raw: string | undefined): string => {
 };
 
 /**
- * Transforms raw mic FFT/level bins into a natural, center-weighted symmetric
- * 11-bar voice envelope with fast attack and smooth exponential decay.
+ * Reduces a raw mic FFT/level frame into a single normalized voice energy
+ * sample in [0, 1] for the chronological left-scrolling waveform timeline.
  */
-const computeCenterWeightedLevels = (
-  prev: number[],
-  raw: number[],
-): number[] => {
-  if (!raw || raw.length === 0) {
-    return prev.map((v) => v * 0.72);
-  }
+const sampleVoiceEnergy = (raw: number[]): number => {
+  if (!raw || raw.length === 0) return 0;
 
   let sumSq = 0;
   let peak = 0;
@@ -81,26 +72,9 @@ const computeCenterWeightedLevels = (
     if (val > peak) peak = val;
   }
   const rms = Math.sqrt(sumSq / raw.length);
-  const overall = Math.min(1, rms * 0.65 + peak * 0.55);
-
-  const next = new Array<number>(WAVE_BARS);
-  for (let i = 0; i < WAVE_BARS; i++) {
-    const dist = Math.abs(i - CENTER_IDX);
-    const lowIdx = Math.min(raw.length - 1, dist);
-    const highIdx = Math.min(raw.length - 1, dist + 3);
-    const lowVal = Math.max(0, Math.min(1, raw[lowIdx] || 0));
-    const highVal = Math.max(0, Math.min(1, raw[highIdx] || 0));
-    const band = (lowVal * 0.6 + highVal * 0.4) * 0.45;
-    const rawTarget = Math.min(1, (overall * 0.7 + band) * BELL_WEIGHTS[i]);
-    // Gate very low noise floor cleanly so idle stays in light placeholder state
-    const target = rawTarget < 0.035 ? 0 : rawTarget;
-    const p = prev[i] || 0;
-    // Fast attack on speech onset, smooth exponential decay on silence
-    const alpha = target > p ? 0.55 : 0.22;
-    const smoothed = p + (target - p) * alpha;
-    next[i] = smoothed < 0.005 ? 0 : smoothed;
-  }
-  return next;
+  const combined = Math.min(1, rms * 0.7 + peak * 0.55);
+  // Gate low noise floor so silence scrolls cleanly at the light placeholder baseline
+  return combined < 0.035 ? 0 : combined;
 };
 
 const RecordingOverlay: React.FC = () => {
@@ -108,18 +82,14 @@ const RecordingOverlay: React.FC = () => {
   const [isVisible, setIsVisible] = useState(false);
   const [state, setState] = useState<OverlayState>("recording");
   const [captureReady, setCaptureReady] = useState(false);
-  const [modelLoading, setModelLoading] = useState(false);
   const [modelLoadSlow, setModelLoadSlow] = useState(false);
   const modelLoadTimerRef = useRef<ReturnType<typeof setTimeout>>();
-  const [loadNoticeShown, setLoadNoticeShown] = useState(false);
   const [levels, setLevels] = useState<number[]>(Array(WAVE_BARS).fill(0));
   const [streamText, setStreamText] = useState<StreamTextEvent>({
     committed: "",
     tentative: "",
   });
   const [phase, setPhase] = useState<StreamPhase>("listening");
-  const [workKind, setWorkKind] = useState<StreamWorkKind>("transcribing");
-  const [elapsed, setElapsed] = useState(0);
   const [session, setSession] = useState(0);
   const [position, setPosition] = useState<"top" | "bottom">("bottom");
   const [overflowing, setOverflowing] = useState(false);
@@ -131,7 +101,7 @@ const RecordingOverlay: React.FC = () => {
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
-  const smoothedLevelsRef = useRef<number[]>(Array(WAVE_BARS).fill(0));
+  const pendingEnergyRef = useRef<number>(0);
   const showSeqRef = useRef(0);
   const capRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
@@ -189,7 +159,7 @@ const RecordingOverlay: React.FC = () => {
             overlayState === "deactivated"
           ) {
             setCaptureReady(false);
-            smoothedLevelsRef.current = Array(WAVE_BARS).fill(0);
+            pendingEnergyRef.current = 0;
             setLevels(Array(WAVE_BARS).fill(0));
             setStreamText({ committed: "", tentative: "" });
           }
@@ -200,9 +170,6 @@ const RecordingOverlay: React.FC = () => {
           setState(overlayState);
           if (overlayState === "streaming") {
             setPhase("listening");
-            setWorkKind("transcribing");
-            setElapsed(0);
-            setLoadNoticeShown(false);
             setSession((s) => s + 1);
           }
           setIsVisible(true);
@@ -214,6 +181,7 @@ const RecordingOverlay: React.FC = () => {
           showSeqRef.current += 1;
           setIsVisible(false);
           setCaptureReady(false);
+          pendingEnergyRef.current = 0;
           setDeactivatedHover(false);
           clearTimeout(fadeTimerRef.current);
           fadeTimerRef.current = setTimeout(() => {
@@ -236,19 +204,16 @@ const RecordingOverlay: React.FC = () => {
 
       register(
         await listen("recording-ready", () => {
-          setElapsed(0);
           setCaptureReady(true);
         }),
       );
 
       register(
         await listen<number[]>("mic-level", (event) => {
-          const next = computeCenterWeightedLevels(
-            smoothedLevelsRef.current,
-            event.payload,
-          );
-          smoothedLevelsRef.current = next;
-          setLevels(next);
+          const energy = sampleVoiceEnergy(event.payload);
+          if (energy > pendingEnergyRef.current) {
+            pendingEnergyRef.current = energy;
+          }
         }),
       );
 
@@ -262,7 +227,6 @@ const RecordingOverlay: React.FC = () => {
         await events.streamPhaseEvent.listen((event) => {
           const payload: StreamPhaseEvent = event.payload;
           setPhase(payload.phase);
-          if (payload.kind) setWorkKind(payload.kind);
         }),
       );
 
@@ -271,7 +235,6 @@ const RecordingOverlay: React.FC = () => {
           const type = event.payload.event_type;
           if (type === "loading_started") {
             clearTimeout(modelLoadTimerRef.current);
-            setModelLoading(true);
             setModelLoadSlow(false);
             modelLoadTimerRef.current = setTimeout(
               () => setModelLoadSlow(true),
@@ -282,7 +245,6 @@ const RecordingOverlay: React.FC = () => {
             type === "loading_failed"
           ) {
             clearTimeout(modelLoadTimerRef.current);
-            setModelLoading(false);
             setModelLoadSlow(false);
           }
         }),
@@ -301,22 +263,33 @@ const RecordingOverlay: React.FC = () => {
     };
   }, []);
 
+  // Fixed-cadence chronological left-scroll ticker: pushes newest voice energy
+  // on the right and shifts the waveform timeline left every WAVE_TICK_MS.
+  const isActivelyListening =
+    isVisible &&
+    captureReady &&
+    (state === "recording" || (state === "streaming" && phase === "listening"));
+
   useEffect(() => {
-    if (state !== "streaming" || !isVisible || !captureReady) return;
-    const id = setInterval(() => setElapsed((e) => e + 1), 1000);
+    if (!isActivelyListening) return;
+    const id = setInterval(() => {
+      const sample = pendingEnergyRef.current;
+      pendingEnergyRef.current = sample < 0.01 ? 0 : sample * 0.35;
+      setLevels((prev) => {
+        const next = prev.slice(1);
+        next.push(sample);
+        return next;
+      });
+    }, WAVE_TICK_MS);
     return () => clearInterval(id);
-  }, [state, isVisible, captureReady]);
+  }, [isActivelyListening]);
 
   useLayoutEffect(() => {
     const el = capRef.current;
     if (!el) return;
     setOverflowing(el.scrollHeight > el.clientHeight + 1);
     if (pinnedRef.current) el.scrollTop = el.scrollHeight;
-  }, [streamText]);
-
-  useEffect(() => {
-    if (modelLoadSlow && state === "streaming") setLoadNoticeShown(true);
-  }, [modelLoadSlow, state, session]);
+  }, [streamText, modelLoadSlow, notice, state]);
 
   useEffect(() => {
     pinnedRef.current = true;
@@ -355,30 +328,27 @@ const RecordingOverlay: React.FC = () => {
     }
   };
 
-  const fmtTime = (s: number) =>
-    `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-
-  const transcribingLabel = modelLoading
-    ? t("overlay.loadingModel")
-    : t("overlay.transcribing");
-
-  // Center-weighted waveform: light placeholder bars when quiet, crimson jump on voice
+  // Chronological left-scrolling waveform: newest bar enters on the right and scrolls left
   const renderWaveform = (mode: "ready" | "arming" | "processing") => (
-    <div className={`swave ${mode}`}>
+    <div className={`swave ${mode}`} dir="ltr">
       {levels.map((v, i) => {
-        const activation = Math.min(1, Math.max(0, (v - 0.04) / 0.32));
-        const restH = REST_HEIGHTS[i];
         const clampedV = Math.max(0, Math.min(1, v));
+        const activation = Math.min(1, Math.max(0, (clampedV - 0.035) / 0.32));
         const height =
           mode === "ready"
             ? Math.max(
-                restH,
-                Math.min(16, restH + Math.pow(clampedV, 0.72) * (16 - restH)),
+                WAVE_REST_HEIGHT,
+                Math.min(
+                  16,
+                  WAVE_REST_HEIGHT +
+                    Math.pow(clampedV, 0.68) * (16 - WAVE_REST_HEIGHT),
+                ),
               )
-            : restH;
+            : WAVE_REST_HEIGHT;
         const barStyle = {
           height: `${height.toFixed(2)}px`,
           "--bar-act": activation.toFixed(3),
+          "--bar-idx": i,
         } as React.CSSProperties;
         return (
           <i
@@ -516,26 +486,6 @@ const RecordingOverlay: React.FC = () => {
       <div className="sbase">{renderWaveform(mode)}</div>
     );
 
-  // Expanded live streaming row
-  const liveListeningRow = (
-    <div className="sbase sbase-live">
-      <div className="sbase-l" />
-      {renderWaveform(captureReady ? "ready" : "arming")}
-      <div className="sbase-r">
-        <span className="stimer">{fmtTime(elapsed)}</span>
-        {stopBtn}
-      </div>
-    </div>
-  );
-
-  const liveWorkingRow = (label: string) => (
-    <div className="sbase sbase-live">
-      <div className="sbase-l" />
-      <span className="swork-label">{label}</span>
-      <div className="sbase-r">{stopBtn}</div>
-    </div>
-  );
-
   const noticeRow = (
     <div className="sbase snotice">
       <NoticeBadgeIcon className="nglyph" />
@@ -552,7 +502,7 @@ const RecordingOverlay: React.FC = () => {
     ? () => commands.dismissOverlayNotice()
     : undefined;
 
-  // ---- State 3: Live streaming / transcribing / polishing overlay ----
+  // ---- State 3: Live streaming with detached floating preview above the capsule ----
   const liveNotice = state === "live_notice" ? shownNotice : null;
   if (state === "streaming" || liveNotice) {
     const hasText =
@@ -563,24 +513,22 @@ const RecordingOverlay: React.FC = () => {
         ? (noticeDisplay(liveNotice.code).explanation?.(t) ?? liveNotice.detail)
         : null;
     const loadingNotice = !liveNotice && modelLoadSlow && !working && !hasText;
-    const open = liveNotice
+    const showPreviewBubble = liveNotice
       ? hasText || !!noticeText
-      : hasText || loadingNotice || (loadNoticeShown && !working);
-    const collapsed = working && !hasText;
+      : hasText || loadingNotice;
 
     return (
       <div dir={direction} className={`ov-stage ${position}`}>
         {noticeProbe}
         <div
           key={session}
-          className={`scard ${open ? "open" : ""} ${collapsed ? "working" : ""} ${
-            handsFreeMode && !open ? "hf-compact" : ""
-          } ${isVisible ? "" : "leaving"} ${noticeClass}`}
-          style={liveNotice && !open ? { width: noticeWidth } : undefined}
-          onClick={dismissNotice}
+          className={`sstream-wrap ${position} ${isVisible ? "" : "leaving"}`}
         >
-          <div className="stext">
-            <div className="stext-clip">
+          {showPreviewBubble && (
+            <div
+              className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}
+              onClick={dismissNotice}
+            >
               <div
                 className={`stext-cap ${overflowing ? "overflowing" : ""}`}
                 ref={capRef}
@@ -603,20 +551,20 @@ const RecordingOverlay: React.FC = () => {
                 </p>
               </div>
             </div>
-          </div>
-          {liveNotice
-            ? noticeRow
-            : open
-              ? working
-                ? liveWorkingRow(
-                    workKind === "polishing"
-                      ? t("overlay.processing")
-                      : transcribingLabel,
-                  )
-                : liveListeningRow
+          )}
+          <div
+            className={`scard compact ${working ? "cworking" : ""} ${
+              handsFreeMode && !liveNotice ? "hf-compact" : ""
+            } ${noticeClass}`}
+            style={liveNotice ? { width: noticeWidth } : undefined}
+            onClick={dismissNotice}
+          >
+            {liveNotice
+              ? noticeRow
               : compactWaveRow(
                   working ? "processing" : captureReady ? "ready" : "arming",
                 )}
+          </div>
         </div>
       </div>
     );

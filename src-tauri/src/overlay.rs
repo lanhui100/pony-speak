@@ -57,9 +57,9 @@ const OVERLAY_HEIGHT: f64 = 50.0;
 const OVERLAY_DEACTIVATED_WIDTH: f64 = 340.0;
 const OVERLAY_DEACTIVATED_HEIGHT: f64 = 90.0;
 
-// Actual is 394x118, just a little extra
+// Detached preview bubble (up to ~76px) + 8px gap + 26px pill + padding
 const OVERLAY_STREAM_WIDTH: f64 = 400.0;
-const OVERLAY_STREAM_HEIGHT: f64 = 120.0;
+const OVERLAY_STREAM_HEIGHT: f64 = 136.0;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
@@ -765,7 +765,6 @@ pub fn show_deactivated_overlay(app_handle: &AppHandle) {
 /// Shows a brief non-intrusive badge indicating the transcript was safely
 /// copied to the clipboard because the active window changed mid-dictation.
 pub fn show_focus_copied_overlay(app_handle: &AppHandle) {
-    crate::hands_free::clear_active();
     if !OVERLAY_ENABLED.load(Ordering::Relaxed) {
         hide_recording_overlay(app_handle);
         return;
@@ -898,9 +897,15 @@ static OVERLAY_SESSION_LIVE: AtomicBool = AtomicBool::new(false);
 /// Hides the recording overlay window with fade-out animation, or returns it
 /// to the circular Hands-Free `deactivated` capsule when `hands_free_mode` is enabled.
 pub fn hide_recording_overlay(app_handle: &AppHandle) {
-    crate::hands_free::clear_active();
     let settings = settings::get_settings(app_handle);
     if settings.hands_free_mode && settings.overlay_style != OverlayStyle::None {
+        // When Hands-Free is still active (between auto-sent utterances), keep the
+        // mic warm and avoid flashing the deactivated circle while re-arming.
+        if crate::hands_free::is_active() {
+            OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
+            OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
+            return;
+        }
         // Guarantee the deactivated state invariant: release microphone completely
         // (zero capture/inference) when no recording is active.
         if let Some(audio_manager) =

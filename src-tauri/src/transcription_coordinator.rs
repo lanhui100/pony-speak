@@ -207,7 +207,14 @@ enum Effect {
 /// Commands processed sequentially by the coordinator thread.
 enum Command {
     Input(InputEvent),
-    Cancel { recording_was_active: bool },
+    StartIfIdle {
+        binding_id: String,
+        hotkey_string: String,
+    },
+    StopRecording,
+    Cancel {
+        recording_was_active: bool,
+    },
     ProcessingFinished,
 }
 
@@ -514,6 +521,46 @@ impl CoordinatorState {
         }
     }
 
+    /// Starts a locked recording only if the pipeline is currently `Idle` (or
+    /// queues it as a locked pending press if still `Processing`, never toggling
+    /// off an already-active recording).
+    fn on_start_if_idle(
+        &mut self,
+        binding_id: String,
+        hotkey_string: String,
+        now: Instant,
+    ) -> Option<Effect> {
+        match &self.stage {
+            Stage::Idle => Some(self.begin_recording(binding_id, hotkey_string, now, true)),
+            Stage::Processing => {
+                if self.pending_press.is_none() {
+                    self.pending_press = Some(PendingPress {
+                        binding_id,
+                        hotkey_string,
+                        pressed_at: now,
+                        locked: true,
+                    });
+                }
+                None
+            }
+            Stage::Recording(_) => None,
+        }
+    }
+
+    /// Stops an active locked recording (Toggle / Hands-Free / Hold-or-Toggle
+    /// locked tap) on automatic post-speech silence detection. No-op if idle,
+    /// already processing, or while a Push-to-Talk key is actively held.
+    fn on_stop_recording(&mut self) -> Option<Effect> {
+        if !self.is_recording_locked() {
+            return None;
+        }
+        let Stage::Recording(binding_id) = std::mem::replace(&mut self.stage, Stage::Idle) else {
+            return None;
+        };
+        self.pending_release = None;
+        Some(self.begin_processing(binding_id, "auto_send".to_string()))
+    }
+
     fn on_processing_finished(&mut self) -> Option<Effect> {
         self.stage = Stage::Idle;
         self.hold = None;
@@ -634,6 +681,21 @@ impl TranscriptionCoordinator {
                                 emit_recording_phase(&app, RecordingPhase::Cancelled);
                             }
                         }
+                        Command::StartIfIdle {
+                            binding_id,
+                            hotkey_string,
+                        } => {
+                            if let Some(effect) =
+                                state.on_start_if_idle(binding_id, hotkey_string, Instant::now())
+                            {
+                                run_effect(&app, &mut state, effect);
+                            }
+                        }
+                        Command::StopRecording => {
+                            if let Some(effect) = state.on_stop_recording() {
+                                run_effect(&app, &mut state, effect);
+                            }
+                        }
                         Command::ProcessingFinished => {
                             if let Some(effect) = state.on_processing_finished() {
                                 run_effect(&app, &mut state, effect);
@@ -721,6 +783,29 @@ impl TranscriptionCoordinator {
             })
             .is_err()
         {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// Starts a locked recording only if idle (or queues it if still processing),
+    /// eliminating any TOCTOU risk of toggling off a user-initiated recording.
+    pub fn start_if_idle(&self, binding_id: &str, hotkey_string: &str) {
+        if self
+            .tx
+            .send(Command::StartIfIdle {
+                binding_id: binding_id.to_string(),
+                hotkey_string: hotkey_string.to_string(),
+            })
+            .is_err()
+        {
+            warn!("Transcription coordinator channel closed");
+        }
+    }
+
+    /// Stops an active locked recording (e.g. post-speech silence auto-send)
+    /// without risking toggle-parity desync if recording already stopped.
+    pub fn stop_active_recording(&self) {
+        if self.tx.send(Command::StopRecording).is_err() {
             warn!("Transcription coordinator channel closed");
         }
     }

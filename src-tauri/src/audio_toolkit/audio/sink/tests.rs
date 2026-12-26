@@ -61,6 +61,8 @@ fn harness(policy: VadPolicy) -> Harness {
     let sink = CaptureSink::new(
         CaptureVad::new(Box::new(vad), 10, 20),
         policy,
+        false,
+        None,
         on_levels,
         on_audio,
         ready_tx,
@@ -175,4 +177,87 @@ fn finish_returns_the_detector_for_the_next_recording() {
     let captured = h.sink.finish();
     assert_eq!(captured.vad.frame_samples(), FRAME);
     assert_eq!(captured.vad.hangover_for(VadPolicy::Streaming), 20);
+}
+
+#[test]
+fn noise_suppression_flushes_aligned_frames_and_preserves_sample_count() {
+    let vad = ScriptedVad {
+        frame_samples: 512,
+        ..Default::default()
+    };
+    let fed = Arc::new(Mutex::new(Vec::new()));
+    let on_audio: AudioFrameCallback = {
+        let fed = Arc::clone(&fed);
+        Arc::new(move |frame: &[f32]| fed.lock().unwrap().extend_from_slice(frame))
+    };
+    let on_levels: LevelCallback = Arc::new(|_| {});
+    let (ready_tx, _ready) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(vad), 10, 20),
+        VadPolicy::Disabled,
+        true,
+        None,
+        on_levels,
+        on_audio,
+        ready_tx,
+    );
+
+    let signal: Vec<f32> = (0..1024)
+        .map(|i| ((i as f32) * 440.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.25)
+        .collect();
+    sink.process_chunk(chunk(&signal[..512], 512));
+    sink.process_chunk(chunk(&signal[512..], 512));
+
+    let captured = sink.finish();
+    assert_eq!(captured.samples.len(), 1024);
+    assert_eq!(fed.lock().unwrap().len(), 1024);
+    assert!(!captured.input_silent);
+}
+
+#[test]
+fn auto_send_tracker_respects_semantic_and_fallback_windows() {
+    use super::AutoSendTracker;
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+    let mut tracker = AutoSendTracker::new();
+
+    // Below minimum speech (300ms = 4800 samples): silence never fires
+    assert_eq!(tracker.observe(true, 1600, t0, false), (false, true));
+    assert_eq!(
+        tracker.observe(false, 512, t0 + Duration::from_secs(3), true),
+        (false, false)
+    );
+
+    // Accumulate >= 4800 samples of active speech
+    let t1 = t0 + Duration::from_secs(4);
+    assert_eq!(tracker.observe(true, 4000, t1, false), (false, true));
+
+    // At 900ms silence without semantic turn -> does not fire yet
+    assert_eq!(
+        tracker.observe(false, 512, t1 + Duration::from_millis(950), false),
+        (false, false)
+    );
+    // With semantic turn ended -> fires immediately once >= 900ms elapsed
+    assert_eq!(
+        tracker.observe(false, 512, t1 + Duration::from_millis(950), true),
+        (true, false)
+    );
+    // Fires at most once per session
+    assert_eq!(
+        tracker.observe(false, 512, t1 + Duration::from_secs(5), true),
+        (false, false)
+    );
+
+    // Fallback without semantic turn fires at >= 1800ms
+    let mut fallback = AutoSendTracker::new();
+    assert_eq!(fallback.observe(true, 6000, t0, false), (false, true));
+    assert_eq!(
+        fallback.observe(false, 512, t0 + Duration::from_millis(1700), false),
+        (false, false)
+    );
+    assert_eq!(
+        fallback.observe(false, 512, t0 + Duration::from_millis(1850), false),
+        (true, false)
+    );
 }

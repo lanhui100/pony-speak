@@ -397,6 +397,10 @@
       "handsFree": {
         "label": "Hands-Free Mode",
         "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
+      },
+      "autoSendOnSilence": {
+        "label": "침묵 시 자동 전송",
+        "description": "토글 녹음 모드에서 말을 멈추고 잠시 기다리면 자동으로 확정해 입력합니다(핸즈프리에서는 항상 활성)."
       }
     },
     "models": {
@@ -471,6 +475,10 @@
       "volume": {
         "title": "볼륨",
         "description": "오디오 피드백 사운드의 볼륨 조절"
+      },
+      "noiseSuppression": {
+        "label": "배경 소음 억제",
+        "description": "음성 감지 및 받아쓰기 전에 팬, 에어컨, 키보드 소리 같은 주변 소음을 실시간으로 줄입니다."
       }
     },
     "advanced": {

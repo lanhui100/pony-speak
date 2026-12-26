@@ -196,6 +196,10 @@ const settingUpdaters: {
   },
   overlay_style: (value) => commands.changeOverlayStyleSetting(value as string),
   vad_enabled: (value) => commands.changeVadEnabledSetting(value as boolean),
+  noise_suppression_enabled: (value) =>
+    commands.changeNoiseSuppressionSetting(value as boolean),
+  auto_send_on_silence: (value) =>
+    commands.changeAutoSendOnSilenceSetting(value as boolean),
   hands_free_mode: (value) =>
     commands.changeHandsFreeModeSetting(value as boolean),
   long_form_chunking: (value) =>

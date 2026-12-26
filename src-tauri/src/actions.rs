@@ -57,6 +57,16 @@ fn emit_transcription_complete(
     sample_count: usize,
     stop_time: Instant,
 ) {
+    emit_transcription_complete_with_delay(app, outcome, sample_count, stop_time, None);
+}
+
+fn emit_transcription_complete_with_delay(
+    app: &AppHandle,
+    outcome: TranscriptionOutcome,
+    sample_count: usize,
+    stop_time: Instant,
+    hands_free_resume_delay_override: Option<u64>,
+) {
     let event = TranscriptionCompleteEvent {
         outcome,
         audio_seconds: sample_count as f64
@@ -66,6 +76,16 @@ fn emit_transcription_complete(
     if let Err(e) = event.emit(app) {
         warn!("Failed to emit transcription complete: {e}");
     }
+    let (should_resume, default_delay_ms) = match outcome {
+        TranscriptionOutcome::Typed => (true, 250),
+        TranscriptionOutcome::Empty => (true, 600),
+        TranscriptionOutcome::Silent | TranscriptionOutcome::Failed => (false, 0),
+    };
+    crate::hands_free::on_utterance_completed(
+        app,
+        should_resume,
+        hands_free_resume_delay_override.unwrap_or(default_delay_ms),
+    );
 }
 
 /// Nothing to type: `Silent` if the microphone sent only zeros, else `Empty`.
@@ -1600,11 +1620,15 @@ impl ShortcutAction for TranscribeAction {
                                                 trace.finish();
                                             }
                                         }
-                                        emit_transcription_complete(
+                                        let resume_delay = (trace_outcome_override
+                                            == Some("focus_changed_clipboard"))
+                                        .then_some(3100);
+                                        emit_transcription_complete_with_delay(
                                             &ah_clone,
                                             outcome,
                                             sample_count,
                                             stop_time,
+                                            resume_delay,
                                         );
                                     })
                                     .map(|_| ())

@@ -397,6 +397,10 @@
       "handsFree": {
         "label": "Hands-Free Mode",
         "description": "Keep a compact circular trigger on screen so you can start or pause dictation with a hotkey or click without stealing window focus. Releases the microphone completely when paused."
+      },
+      "autoSendOnSilence": {
+        "label": "Auto-Send on Silence",
+        "description": "Automatically finish and paste your speech after a short pause in Toggle mode. (Always active in Hands-Free mode.)"
       }
     },
     "models": {
@@ -471,6 +475,10 @@
       "volume": {
         "title": "Volume",
         "description": "Ajuster le volume du signal sonore"
+      },
+      "noiseSuppression": {
+        "label": "Background Noise Suppression",
+        "description": "Suppress ambient noise such as fans, air conditioning, and keyboard clicks in real time before voice detection and transcription."
       }
     },
     "advanced": {

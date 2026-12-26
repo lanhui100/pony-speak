@@ -55,21 +55,73 @@
 }
 
 .ov-stage.top .scard {
-  flex-direction: column-reverse;
   transform-origin: top center;
 }
 .ov-stage.top .stext-cap {
-  padding-top: 0;
-  padding-bottom: 10px;
   -webkit-mask-image: none;
   mask-image: none;
 }
 .ov-stage.top .stext-cap.overflowing {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
 }
 .ov-stage.top .stext-cap p {
   margin: 0;
+}
+
+/* Detached floating preview bubble stacked above (or below when top-anchored) the fixed pill */
+.sstream-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 12px);
+  transition:
+    opacity 200ms ease,
+    transform 240ms ease;
+}
+.sstream-wrap.top {
+  flex-direction: column-reverse;
+}
+.sstream-wrap.leaving {
+  opacity: 0;
+  transform: scale(0.96);
+}
+.spreview-bubble {
+  width: fit-content;
+  max-width: min(var(--ov-open-w), calc(100vw - 12px));
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(10, 10, 12, 0.88);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 8px 24px -6px rgba(0, 0, 0, 0.58),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+  animation: spreview-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes spreview-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.sstream-wrap.top .spreview-bubble {
+  animation-name: spreview-in-top;
+}
+@keyframes spreview-in-top {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* Pure pitch-black borderless capsule */
@@ -104,22 +156,6 @@
     transform: none;
   }
 }
-.scard.leaving {
-  opacity: 0;
-  transform: scale(0.96);
-  transition:
-    opacity 200ms ease,
-    transform 240ms ease;
-}
-.scard.open {
-  width: var(--ov-open-w);
-  border-radius: 16px;
-}
-.scard.working {
-  width: var(--ov-work-w);
-  border-radius: 9999px;
-}
-
 .scard.compact {
   animation: none;
   width: var(--ov-rest-w);
@@ -128,7 +164,8 @@
 .scard.compact.cworking {
   width: var(--ov-work-w);
 }
-.scard.hf-compact {
+.scard.compact.hf-compact,
+.scard.compact.cworking.hf-compact {
   width: var(--ov-hf-w);
 }
 
@@ -214,10 +251,11 @@
 }
 
 /* Notice pill */
-.scard.cnotice {
+.scard.cnotice,
+.spreview-bubble.cnotice {
   cursor: pointer;
 }
-.scard.cnotice:not(.open) {
+.scard.cnotice {
   border-radius: 9999px;
 }
 .scard.level-error {
@@ -261,38 +299,25 @@
   line-height: 1.4;
 }
 
-/* Live streaming text region */
-.stext {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 220ms ease;
-}
-.scard.open .stext {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.stext-clip {
-  overflow: hidden;
-  min-height: 0;
-}
+/* Live streaming text region inside detached preview bubble */
 .stext-cap {
-  max-height: min(var(--ov-cap-max-h), calc(100vh - var(--ov-base-h) - 20px));
+  box-sizing: border-box;
+  max-height: min(var(--ov-cap-max-h), calc(100vh - var(--ov-base-h) - 28px));
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  padding: 10px 14px 2px;
-  font-size: 14px;
-  line-height: 1.4;
+  padding: 8px 12px;
+  font-size: 13.5px;
+  line-height: 1.42;
   letter-spacing: -0.005em;
   color: var(--color-text);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
   scrollbar-width: none;
   -ms-overflow-style: none;
+}
+.stext-cap.overflowing {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
 }
 .stext-cap::-webkit-scrollbar {
   display: none;
@@ -311,7 +336,7 @@
   width: 2px;
   height: 1em;
   translate: 0 2px;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   background: var(--s-accent);
   border-radius: 2px;
   animation: scaret-blink 1.05s steps(1) infinite;
@@ -341,14 +366,6 @@
   padding: 0 8px;
 }
 
-/* Expanded live panel base row */
-.sbase.sbase-live {
-  height: 32px;
-  padding: 0 12px;
-  display: grid;
-  grid-template-columns: minmax(20px, 1fr) auto minmax(20px, 1fr);
-  align-items: center;
-}
 .sbase-l {
   display: flex;
   align-items: center;
@@ -361,30 +378,26 @@
   justify-self: end;
 }
 
-.stimer {
-  font-size: 11px;
-  color: var(--s-faint);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity 220ms ease 60ms;
-}
-.scard.open .stimer {
-  opacity: 1;
-}
-
-/* Uniform-width (2px) center-weighted soundwave bars:
-   light placeholder when quiet, smoothly lighting up crimson on voice */
+/* Uniform-width (2px) chronological left-scrolling soundwave bars (18 bars = 70px):
+   newest sample enters on the right, older samples scroll left and softly fade out */
 .swave {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 2px;
   height: 16px;
   flex: none;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 18%,
+    #000 100%
+  );
+  mask-image: linear-gradient(to right, transparent 0%, #000 18%, #000 100%);
 }
 .swave i {
   --bar-act: 0;
+  --bar-idx: 0;
   display: block;
   flex: 0 0 2px;
   width: 2px;
@@ -400,9 +413,9 @@
   );
   opacity: calc(0.68 + var(--bar-act) * 0.32);
   transition:
-    height 70ms cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 110ms ease,
-    opacity 110ms ease;
+    height 40ms linear,
+    background-color 75ms ease,
+    opacity 75ms ease;
 }
 
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
@@ -414,45 +427,18 @@
   }
 }
 
-/* Arming / processing gentle wave */
+/* Arming / processing gentle right-to-left traveling wave */
 .swave.arming i,
 .swave.processing i {
   height: 5px !important;
   background: var(--s-wave-idle);
   opacity: 0.42;
   animation: swave-pulse 960ms ease-in-out infinite;
+  animation-delay: calc((17 - var(--bar-idx)) * 45ms);
 }
 .swave.processing i {
   background: var(--s-accent);
   animation-duration: 780ms;
-}
-.swave.arming i:nth-child(2),
-.swave.arming i:nth-child(10),
-.swave.processing i:nth-child(2),
-.swave.processing i:nth-child(10) {
-  animation-delay: 60ms;
-}
-.swave.arming i:nth-child(3),
-.swave.arming i:nth-child(9),
-.swave.processing i:nth-child(3),
-.swave.processing i:nth-child(9) {
-  animation-delay: 120ms;
-}
-.swave.arming i:nth-child(4),
-.swave.arming i:nth-child(8),
-.swave.processing i:nth-child(4),
-.swave.processing i:nth-child(8) {
-  animation-delay: 180ms;
-}
-.swave.arming i:nth-child(5),
-.swave.arming i:nth-child(7),
-.swave.processing i:nth-child(5),
-.swave.processing i:nth-child(7) {
-  animation-delay: 240ms;
-}
-.swave.arming i:nth-child(6),
-.swave.processing i:nth-child(6) {
-  animation-delay: 300ms;
 }
 
 @keyframes swave-pulse {
@@ -499,14 +485,4 @@
 }
 .sx:active {
   transform: scale(0.95);
-}
-
-.swork-label {
-  font-size: 11.5px;
-  color: var(--s-muted);
-  white-space: nowrap;
-  padding: 0 6px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
