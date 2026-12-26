@@ -132,32 +132,117 @@ pub trait ShortcutAction: Send + Sync {
     fn stop(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str);
 }
 
-/// Foreground application captured when a dictation session starts, bound to
-/// `RECORDING_SESSION` so cancelled/failed takes or background file-drop jobs
-/// never consume stale app context.
-static LAST_ACTIVE_APP: Lazy<std::sync::Mutex<Option<(u64, String)>>> =
-    Lazy::new(|| std::sync::Mutex::new(None));
+/// Per-utterance context captured when a dictation session begins.
+/// Stored in a session-keyed map rather than a global singleton so overlapping
+/// async polishing or rapid hands-free utterances never clobber each other's
+/// foreground application, window handle (`HWND`), or root `DictationTrace`.
+pub(crate) struct UtteranceSession {
+    pub session_id: u64,
+    pub trace_session_uuid: String,
+    pub trigger_mode: crate::observability::TriggerMode,
+    pub window: crate::active_app::ActiveWindowContext,
+    pub trace: Option<crate::observability::DictationTrace>,
+}
 
-/// Clear any captured foreground app context (called on cancellation).
-pub(crate) fn clear_last_active_app() {
-    if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
-        *guard = None;
+static ACTIVE_UTTERANCE_SESSIONS: Lazy<std::sync::Mutex<HashMap<u64, UtteranceSession>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Maps an active recording `binding_id` to its `session_id` so `stop()`
+/// retrieves the exact session started for that binding instead of racing on
+/// the global `RECORDING_SESSION` counter.
+static ACTIVE_BINDING_SESSIONS: Lazy<std::sync::Mutex<HashMap<String, u64>>> =
+    Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Remove a specific utterance session (e.g., on start error or cancel).
+pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>) {
+    if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+        if let Some(mut removed) = guard.remove(&session_id) {
+            if let Some(trace) = removed.trace.take() {
+                trace.record_outcome("cancelled", false, false);
+                trace.finish();
+            }
+        }
+    }
+    if let Some(bid) = binding_id {
+        if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
+            if bguard.get(bid).copied() == Some(session_id) {
+                bguard.remove(bid);
+            }
+        }
     }
 }
 
-fn capture_active_app_for_session(app: &AppHandle, session: u64) {
-    clear_last_active_app();
+/// Clear only the currently active recording session context (called on cancellation).
+/// Leaves any other already-detached sessions untouched.
+pub(crate) fn clear_last_active_app() {
+    let current = RECORDING_SESSION.load(Ordering::SeqCst);
+    if current != 0 {
+        remove_utterance_session(current, None);
+    }
+    if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
+        bguard.retain(|_, &mut sid| sid != current);
+    }
+}
+
+/// Return a cloned OTel `Context` for the given active session so worker threads
+/// (preview, smart-turn, VAD) can attach child spans during recording.
+pub(crate) fn active_session_trace_context(session_id: u64) -> Option<opentelemetry::Context> {
+    let guard = ACTIVE_UTTERANCE_SESSIONS.lock().ok()?;
+    guard
+        .get(&session_id)
+        .and_then(|s| s.trace.as_ref())
+        .and_then(|t| t.context().cloned())
+}
+
+fn store_utterance_session(binding_id: &str, session: UtteranceSession) {
+    let sid = session.session_id;
+    if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+        // Bound map growth if a previous session exited abnormally without stop().
+        if guard.len() >= 16 {
+            let min_keep = sid.saturating_sub(8);
+            guard.retain(|&id, _| id >= min_keep);
+        }
+        guard.insert(sid, session);
+    }
+    if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
+        bguard.insert(binding_id.to_string(), sid);
+    }
+}
+
+fn capture_utterance_session(
+    app: &AppHandle,
+    binding_id: &str,
+    session: u64,
+    trigger_mode: crate::observability::TriggerMode,
+) {
+    let trace_session_uuid = uuid::Uuid::new_v4().to_string();
+
     #[cfg(target_os = "macos")]
     {
+        let trace = crate::observability::DictationTrace::start_with_metadata(
+            &trace_session_uuid,
+            trigger_mode,
+            crate::active_app::ActiveAppCategory::Other,
+        );
+        store_utterance_session(
+            binding_id,
+            UtteranceSession {
+                session_id: session,
+                trace_session_uuid,
+                trigger_mode,
+                window: crate::active_app::ActiveWindowContext::default(),
+                trace: Some(trace),
+            },
+        );
         // NSWorkspace::frontmostApplication() must run on the macOS main thread.
         let _ = app.run_on_main_thread(move || {
-            if RECORDING_SESSION.load(Ordering::SeqCst) != session {
-                return;
-            }
-            if let Some(name) = crate::active_app::get_active_app_name() {
-                if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
-                    if RECORDING_SESSION.load(Ordering::SeqCst) == session {
-                        *guard = Some((session, name));
+            let window = crate::active_app::capture_active_window();
+            let category = window.category();
+            if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+                if let Some(entry) = guard.get_mut(&session) {
+                    entry.window = window;
+                    if let Some(trace) = entry.trace.as_ref() {
+                        trace.record_active_app_category(category);
                     }
                 }
             }
@@ -166,21 +251,49 @@ fn capture_active_app_for_session(app: &AppHandle, session: u64) {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
-        if let Some(name) = crate::active_app::get_active_app_name() {
-            if let Ok(mut guard) = LAST_ACTIVE_APP.lock() {
-                if RECORDING_SESSION.load(Ordering::SeqCst) == session {
-                    *guard = Some((session, name));
-                }
-            }
-        }
+        let window = crate::active_app::capture_active_window();
+        let trace = crate::observability::DictationTrace::start_with_metadata(
+            &trace_session_uuid,
+            trigger_mode,
+            window.category(),
+        );
+        store_utterance_session(
+            binding_id,
+            UtteranceSession {
+                session_id: session,
+                trace_session_uuid,
+                trigger_mode,
+                window,
+                trace: Some(trace),
+            },
+        );
     }
 }
 
-fn take_active_app_for_session(session: u64) -> Option<String> {
-    let mut guard = LAST_ACTIVE_APP.lock().ok()?;
-    match guard.take() {
-        Some((captured_session, name)) if captured_session == session => Some(name),
-        _ => None,
+fn take_utterance_session_for_binding(binding_id: &str) -> UtteranceSession {
+    let session_id = ACTIVE_BINDING_SESSIONS
+        .lock()
+        .ok()
+        .and_then(|mut bguard| bguard.remove(binding_id))
+        .unwrap_or_else(|| RECORDING_SESSION.load(Ordering::SeqCst));
+
+    if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+        if let Some(entry) = guard.remove(&session_id) {
+            return entry;
+        }
+    }
+    let trace_session_uuid = uuid::Uuid::new_v4().to_string();
+    let trace = crate::observability::DictationTrace::start_with_metadata(
+        &trace_session_uuid,
+        crate::observability::TriggerMode::Hotkey,
+        crate::active_app::ActiveAppCategory::Other,
+    );
+    UtteranceSession {
+        session_id,
+        trace_session_uuid,
+        trigger_mode: crate::observability::TriggerMode::Hotkey,
+        window: crate::active_app::ActiveWindowContext::default(),
+        trace: Some(trace),
     }
 }
 
@@ -807,7 +920,12 @@ impl ShortcutAction for TranscribeAction {
 
         let binding_id = binding_id.to_string();
         let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
-        capture_active_app_for_session(app, session);
+        capture_utterance_session(
+            app,
+            &binding_id,
+            session,
+            crate::observability::TriggerMode::Hotkey,
+        );
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
         let tray_elapsed = tray_started.elapsed();
@@ -931,6 +1049,7 @@ impl ShortcutAction for TranscribeAction {
         } else {
             // Starting failed (for example due to blocked microphone permissions).
             // Revert UI state so we don't stay stuck in the recording overlay.
+            remove_utterance_session(session, Some(&binding_id));
             tm.cancel_stream();
             set_tray_state(app, TrayIconState::Idle);
             if let Some(err) = recording_error {
@@ -989,8 +1108,13 @@ impl ShortcutAction for TranscribeAction {
         let binding_id = binding_id.to_string(); // Clone binding_id for the async task
         let post_process = self.post_process;
         let cancel_generation = rm.cancel_generation();
-        let stop_session = RECORDING_SESSION.load(Ordering::SeqCst);
-        let captured_active_app = take_active_app_for_session(stop_session);
+        let mut utterance_session = take_utterance_session_for_binding(&binding_id);
+        let captured_active_app = utterance_session.window.app_name.clone();
+        let captured_window_handle = utterance_session.window.window_handle;
+        let captured_app_category = utterance_session.window.category();
+        let captured_trigger_mode = utterance_session.trigger_mode;
+        let captured_trace_session_id = utterance_session.trace_session_uuid.clone();
+        let captured_trace = utterance_session.trace.take();
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
@@ -1035,9 +1159,14 @@ impl ShortcutAction for TranscribeAction {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
                     });
 
-                    let dictation_session_id = uuid::Uuid::new_v4().to_string();
-                    let dictation_trace =
-                        crate::observability::DictationTrace::start(&dictation_session_id);
+                    let _ = captured_window_handle;
+                    let dictation_trace = captured_trace.unwrap_or_else(|| {
+                        crate::observability::DictationTrace::start_with_metadata(
+                            &captured_trace_session_id,
+                            captured_trigger_mode,
+                            captured_app_category,
+                        )
+                    });
 
                     // Transcribe concurrently with WAV save: the live decode's
                     // result when it has one (all audio was already fed to it),
