@@ -1,33 +1,16 @@
 name: "code quality"
+
+# 必需检查（分支保护）：故意不在 on.push / on.pull_request 上做 paths 过滤，
+# 让每个 PR 与每次 push main 都必然产生同名 check-run，避免必需检查因路径过滤
+# 永远停在 Expected，也保证 release preflight 能按同 commit 严格核验必需检查。
+# 正确性优先于节省少量机器时间（仅 3 个轻量必需 workflow 采用该策略）；未来若
+# 改走 required wrapper 或 scope 过滤，必须同步更新分支保护与协议文档。
+
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "src-tauri/src/catalog/catalog.json"
-      - "scripts/**"
-      - "package.json"
-      - "bun.lock"
-      - ".eslintrc*"
-      - "eslint.config.*"
-      - ".prettierrc*"
-      - "tsconfig*"
-      - "tailwind.config.*"
-      - ".github/workflows/**"
   pull_request:
-    paths:
-      - "src/**"
-      - "src-tauri/src/catalog/catalog.json"
-      - "scripts/**"
-      - "package.json"
-      - "bun.lock"
-      - ".eslintrc*"
-      - "eslint.config.*"
-      - ".prettierrc*"
-      - "tsconfig*"
-      - "tailwind.config.*"
-      - ".github/workflows/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
@@ -50,6 +33,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Check version sync (package.json / tauri.conf.json / Cargo.toml / Cargo.lock)
+        run: bun run check:versions
+
       - name: Check translation consistency
         run: bun run check:translations
 
@@ -68,5 +54,23 @@ jobs:
       - name: Run ESLint
         run: bun run lint
 
-      - name: Run prettier
-        run: bun run format:check
+      - name: Run prettier (frontend)
+        run: bun run format:check:frontend
+
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          version="1.7.7"
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          base="https://github.com/rhysd/actionlint/releases/download/v${version}"
+          curl -fsSL -o "/tmp/${archive}" "${base}/${archive}"
+          curl -fsSL -o /tmp/actionlint_checksums.txt "${base}/actionlint_${version}_checksums.txt"
+          (cd /tmp && grep -E "[[:space:]]${archive}\$" actionlint_checksums.txt | sha256sum -c -)
+          sudo tar -xzf "/tmp/${archive}" -C /usr/local/bin actionlint
+          actionlint --version
+
+      - name: Run actionlint on workflows
+        run: bun run check:workflows
+
+      - name: Build frontend (tsc type-check + vite build)
+        run: bun run build

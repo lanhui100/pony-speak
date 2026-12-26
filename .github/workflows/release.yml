@@ -2,16 +2,22 @@ name: "Release"
 
 # 发布流程（借鉴 pony-agent 的发版门禁，按本 fork 的实际情况裁剪）：
 #   1. 推送 vX.Y.Z 正式 tag 触发；也可 workflow_dispatch 重放既有 tag。
-#   2. preflight：秒级校验 tag 格式/存在性、tag 必须在 origin/main 历史上、tag 与版本号一致，
+#   2. preflight：校验 tag 格式/存在性、tag 必须在 origin/main 历史上、四处版本与 tag 一致
+#      （package.json / tauri.conf.json / Cargo.toml [package].version / Cargo.lock 根包，
+#      由 scripts/check-version-sync.mjs 单点校验）、签名 secrets 非空、目标 tag 不存在已公开
+#      release、等待被发布提交上的必需检查 code-quality/rust-tests/playwright 全部 success；
 #      任何一项不满足立即失败，不消耗 Windows 构建资源。
-#   3. create-release：建立 draft release（重放时复用已存在的 release，不重复创建）。
+#   3. create-release：建立 draft release；仅允许复用已存在的 draft，已公开 release 直接拒绝。
 #   4. build：只构建 Windows x64 产物并上传到该 draft。
-#   5. publish：确认 draft 里确实有 .msi 与 .exe 之后才公开并设为 latest，避免半成品发版。
+#   5. publish：严格校验资产命名/非空、latest.json 版本/平台/url/signature 与对应 .sig 一致之后
+#      才公开并设为 latest；公开后核验 release 状态与 latest 指向，避免半成品发版。
 #
 # 关于签名：已启用 Tauri updater 签名（pony-speak 独立密钥 D83608E1219ED055，私钥与口令存放在 TAURI_SIGNING_PRIVATE_KEY* secrets），
 # 自动产出 .sig 与 latest.json 以支持软件内签名自动更新；Windows Authenticode 代码签名暂未启用。
-# 关于平台：目前只发 Windows x64；macOS/Linux 与 Windows ARM64 的矩阵项已注释保留，
-# 需要时取消注释即可恢复（build.yml 里对应平台的步骤仍然完整）。
+# 关于平台：目前只发 Windows x64；macOS/Linux 与 Windows ARM64 的矩阵项虽在 build.yml 中注释保留，
+# 但不能仅靠取消注释恢复发布：publish-release 目前严格校验 Windows x64 资产命名（
+# Pony_Speak_<ver>_x64-setup.exe / .msi）与 latest.json 的 .platforms 键/url/signature，
+# 恢复其它平台发布前必须同步扩展这些资产命名与 .platforms 校验，否则会被拒绝。
 
 on:
   push:
@@ -20,14 +26,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "要重放发布的既有 tag（如 v0.10.3，必须已存在于 origin）"
+        description: "要重放发布的既有 tag（如 v0.11.1，必须已存在于 origin）；仅支持被发布提交已产生 code-quality/rust-tests/playwright 三项必需检查的 tag（always-run 门禁上线前的旧 tag 重放会等待超时失败，需先确保该提交有检查记录）"
         required: true
         type: string
 
-# 同一 tag 的发布必须串行：并行 run 会互抢同一个 draft。
-# dispatch 时 github.ref_name 是分支名，必须用 inputs.tag 才能与 push 落在同一串行组。
+# 所有发布必须全局串行：不同 tag 并行发布会竞争 releases/latest 的先后顺序（TOCTOU），
+# 可能把 latest 回退；因此 push 与 workflow_dispatch 都落入同一固定组 `release`。
 concurrency:
-  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 # 单一 tag 真源：push 取 ref_name；dispatch 取 inputs.tag。
@@ -42,7 +48,10 @@ jobs:
   preflight:
     name: Preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    timeout-minutes: 55
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -78,17 +87,8 @@ jobs:
           fi
           echo "main ancestry verified: $PONY_RELEASE_TAG"
 
-      - name: Assert tag matches declared version
-        run: |
-          set -euo pipefail
-          tag="$PONY_RELEASE_TAG"
-          pkg="$(node -e 'process.stdout.write(require("./package.json").version)')"
-          conf="$(grep -o '"version": "[^"]*"' src-tauri/tauri.conf.json | head -1 | cut -d'"' -f4)"
-          if [ "$tag" != "v$pkg" ] || [ "$pkg" != "$conf" ]; then
-            echo "::error::版本不一致: tag=$tag package.json=$pkg tauri.conf.json=$conf（先对齐版本再打 tag）"
-            exit 1
-          fi
-          echo "version verified: $tag"
+      - name: Assert tag matches declared version (package.json, tauri.conf.json, Cargo.toml, Cargo.lock)
+        run: node scripts/check-version-sync.mjs --tag "$PONY_RELEASE_TAG"
 
       - name: Verify updater signing secrets present (hard fail)
         env:
@@ -99,6 +99,141 @@ jobs:
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for signed auto-updates"; exit 1; }
           [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is required for signed auto-updates"; exit 1; }
           echo "updater signing secrets verified"
+
+      - name: Assert tag has no published release (draft reuse allowed)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$PONY_RELEASE_TAG"
+          resp="$(mktemp)"
+          # `gh api` exits non-zero on 404; keep the response (status line + body)
+          # and classify by HTTP status so only 404 means "no release yet".
+          gh api --include "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" 2>/dev/null | tr -d '\r' > "$resp" || true
+          status="$(awk 'NR == 1 { print $2 }' "$resp")"
+          body="$(sed '1,/^$/d' "$resp")"
+          case "$status" in
+            404)
+              echo "no existing release for $tag"
+              ;;
+            200)
+              draft="$(printf '%s' "$body" | jq -r '.draft')"
+              id="$(printf '%s' "$body" | jq -r '.id')"
+              if [ "$draft" != "true" ]; then
+                echo "::error::release for $tag already exists and is published (id=$id, draft=$draft); refusing to rebuild or overwrite a published version — bump the version and push a new tag instead"
+                exit 1
+              fi
+              echo "existing draft release for $tag may be reused (id=$id)"
+              ;;
+            *)
+              echo "::error::unexpected GitHub API status '${status:-none}' while checking existing release for $tag"
+              cat "$resp" || true
+              exit 1
+              ;;
+          esac
+
+      - name: Assert target version advances over latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$PONY_RELEASE_TAG"
+          resp="$(mktemp)"
+          # `gh api` exits non-zero on 404; keep status line + body and classify by HTTP status.
+          gh api --include "repos/${GITHUB_REPOSITORY}/releases/latest" 2>/dev/null | tr -d '\r' > "$resp" || true
+          status="$(awk 'NR == 1 { print $2 }' "$resp")"
+          body="$(sed '1,/^$/d' "$resp")"
+          case "$status" in
+            404)
+              echo "no published latest release yet; $tag may be the first release"
+              ;;
+            200)
+              latest_tag="$(printf '%s' "$body" | jq -r '.tag_name // empty')"
+              if ! printf '%s' "$latest_tag" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+                echo "::error::latest release tag_name '${latest_tag:-none}' is not a valid vX.Y.Z tag; refusing to publish $tag"
+                exit 1
+              fi
+              if [ "$tag" = "$latest_tag" ]; then
+                echo "::error::target tag $tag equals current latest release $latest_tag; refusing to republish or regress latest"
+                exit 1
+              fi
+              oldest="$(printf '%s\n%s\n' "$tag" "$latest_tag" | sort -V | head -n 1)"
+              if [ "$oldest" != "$latest_tag" ]; then
+                echo "::error::target tag $tag is older than current latest release $latest_tag; refusing to regress releases/latest"
+                exit 1
+              fi
+              echo "version advances: latest=${latest_tag} -> target=${tag}"
+              ;;
+            *)
+              echo "::error::unexpected GitHub API status '${status:-none}' while checking latest release"
+              cat "$resp" || true
+              exit 1
+              ;;
+          esac
+
+      - name: Assert required checks passed on tagged commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAX_WAIT_SECONDS: "3000"
+          POLL_INTERVAL_SECONDS: "15"
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          required_checks=(code-quality rust-tests playwright)
+          echo "verifying required checks on $sha for $PONY_RELEASE_TAG: ${required_checks[*]}"
+          deadline=$(( $(date +%s) + MAX_WAIT_SECONDS ))
+          while true; do
+            runs_tsv="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100" --paginate \
+              --jq '.check_runs[] | select(.head_sha == "'"${sha}"'") | [.name, (.id | tostring), .status, (.conclusion // "")] | @tsv')"
+            # 同名 check-run 可能有多条（例如重跑），按 id 取最新一条。
+            latest="$(printf '%s\n' "$runs_tsv" | awk -F '\t' '
+              NF == 4 && $1 != "" {
+                if (!($1 in best_id) || ($2 + 0) > best_id[$1]) {
+                  best_id[$1] = $2 + 0
+                  best_line[$1] = $0
+                }
+              }
+              END { for (name in best_line) print best_line[name] }
+            ')"
+            pending=0
+            failed=0
+            for check in "${required_checks[@]}"; do
+              row="$(awk -F '\t' -v name="$check" '$1 == name { print; exit }' <<< "$latest")"
+              if [ -z "$row" ]; then
+                echo "  - $check: not reported yet"
+                pending=$((pending + 1))
+                continue
+              fi
+              status="$(printf '%s' "$row" | cut -f3)"
+              conclusion="$(printf '%s' "$row" | cut -f4)"
+              if [ "$status" = "completed" ]; then
+                if [ "$conclusion" = "success" ]; then
+                  echo "  - $check: success (check-run id $(printf '%s' "$row" | cut -f2))"
+                else
+                  echo "::error::required check '$check' completed with conclusion '$conclusion' on $sha"
+                  failed=$((failed + 1))
+                fi
+              else
+                echo "  - $check: $status"
+                pending=$((pending + 1))
+              fi
+            done
+            if [ "$failed" -gt 0 ]; then
+              echo "::error::required checks are not green on $sha; refusing to release $PONY_RELEASE_TAG"
+              exit 1
+            fi
+            if [ "$pending" -eq 0 ]; then
+              echo "all required checks passed on $sha"
+              break
+            fi
+            now="$(date +%s)"
+            if [ "$now" -ge "$deadline" ]; then
+              echo "::error::timed out after ${MAX_WAIT_SECONDS}s waiting for required checks on $sha (still pending: $pending); refusing to release"
+              exit 1
+            fi
+            echo "waiting ${POLL_INTERVAL_SECONDS}s for pending required checks..."
+            sleep "$POLL_INTERVAL_SECONDS"
+          done
 
   create-release:
     name: Create draft release
@@ -116,28 +251,37 @@ jobs:
         with:
           script: |
             const tag = process.env.PONY_RELEASE_TAG;
+            let existing = null;
             try {
               const { data } = await github.rest.repos.getReleaseByTag({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 tag,
               });
-              core.info(`Release for ${tag} already exists (id=${data.id}, draft=${data.draft})`);
-              return data.id;
+              existing = data;
             } catch (error) {
               if (error.status !== 404) throw error;
-              const { data } = await github.rest.repos.createRelease({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                tag_name: tag,
-                name: tag,
-                draft: true,
-                prerelease: false,
-                generate_release_notes: true,
-              });
-              core.info(`Created draft release ${tag} (id=${data.id})`);
-              return data.id;
             }
+            if (existing) {
+              if (existing.draft !== true) {
+                throw new Error(
+                  `Release for ${tag} already exists and is published (id=${existing.id}, draft=${existing.draft}); refusing to rebuild or overwrite a published version — bump the version and push a new tag instead.`
+                );
+              }
+              core.info(`Reusing existing draft release for ${tag} (id=${existing.id})`);
+              return existing.id;
+            }
+            const { data } = await github.rest.repos.createRelease({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              tag_name: tag,
+              name: tag,
+              draft: true,
+              prerelease: false,
+              generate_release_notes: true,
+            });
+            core.info(`Created draft release ${tag} (id=${data.id})`);
+            return data.id;
 
   publish-tauri:
     name: Build Windows (${{ matrix.target }})
@@ -193,40 +337,122 @@ jobs:
     name: Publish release
     needs: [create-release, publish-tauri]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Verify release assets (installer + updater signature + latest.json)
+      - name: Verify draft state, release assets, updater signature and latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
         run: |
           set -euo pipefail
-          assets="$(gh api "repos/${{ github.repository }}/releases/${RELEASE_ID}/assets" --paginate --jq '.[].name')"
-          echo "$assets"
-          for pattern in '\.msi$' '-setup\.exe$' '\.sig$' '^latest\.json$'; do
-            if ! grep -Eq "$pattern" <<< "$assets"; then
-              echo "::error::release 缺少匹配 ${pattern} 的产物（安装包 / 签名 / latest.json），拒绝发布"
+          repo="${GITHUB_REPOSITORY}"
+          ver="${PONY_RELEASE_TAG#v}"
+          api_base="repos/${repo}/releases/${RELEASE_ID}"
+          workdir="$(mktemp -d)"
+
+          release_json="${workdir}/release.json"
+          gh api "${api_base}" > "$release_json"
+          draft="$(jq -r '.draft' "$release_json")"
+          if [ "$draft" != "true" ]; then
+            echo "::error::release ${RELEASE_ID} (${PONY_RELEASE_TAG}) is not a draft (draft=${draft}); refusing to publish or overwrite"
+            exit 1
+          fi
+
+          rows="$(gh api "${api_base}/assets?per_page=100" --paginate \
+            --jq '.[] | [.name, (.id | tostring), (.size | tostring)] | @tsv')"
+          echo "release assets:"
+          printf '%s\n' "$rows"
+
+          exe="Pony_Speak_${ver}_x64-setup.exe"
+          msi="Pony_Speak_${ver}_x64.msi"
+          expected_assets=("${exe}" "${exe}.sig" "${msi}" "${msi}.sig" "latest.json")
+
+          asset_id() { awk -F '\t' -v n="$1" '$1 == n { print $2; exit }' <<< "$rows"; }
+          asset_size() { awk -F '\t' -v n="$1" '$1 == n { print $3; exit }' <<< "$rows"; }
+
+          for name in "${expected_assets[@]}"; do
+            count="$(printf '%s\n' "$rows" | awk -F '\t' -v n="${name}" '$1 == n { c++ } END { print c + 0 }')"
+            if [ "$count" -ne 1 ]; then
+              echo "::error::expected exactly 1 asset named '${name}' in release ${PONY_RELEASE_TAG}, found ${count}; refusing to publish"
+              exit 1
+            fi
+            size="$(asset_size "$name")"
+            if [ -z "$size" ] || [ "$size" -le 0 ]; then
+              echo "::error::asset '${name}' is empty (size=${size:-unknown}); refusing to publish"
               exit 1
             fi
           done
-          latest_ids="$(gh api "repos/${{ github.repository }}/releases/${RELEASE_ID}/assets" --paginate --jq '.[] | select(.name == "latest.json") | .id')"
-          latest_count="$(printf '%s\n' "$latest_ids" | grep -c '^[0-9][0-9]*$' || true)"
-          if [ "$latest_count" -ne 1 ]; then
-            echo "::error::期望恰好 1 个 latest.json 资产，实际匹配到 ${latest_count} 个"
+
+          # 任何其它 .exe/.msi 都视为不明来源安装包，拒绝发布。
+          while IFS= read -r asset; do
+            [ -n "$asset" ] || continue
+            if [ "$asset" != "$exe" ] && [ "$asset" != "$msi" ]; then
+              echo "::error::unexpected installer asset '${asset}' in release ${PONY_RELEASE_TAG}; refusing to publish"
+              exit 1
+            fi
+          done <<< "$(printf '%s\n' "$rows" | awk -F '\t' '$1 ~ /\.(exe|msi)$/ { print $1 }')"
+
+          gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/$(asset_id latest.json)" > "${workdir}/latest.json"
+          if [ ! -s "${workdir}/latest.json" ]; then
+            echo "::error::downloaded latest.json is empty"
             exit 1
           fi
-          latest_id="$(printf '%s\n' "$latest_ids" | head -n 1)"
-          gh api -H "Accept: application/octet-stream" "repos/${{ github.repository }}/releases/assets/${latest_id}" > /tmp/latest.json
-          expected_ver="${PONY_RELEASE_TAG#v}"
-          manifest_ver="$(jq -r '.version // empty' /tmp/latest.json)"
-          platform_count="$(jq -r '(.platforms // {}) | length' /tmp/latest.json)"
-          echo "latest.json version=$manifest_ver expected=$expected_ver platforms=$platform_count"
-          if [ "$manifest_ver" != "$expected_ver" ] || [ "$platform_count" -lt 1 ]; then
-            echo "::error::latest.json 校验失败（version=$manifest_ver, platforms=$platform_count）"
+          if ! jq empty "${workdir}/latest.json" >/dev/null 2>&1; then
+            echo "::error::latest.json is not valid JSON"
             exit 1
           fi
+          manifest_ver="$(jq -r '.version // empty' "${workdir}/latest.json")"
+          if [ "$manifest_ver" != "$ver" ]; then
+            echo "::error::latest.json version '${manifest_ver}' does not match expected '${ver}'"
+            exit 1
+          fi
+          platform_count="$(jq -r '(.platforms // {}) | length' "${workdir}/latest.json")"
+          if [ "$platform_count" -lt 1 ]; then
+            echo "::error::latest.json platforms is empty"
+            exit 1
+          fi
+          if ! jq -e '.platforms | has("windows-x86_64")' "${workdir}/latest.json" >/dev/null; then
+            echo "::error::latest.json platforms must include 'windows-x86_64' (got: $(jq -r '(.platforms // {}) | keys_unsorted | join(",")' "${workdir}/latest.json"))"
+            exit 1
+          fi
+          url_prefix="https://github.com/${repo}/releases/download/v${ver}/"
+          while IFS= read -r platform; do
+            [ -n "$platform" ] || continue
+            signature="$(jq -r --arg p "$platform" '.platforms[$p].signature // empty' "${workdir}/latest.json")"
+            if [ -z "$signature" ]; then
+              echo "::error::latest.json platforms[\"${platform}\"].signature is empty"
+              exit 1
+            fi
+            url="$(jq -r --arg p "$platform" '.platforms[$p].url // empty' "${workdir}/latest.json")"
+            case "$url" in
+              "${url_prefix}"*) ;;
+              *)
+                echo "::error::latest.json platforms[\"${platform}\"].url '${url}' does not point at this release (expected prefix ${url_prefix})"
+                exit 1
+                ;;
+            esac
+            url_name="${url##*/}"
+            if [ "$url_name" != "$exe" ] && [ "$url_name" != "$msi" ]; then
+              echo "::error::latest.json platforms[\"${platform}\"].url asset '${url_name}' is not an expected installer (${exe} or ${msi})"
+              exit 1
+            fi
+
+            gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/$(asset_id "${url_name}.sig")" > "${workdir}/installer.sig"
+            if [ ! -s "${workdir}/installer.sig" ]; then
+              echo "::error::asset '${url_name}.sig' is empty"
+              exit 1
+            fi
+            manifest_sig="$(printf '%s' "$signature" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            asset_sig="$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "${workdir}/installer.sig" | tr -d '\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [ -z "$asset_sig" ] || [ "$manifest_sig" != "$asset_sig" ]; then
+              echo "::error::latest.json platforms[\"${platform}\"].signature does not match uploaded asset '${url_name}.sig'"
+              exit 1
+            fi
+            echo "platform ${platform}: url=${url_name} signature verified against ${url_name}.sig"
+          done <<< "$(jq -r '(.platforms // {}) | keys_unsorted[]' "${workdir}/latest.json")"
+          echo "assets verified for ${PONY_RELEASE_TAG}: ${exe}, ${msi}, signatures, latest.json"
 
       - name: Publish draft as latest
         env:
@@ -234,6 +460,68 @@ jobs:
           RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
         run: |
           set -euo pipefail
-          gh api -X PATCH "repos/${{ github.repository }}/releases/${RELEASE_ID}" \
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
             -F draft=false -F prerelease=false -f make_latest=true > /dev/null
           echo "published $PONY_RELEASE_TAG"
+
+      - name: Verify published release is public and points latest at this tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          tag="${PONY_RELEASE_TAG}"
+          ver="${tag#v}"
+          exe="Pony_Speak_${ver}_x64-setup.exe"
+          msi="Pony_Speak_${ver}_x64.msi"
+          workdir="$(mktemp -d)"
+          release_json="${workdir}/release.json"
+          latest_lookup="${workdir}/latest-release.json"
+          attempts=30
+          for attempt in $(seq 1 "$attempts"); do
+            if gh api "repos/${repo}/releases/tags/${tag}" > "$release_json" 2>/dev/null \
+              && gh api "repos/${repo}/releases/latest" > "$latest_lookup" 2>/dev/null; then
+              draft="$(jq -r '.draft' "$release_json")"
+              prerelease="$(jq -r '.prerelease' "$release_json")"
+              html_url="$(jq -r '.html_url // empty' "$release_json")"
+              latest_tag="$(jq -r '.tag_name // empty' "$latest_lookup")"
+              if [ "$draft" = "false" ] && [ "$prerelease" = "false" ] && [ -n "$html_url" ] && [ "$latest_tag" = "$tag" ]; then
+                echo "published release verified: ${html_url} (latest=${latest_tag})"
+                break
+              fi
+              echo "attempt ${attempt}/${attempts}: waiting for release to become public/latest (draft=${draft}, prerelease=${prerelease}, latest=${latest_tag})"
+            else
+              echo "attempt ${attempt}/${attempts}: GitHub API not ready yet"
+            fi
+            if [ "$attempt" -eq "$attempts" ]; then
+              echo "::error::post-publish verification failed: release ${tag} is not public/latest as expected"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          rel_id="$(jq -r '.id' "$release_json")"
+          rows="$(gh api "repos/${repo}/releases/${rel_id}/assets?per_page=100" --paginate \
+            --jq '.[] | [.name, (.id | tostring)] | @tsv')"
+          for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig" "latest.json"; do
+            count="$(printf '%s\n' "$rows" | awk -F '\t' -v n="${name}" '$1 == n { c++ } END { print c + 0 }')"
+            if [ "$count" -ne 1 ]; then
+              echo "::error::post-publish verification failed: expected 1 asset '${name}', found ${count}"
+              exit 1
+            fi
+          done
+          latest_asset_id="$(awk -F '\t' '$1 == "latest.json" { print $2; exit }' <<< "$rows")"
+          gh api -H "Accept: application/octet-stream" "repos/${repo}/releases/assets/${latest_asset_id}" > "${workdir}/latest.json"
+          pub_ver="$(jq -r '.version // empty' "${workdir}/latest.json")"
+          pub_url="$(jq -r '.platforms["windows-x86_64"].url // empty' "${workdir}/latest.json")"
+          pub_sig="$(jq -r '.platforms["windows-x86_64"].signature // empty' "${workdir}/latest.json")"
+          if [ "$pub_ver" != "$ver" ] || [ -z "$pub_url" ] || [ -z "$pub_sig" ]; then
+            echo "::error::post-publish latest.json inconsistent (version=${pub_ver}, url=${pub_url}, signature_present=$([ -n "$pub_sig" ] && echo yes || echo no))"
+            exit 1
+          fi
+          pub_url_name="${pub_url##*/}"
+          if ! awk -F '\t' -v n="$pub_url_name" '$1 == n { found = 1 } END { exit !found }' <<< "$rows"; then
+            echo "::error::post-publish latest.json url asset '${pub_url_name}' does not exist in release ${tag}"
+            exit 1
+          fi
+          echo "post-publish verification passed for ${tag}"

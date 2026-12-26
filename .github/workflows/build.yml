@@ -46,9 +46,11 @@ on:
 
 jobs:
   build:
-    permissions:
-      contents: write
+    # 权限完全继承调用方，避免可复用调用越权（GitHub 要求 callee 权限只能维持或降低）。
+    # 发布所需的 contents: write 由 release.yml 的 publish-tauri 调用 job 授予；
+    # 三个非 release 调用方保持 contents: read 即可完成 checkout 与 artifact 上传。
     runs-on: ${{ inputs.platform }}
+    timeout-minutes: 125
     steps:
       # Kept for git checkout and general tooling headroom. The native
       # transcribe-cpp-sys build no longer needs path help: since 0.1.3 its
@@ -198,14 +200,24 @@ jobs:
         id: patch-release-name
         shell: bash
         if: ${{ inputs.release-id != '' && inputs.asset-name-pattern != '' }}
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          ASSET_NAME_PATTERN: ${{ inputs.asset-name-pattern }}
+          ASSET_PREFIX: ${{ inputs.asset-prefix }}
         run: |
-          platform="${{ inputs.platform }}"
-          replacement="$(echo ${platform} | sed -E 's/-latest//')"
-          patched_platform=$(echo '${{ inputs.asset-name-pattern }}' | sed -E "s/\[platform\]/${replacement}/")
-          if [[ -n "${{ inputs.asset-prefix }}" ]]; then
-            patched_platform="${{ inputs.asset-prefix }}_${patched_platform}"
+          set -euo pipefail
+          replacement="${PLATFORM/-latest/}"
+          if [[ "$ASSET_NAME_PATTERN" == *"[platform]"* ]]; then
+            before="${ASSET_NAME_PATTERN%%\[platform\]*}"
+            after="${ASSET_NAME_PATTERN#*\[platform\]}"
+            patched_platform="${before}${replacement}${after}"
+          else
+            patched_platform="$ASSET_NAME_PATTERN"
           fi
-          echo "platform=${patched_platform}" >> $GITHUB_OUTPUT
+          if [[ -n "$ASSET_PREFIX" ]]; then
+            patched_platform="${ASSET_PREFIX}_${patched_platform}"
+          fi
+          printf 'platform=%s\n' "$patched_platform" >> "$GITHUB_OUTPUT"
 
       # ggml refuses to build its ARM CPU backend under MSVC (upstream check in
       # ggml/src/ggml-cpu/CMakeLists.txt: "MSVC is not supported for ARM, use

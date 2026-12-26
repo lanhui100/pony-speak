@@ -137,7 +137,10 @@ export async function fetchLatestRelease(
       });
     } catch (error) {
       if (controller.signal.aborted) {
-        throw new UpdateCheckError("timeout", "update check aborted by timeout");
+        throw new UpdateCheckError(
+          "timeout",
+          "update check aborted by timeout",
+        );
       }
       throw new UpdateCheckError(
         "network",
@@ -184,7 +187,10 @@ export async function fetchLatestRelease(
     }
 
     if (payload === null || typeof payload !== "object") {
-      throw new UpdateCheckError("malformed", "release payload is not an object");
+      throw new UpdateCheckError(
+        "malformed",
+        "release payload is not an object",
+      );
     }
 
     const tagName =

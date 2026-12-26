@@ -38,7 +38,12 @@ bun run format            # Prettier + cargo fmt
 bun run format:check      # Check formatting without changes
 bun run format:frontend   # Prettier only
 bun run format:backend    # cargo fmt only
+bun run verify            # Local quick gates (versions/scripts/lint/actionlint/prettier/tsc+vite)
 ```
+
+**Quality gates (see [docs/architecture/ci-gates.md](docs/architecture/ci-gates.md)):**
+
+CI is layered: `code-quality`, `rust-tests` and `playwright` run on every PR and every push to `main` (no path filters, so required-check contexts always exist) and are the required checks once `main` branch protection is deployed; `Main Branch Build` builds Windows x64 on `main`; releases run through `preflight → create-release → build → publish-release` and refuse to publish unless the tagged commit passed the three required checks, the target version advances beyond the latest published release, all four version files (`package.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`) agree with the tag, and the draft's assets/signatures/`latest.json` verify. Path coverage and boundaries are documented in `docs/architecture/ci-gates.md`.
 
 **Model Setup (Required for Development):**
 

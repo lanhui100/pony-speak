@@ -17,7 +17,6 @@ jobs:
   build-test:
     permissions:
       contents: read
-    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +53,6 @@ jobs:
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
       ref: ${{ format('refs/pull/{0}/merge', inputs.pr_number) }}
-    secrets: inherit
 
   comment-on-pr:
     needs: build-test

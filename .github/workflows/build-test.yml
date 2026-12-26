@@ -11,7 +11,6 @@ jobs:
   build-test:
     permissions:
       contents: read
-    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -47,4 +46,3 @@ jobs:
       asset-prefix: "pony-speak-test"
       upload-artifacts: true
       is-debug-build: ${{ contains(matrix.args, '--debug') }}
-    secrets: inherit
