@@ -5,7 +5,7 @@ use crate::audio_toolkit::VadPolicy;
 use crate::managers::audio::{recording_notice_code, AudioRecordingManager};
 use crate::managers::history::HistoryManager;
 use crate::managers::model::ModelManager;
-use crate::managers::transcription::policy::{live_decode, LiveDecode, ModelTraits};
+use crate::managers::transcription::policy::{live_decode_with_preview, LiveDecode, ModelTraits};
 use crate::managers::transcription::StreamWorkKind;
 use crate::managers::transcription::{Transcription, TranscriptionManager};
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
@@ -946,13 +946,6 @@ impl ShortcutAction for TranscribeAction {
             .as_ref()
             .map(|m| m.supports_streaming)
             .unwrap_or(false);
-        let vad_policy = if !settings.vad_enabled {
-            VadPolicy::Disabled
-        } else if model_supports_streaming {
-            VadPolicy::Streaming
-        } else {
-            VadPolicy::Offline
-        };
         // Before the model loads, whether it keeps its accuracy on long audio
         // is unknown, so assume not: the worker decides again with the loaded
         // model, and a wrong guess costs only an idle worker.
@@ -960,17 +953,34 @@ impl ShortcutAction for TranscribeAction {
             streaming: model_supports_streaming,
             long_form: false,
         };
-        if live_decode(expected_model, settings.long_form_chunking) != LiveDecode::None {
-            tm.start_stream();
+        let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
+        let planned_live_mode = live_decode_with_preview(
+            expected_model,
+            settings.long_form_chunking,
+            live_preview_enabled,
+        );
+        let uses_live_overlay = matches!(
+            planned_live_mode,
+            LiveDecode::Stream | LiveDecode::ChunkedPreview
+        );
+        let vad_policy = if !settings.vad_enabled {
+            VadPolicy::Disabled
+        } else if uses_live_overlay {
+            VadPolicy::Streaming
+        } else {
+            VadPolicy::Offline
+        };
+        if planned_live_mode != LiveDecode::None {
+            tm.start_stream_with_context(active_session_trace_context(session));
         }
         let plan_elapsed = plan_started.elapsed();
 
-        // Sizing the overlay follows the same advertised capability. A model that
-        // doesn't stream (or whose capability is not known yet) gets the compact
-        // pill instead of an oversized transparent live window.
+        // Sizing the overlay follows the planned live mode: both native streaming
+        // models and non-streaming models using adaptive chunked preview open the
+        // streaming overlay when `OverlayStyle::Live` is selected.
         let overlay_started = Instant::now();
         match settings.overlay_style {
-            OverlayStyle::Live if model_supports_streaming => utils::show_streaming_overlay(app),
+            OverlayStyle::Live if uses_live_overlay => utils::show_streaming_overlay(app),
             OverlayStyle::Live | OverlayStyle::Minimal => show_recording_overlay(app),
             OverlayStyle::None => {} // show_overlay_state no-ops on None anyway
         }
@@ -1136,6 +1146,10 @@ impl ShortcutAction for TranscribeAction {
 
                 if rm.was_cancelled_since(cancel_generation) {
                     debug!("Transcription operation cancelled after recording stop");
+                    if let Some(trace) = captured_trace {
+                        trace.record_outcome("cancelled", post_process, false);
+                        trace.finish();
+                    }
                     tm.cancel_stream();
                     utils::hide_recording_overlay(&ah);
                     set_tray_state(&ah, TrayIconState::Idle);
@@ -1144,6 +1158,11 @@ impl ShortcutAction for TranscribeAction {
 
                 if samples.is_empty() {
                     debug!("Recording produced no audio samples; skipping persistence");
+                    if let Some(trace) = captured_trace {
+                        let outcome_label = if input_silent { "silent" } else { "empty" };
+                        trace.record_outcome(outcome_label, post_process, false);
+                        trace.finish();
+                    }
                     // Tear down any streaming worker so its channel doesn't leak
                     // and block the next start_stream.
                     tm.cancel_stream();
@@ -1525,11 +1544,17 @@ impl ShortcutAction for TranscribeAction {
                 }
             } else {
                 debug!("No samples retrieved from recording stop");
+                let cancelled = rm.was_cancelled_since(cancel_generation);
+                if let Some(trace) = captured_trace {
+                    let outcome_label = if cancelled { "cancelled" } else { "empty" };
+                    trace.record_outcome(outcome_label, post_process, false);
+                    trace.finish();
+                }
                 // Tear down any streaming worker so its channel doesn't leak.
                 tm.cancel_stream();
                 utils::hide_recording_overlay(&ah);
                 set_tray_state(&ah, TrayIconState::Idle);
-                if !rm.was_cancelled_since(cancel_generation) {
+                if !cancelled {
                     emit_transcription_complete(&ah, TranscriptionOutcome::Empty, 0, stop_time);
                 }
             }

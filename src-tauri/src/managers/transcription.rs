@@ -17,13 +17,14 @@ use crate::managers::model::ModelManager;
 use crate::notices::{self, Notice, NoticeCode, NoticeSource};
 use crate::overlay;
 use crate::settings::{
-    get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, TranscribeAcceleratorSetting,
+    get_settings, AppSettings, ChineseScript, ModelUnloadTimeout, OverlayStyle,
+    TranscribeAcceleratorSetting,
 };
 use anyhow::Result;
 use chunked::{ChunkSetup, ChunkedDecode};
 use live::LiveSession;
 use log::{debug, error, info, warn};
-use policy::{batch_decode, live_decode, BatchDecode, ModelTraits};
+use policy::{batch_decode, live_decode_with_preview, BatchDecode, ModelTraits};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -39,6 +40,7 @@ mod chunked;
 mod job;
 mod live;
 pub mod policy;
+mod preview;
 
 pub use job::ChunkControl;
 
@@ -820,6 +822,10 @@ impl TranscriptionManager {
     /// falls back to batch transcription. Frames sent before the decode begins
     /// queue on the channel and are not lost.
     pub fn start_stream(&self) {
+        self.start_stream_with_context(None);
+    }
+
+    pub fn start_stream_with_context(&self, parent_cx: Option<opentelemetry::Context>) {
         if self.router.is_open() || self.active_stream_worker.load(Ordering::Acquire) != 0 {
             warn!("start_stream called while a stream worker is already active");
             return;
@@ -837,7 +843,7 @@ impl TranscriptionManager {
         self.stream_active.store(false, Ordering::Release);
 
         let manager = self.clone();
-        thread::spawn(move || manager.run_stream_worker(rx, cancelled, worker_id));
+        thread::spawn(move || manager.run_stream_worker(rx, cancelled, worker_id, parent_cx));
     }
 
     fn run_stream_worker(
@@ -845,6 +851,7 @@ impl TranscriptionManager {
         rx: mpsc::Receiver<StreamCmd>,
         cancelled: Arc<AtomicBool>,
         worker_id: u64,
+        parent_cx: Option<opentelemetry::Context>,
     ) {
         let _worker = StreamWorkerGuard {
             worker_id,
@@ -886,11 +893,14 @@ impl TranscriptionManager {
             caps.supports_translate,
             caps.languages,
         );
-        let mode = live_decode(
+        let settings = get_settings(&self.app_handle);
+        let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
+        let mode = live_decode_with_preview(
             ModelTraits::of(&info),
-            get_settings(&self.app_handle).long_form_chunking,
+            settings.long_form_chunking,
+            live_preview_enabled,
         );
-        let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id) else {
+        let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id, parent_cx) else {
             // Nothing to decode live: the recording is transcribed in batch.
             self.router.clear();
             drain_until_finalize(rx);
@@ -898,7 +908,25 @@ impl TranscriptionManager {
         };
         self.touch_activity();
 
-        while let Ok(cmd) = rx.recv() {
+        let idle_tick = session.wants_idle_tick();
+        loop {
+            let cmd = if idle_tick {
+                match rx.recv_timeout(Duration::from_millis(120)) {
+                    Ok(cmd) => cmd,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !cancelled.load(Ordering::Acquire) {
+                            session.on_idle_tick();
+                        }
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => break,
+                }
+            };
             match cmd {
                 StreamCmd::Feed(pcm) => {
                     // Audio queued ahead of a cancel is dropped, not decoded.
