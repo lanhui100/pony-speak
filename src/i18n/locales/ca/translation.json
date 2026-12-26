@@ -477,6 +477,10 @@
         "label": "Funcions experimentals",
         "description": "Activa les funcions experimentals que encara estan en desenvolupament."
       },
+      "traceReporting": {
+        "label": "Dades de diagnòstic i rendiment",
+        "description": "Desactivat per defecte. Quan s'activa, comparteix dades anònimes de rendiment (temps de resposta, nom del model, ús de tokens i estat d'èxit/error) per ajudar a millorar la velocitat i l'estabilitat. Mai no es pugen el vostre àudio, el text dictat, el porta-retalls ni les claus API."
+      },
       "lazyStreamClose": {
         "label": "Mantén el micròfon obert entre transcripcions",
         "description": "Manté el flux d'àudio del micròfon obert durant 30 segons després d'aturar l'enregistrament per reduir la latència entre transcripcions consecutives. Mentre és actiu, pot reduir la qualitat de l'àudio Bluetooth."

@@ -477,6 +477,10 @@
         "label": "Tính năng thử nghiệm",
         "description": "Bật các tính năng thử nghiệm đang trong quá trình phát triển."
       },
+      "traceReporting": {
+        "label": "Dữ liệu chẩn đoán & hiệu năng",
+        "description": "Tắt theo mặc định. Khi bật, ứng dụng chia sẻ dữ liệu hiệu năng ẩn danh (thời gian phản hồi, tên mô hình, lượng token sử dụng và trạng thái thành công/lỗi) để cải thiện tốc độ và độ ổn định. Âm thanh, văn bản đọc chính tả, khay nhớ tạm và khóa API của bạn không bao giờ được tải lên."
+      },
       "lazyStreamClose": {
         "label": "Giữ micro mở giữa các lần phiên âm",
         "description": "Giữ luồng micro mở trong 30 giây sau khi dừng ghi âm, giảm độ trễ khi phiên âm liên tiếp. Có thể làm giảm chất lượng âm thanh Bluetooth khi đang hoạt động."

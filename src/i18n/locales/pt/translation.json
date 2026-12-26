@@ -477,6 +477,10 @@
         "label": "Recursos Experimentais",
         "description": "Ativar recursos experimentais que ainda estão em desenvolvimento."
       },
+      "traceReporting": {
+        "label": "Dados de diagnóstico e desempenho",
+        "description": "Desativado por padrão. Quando ativado, compartilha dados anônimos de desempenho (tempo de resposta, nome do modelo, uso de tokens e status de sucesso/falha) para melhorar a velocidade e a estabilidade. Seu áudio, texto ditado, área de transferência e chaves de API nunca são enviados."
+      },
       "lazyStreamClose": {
         "label": "Manter microfone aberto entre transcrições",
         "description": "Mantém o fluxo do microfone aberto por 30 segundos após parar a gravação, reduzindo a latência em transcrições consecutivas. Pode degradar a qualidade do áudio Bluetooth enquanto ativo."

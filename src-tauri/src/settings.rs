@@ -508,6 +508,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub experimental_enabled: bool,
     #[serde(default)]
+    pub trace_reporting_enabled: bool,
+    #[serde(default)]
     pub lazy_stream_close: bool,
     /// Experimental, macOS only: move a Bluetooth headset (AirPods) to this
     /// Mac while recording, so its microphone does not return silence while
@@ -1110,6 +1112,7 @@ pub fn get_default_settings() -> AppSettings {
         app_language: default_app_language(),
         theme: default_theme(),
         experimental_enabled: false,
+        trace_reporting_enabled: false,
         lazy_stream_close: false,
         airpods_mode: false,
         keyboard_implementation: KeyboardImplementation::default(),

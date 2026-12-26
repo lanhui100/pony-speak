@@ -477,6 +477,10 @@
         "label": "Eksperimentelle funktioner",
         "description": "Aktivér eksperimentelle funktioner, der stadig er under udvikling."
       },
+      "traceReporting": {
+        "label": "Diagnostik- og ydeevnedata",
+        "description": "Slået fra som standard. Når den er aktiveret, deles anonyme ydeevnedata (svartid, modelnavn, tokenforbrug og succes-/fejlstatus) for at forbedre hastighed og stabilitet. Din lyd, dikterede tekst, udklipsholder og API-nøgler uploades aldrig."
+      },
       "lazyStreamClose": {
         "label": "Hold mikrofon åben mellem transskriptioner",
         "description": "Holder mikrofonstrømmen åben i 30 sekunder, efter at optagelsen stopper, hvilket reducerer ventetid ved transskriptioner lige efter hinanden. Kan forringe Bluetooth-lydkvaliteten, mens den er aktiv."

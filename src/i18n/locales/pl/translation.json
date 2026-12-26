@@ -477,6 +477,10 @@
         "label": "Funkcje Eksperymentalne",
         "description": "Włącz funkcje eksperymentalne, które są jeszcze w fazie rozwoju."
       },
+      "traceReporting": {
+        "label": "Dane diagnostyczne i wydajnościowe",
+        "description": "Domyślnie wyłączone. Po włączeniu udostępnia anonimowe dane o wydajności (czas reakcji, nazwa modelu, zużycie tokenów i status powodzenia/błędu), aby poprawiać szybkość i stabilność. Nagrania audio, dyktowany tekst, schowek i klucze API nigdy nie są wysyłane."
+      },
       "lazyStreamClose": {
         "label": "Pozostaw mikrofon otwarty między transkrypcjami",
         "description": "Utrzymuje strumień mikrofonu otwarty przez 30 sekund po zatrzymaniu nagrywania, zmniejszając opóźnienie przy kolejnych transkrypcjach. Może pogorszyć jakość dźwięku Bluetooth."

@@ -477,6 +477,10 @@
         "label": "Experimentella funktioner",
         "description": "Aktivera experimentella funktioner som fortfarande är under utveckling."
       },
+      "traceReporting": {
+        "label": "Diagnostik- och prestandadata",
+        "description": "Av som standard. När det är aktiverat delas anonyma prestandadata (svarstid, modellnamn, tokenanvändning och status för lyckat/misslyckat) för att förbättra hastighet och stabilitet. Ditt ljud, dikterade text, urklipp och API-nycklar laddas aldrig upp."
+      },
       "lazyStreamClose": {
         "label": "Håll mikrofonen öppen mellan transkriptioner",
         "description": "Håller mikrofonströmmen öppen i 30 sekunder efter att inspelningen avslutats, vilket minskar latensen för transkriptioner efter varandra. Kan försämra Bluetooth-ljudkvaliteten medan den är aktiv."

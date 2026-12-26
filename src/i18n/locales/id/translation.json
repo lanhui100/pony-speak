@@ -477,6 +477,10 @@
         "label": "Fitur Eksperimental",
         "description": "Aktifkan fitur eksperimental yang masih dalam pengembangan."
       },
+      "traceReporting": {
+        "label": "Data Diagnostik & Performa",
+        "description": "Nonaktif secara default. Jika diaktifkan, membagikan data performa anonim (waktu respons, nama model, penggunaan token, dan status berhasil/gagal) untuk meningkatkan kecepatan dan stabilitas. Audio, teks dikte, papan klip, dan kunci API Anda tidak pernah diunggah."
+      },
       "lazyStreamClose": {
         "label": "Biarkan Mikrofon Tetap Aktif di Antara Transkripsi",
         "description": "Membiarkan aliran mikrofon tetap terbuka selama 30 detik setelah perekaman berhenti untuk mengurangi latensi pada transkripsi beruntun. Dapat menurunkan kualitas audio Bluetooth saat aktif."

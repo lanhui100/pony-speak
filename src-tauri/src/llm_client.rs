@@ -134,9 +134,27 @@ struct ChatCompletionRequest {
     reasoning: ReasoningParams,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct ChatPromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ChatCompletionUsage {
+    #[serde(default)]
+    prompt_tokens: Option<u64>,
+    #[serde(default)]
+    completion_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_tokens_details: Option<ChatPromptTokensDetails>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<ChatCompletionUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,10 +179,22 @@ struct AnthropicMessagesRequest {
     messages: Vec<ChatMessage>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct AnthropicUsage {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<u64>,
+}
+
 #[derive(Debug, Deserialize)]
 struct AnthropicMessagesResponse {
     content: Vec<AnthropicContentBlock>,
     stop_reason: Option<String>,
+    #[serde(default)]
+    usage: Option<AnthropicUsage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -460,13 +490,29 @@ pub async fn send_chat_completion_with_schema(
 ) -> Result<Option<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
-
-    debug!(
-        "Sending chat completion request to: {}",
-        sanitized_url_for_log(&url)
+    let sanitized_endpoint = sanitized_url_for_log(&url);
+    let mode = if json_schema.is_some() {
+        "structured"
+    } else {
+        "legacy"
+    };
+    let mut llm_span = crate::observability::LlmChatSpan::start(
+        &provider.id,
+        provider.api_format,
+        model,
+        mode,
+        &sanitized_endpoint,
     );
 
-    let client = create_client(provider, &api_key)?;
+    debug!("Sending chat completion request to: {}", sanitized_endpoint);
+
+    let client = match create_client(provider, &api_key) {
+        Ok(client) => client,
+        Err(err) => {
+            llm_span.record_error("Failed to build HTTP client");
+            return Err(err);
+        }
+    };
 
     // Build messages vector
     let mut messages = Vec::new();
@@ -515,7 +561,11 @@ pub async fn send_chat_completion_with_schema(
         .json(&request_body)
         .send()
         .await
-        .map_err(|e| report_reqwest_error("HTTP request failed", &e))?;
+        .map_err(|e| {
+            let msg = report_reqwest_error("HTTP request failed", &e);
+            llm_span.record_error(&msg);
+            msg
+        })?;
     let mut status = response.status();
     debug!(
         "Chat completion response received with status {} over {:?} from {}",
@@ -538,13 +588,18 @@ pub async fn send_chat_completion_with_schema(
             status, error_text
         );
 
+        llm_span.set_retry_count(1);
         request_body.reasoning = ReasoningParams::default();
         response = client
             .post(&url)
             .json(&request_body)
             .send()
             .await
-            .map_err(|e| report_reqwest_error("HTTP retry failed", &e))?;
+            .map_err(|e| {
+                let msg = report_reqwest_error("HTTP retry failed", &e);
+                llm_span.record_error(&msg);
+                msg
+            })?;
         status = response.status();
         debug!(
             "Chat completion retry response received with status {} over {:?} from {}",
@@ -567,26 +622,48 @@ pub async fn send_chat_completion_with_schema(
             .text()
             .await
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
+        llm_span.record_error(&format!(
+            "API request failed with status {} ({})",
+            status, sanitized_endpoint
+        ));
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
         ));
     }
 
-    let completion: ChatCompletionResponse = response
-        .json()
-        .await
-        .map_err(|e| report_reqwest_error("Failed to parse API response", &e))?;
+    let completion: ChatCompletionResponse = response.json().await.map_err(|e| {
+        let msg = report_reqwest_error("Failed to parse API response", &e);
+        llm_span.record_error(&msg);
+        msg
+    })?;
+
+    if let Some(usage) = &completion.usage {
+        llm_span.record_usage(&crate::observability::LlmUsage {
+            input_tokens: usage.prompt_tokens,
+            output_tokens: usage.completion_tokens,
+            cache_read_input_tokens: usage
+                .prompt_tokens_details
+                .as_ref()
+                .and_then(|d| d.cached_tokens),
+        });
+    }
 
     let Some(choice) = completion.choices.into_iter().next() else {
         return Ok(None);
     };
 
+    if let Some(reason) = choice.finish_reason.as_deref() {
+        llm_span.record_finish_reason(reason);
+    }
+
     // A response cut off at the provider's output limit is incomplete; pasting
     // it would silently drop the end of the dictation (or, for structured
     // output, paste unparseable JSON).
     if choice.finish_reason.as_deref() == Some("length") {
-        return Err("Response was truncated at the provider's output token limit".to_string());
+        let msg = "Response was truncated at the provider's output token limit".to_string();
+        llm_span.record_error(&msg);
+        return Err(msg);
     }
 
     Ok(choice.message.content)
@@ -604,10 +681,18 @@ async fn send_anthropic_message(
     prompt: String,
 ) -> Result<Option<String>, String> {
     let url = format!("{}/messages", provider.base_url.trim_end_matches('/'));
+    let sanitized_endpoint = sanitized_url_for_log(&url);
+    let mut llm_span = crate::observability::LlmChatSpan::start(
+        &provider.id,
+        provider.api_format,
+        model,
+        "anthropic",
+        &sanitized_endpoint,
+    );
 
     debug!(
         "Sending Anthropic Messages request to: {}",
-        sanitized_url_for_log(&url)
+        sanitized_endpoint
     );
 
     let request_body = AnthropicMessagesRequest {
@@ -619,12 +704,24 @@ async fn send_anthropic_message(
         }],
     };
 
-    let response = create_client(provider, &api_key)?
+    let client = match create_client(provider, &api_key) {
+        Ok(client) => client,
+        Err(err) => {
+            llm_span.record_error("Failed to build HTTP client");
+            return Err(err);
+        }
+    };
+
+    let response = client
         .post(&url)
         .json(&request_body)
         .send()
         .await
-        .map_err(|e| report_reqwest_error("HTTP request failed", &e))?;
+        .map_err(|e| {
+            let msg = report_reqwest_error("HTTP request failed", &e);
+            llm_span.record_error(&msg);
+            msg
+        })?;
     let status = response.status();
     debug!(
         "Anthropic Messages response received with status {} over {:?} from {}",
@@ -638,24 +735,43 @@ async fn send_anthropic_message(
             .text()
             .await
             .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
+        llm_span.record_error(&format!(
+            "API request failed with status {} ({})",
+            status, sanitized_endpoint
+        ));
         return Err(format!(
             "API request failed with status {}: {}",
             status, error_text
         ));
     }
 
-    let message: AnthropicMessagesResponse = response
-        .json()
-        .await
-        .map_err(|e| report_reqwest_error("Failed to parse API response", &e))?;
+    let message: AnthropicMessagesResponse = response.json().await.map_err(|e| {
+        let msg = report_reqwest_error("Failed to parse API response", &e);
+        llm_span.record_error(&msg);
+        msg
+    })?;
+
+    if let Some(usage) = &message.usage {
+        llm_span.record_usage(&crate::observability::LlmUsage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_input_tokens: usage.cache_read_input_tokens,
+        });
+    }
+
+    if let Some(reason) = message.stop_reason.as_deref() {
+        llm_span.record_finish_reason(reason);
+    }
 
     // A response cut off at the token budget is incomplete; pasting it would
     // silently drop the end of the dictation.
     if message.stop_reason.as_deref() == Some("max_tokens") {
-        return Err(format!(
+        let msg = format!(
             "Response was truncated at the {} token limit",
             ANTHROPIC_MAX_TOKENS
-        ));
+        );
+        llm_span.record_error(&msg);
+        return Err(msg);
     }
 
     Ok(message.into_text())

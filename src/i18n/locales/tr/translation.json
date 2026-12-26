@@ -477,6 +477,10 @@
         "label": "Deneysel Özellikler",
         "description": "Hala geliştirme aşamasında olan deneysel özellikleri etkinleştir."
       },
+      "traceReporting": {
+        "label": "Tanılama ve Performans Verileri",
+        "description": "Varsayılan olarak kapalıdır. Etkinleştirildiğinde, hızı ve kararlılığı artırmak için anonim performans verilerini (yanıt süresi, model adı, belirteç kullanımı ve başarı/hata durumu) paylaşır. Ses kayıtlarınız, dikte edilen metin, pano ve API anahtarlarınız asla yüklenmez."
+      },
       "lazyStreamClose": {
         "label": "Transkripsiyonlar Arasında Mikrofonu Açık Tut",
         "description": "Kayıt durdurulduktan sonra mikrofon akışını 30 saniye açık tutar, ardışık transkripsiyonlarda gecikmeyi azaltır. Etkinken Bluetooth ses kalitesini düşürebilir."
