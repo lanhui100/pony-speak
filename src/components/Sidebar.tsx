@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import PonySpeakWordmark from "./icons/PonySpeakWordmark";
 import { useSettings } from "../hooks/useSettings";
+import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
 import {
   GeneralSettings,
   AdvancedSettings,
@@ -94,6 +95,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { t } = useTranslation();
   const { settings } = useSettings();
+  const hasUpdate = useUpdateStore(selectHasUpdate);
 
   const availableSections = Object.entries(SECTIONS_CONFIG)
     .filter(([_, config]) => config.enabled(settings))
@@ -108,6 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {availableSections.map((section) => {
           const Icon = section.icon;
           const isActive = activeSection === section.id;
+          const showUpdateBadge = section.id === "about" && hasUpdate;
 
           return (
             <button
@@ -137,10 +140,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   {t(section.labelKey)}
                 </span>
               </span>
-              {isActive && (
+              {(isActive || showUpdateBadge) && (
                 <span
                   aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full bg-logo-primary shrink-0"
+                  className={`w-1.5 h-1.5 rounded-full bg-logo-primary shrink-0 ${
+                    showUpdateBadge && !isActive ? "animate-pulse" : ""
+                  }`}
                 />
               )}
             </button>

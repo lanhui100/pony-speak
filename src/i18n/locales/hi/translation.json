@@ -899,6 +899,25 @@
           "description": "डिवाइस पर ही मशीन लर्निंग इन्फ़रेंस के लिए हाई-परफ़ॉर्मेंस टेंसर लाइब्रेरी",
           "details": "Pony Speak का लोकल स्पीच-टू-टेक्स्ट transcribe.cpp और ggml पर आधारित है. Georgi Gerganov और योगदान देने वालों के शानदार काम के लिए धन्यवाद."
         }
+      },
+      "update": {
+        "title": "Software Update",
+        "lastChecked": "Last checked: {{date}}",
+        "newVersionBadge": "v{{version}} available",
+        "viewReleaseNotes": "Release notes",
+        "checkNow": "Check for updates",
+        "checking": "Checking…",
+        "installNow": "Install update",
+        "updating": "Updating…",
+        "restartNow": "Restart now",
+        "errors": {
+          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
+          "timeout": "Update check timed out. Please check your network and try again.",
+          "malformed": "Update service returned an unrecognized response.",
+          "network": "Unable to reach the update server. Please check your network.",
+          "signedFailed": "Signed update check or installation failed. Please try again later.",
+          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
+        }
       }
     }
   },
