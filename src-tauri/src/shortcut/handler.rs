@@ -3,8 +3,9 @@
 //! This module contains the common logic for handling shortcut events,
 //! used by both the Tauri and hotkey implementations.
 
-use log::warn;
-use std::sync::Arc;
+use log::{debug, warn};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 use crate::actions::ACTION_MAP;
@@ -13,11 +14,68 @@ use crate::settings::{get_settings, ShortcutActivation};
 use crate::transcription_coordinator::is_transcribe_binding;
 use crate::TranscriptionCoordinator;
 
+/// Maximum interval between two `Escape` presses to count as a deliberate
+/// double-Esc cancel gesture during dictation.
+const DOUBLE_ESC_WINDOW: Duration = Duration::from_millis(400);
+
+#[derive(Default)]
+struct DoubleEscDetector {
+    last_press: Option<Instant>,
+    is_held: bool,
+}
+
+impl DoubleEscDetector {
+    fn on_event(&mut self, is_pressed: bool, now: Instant) -> bool {
+        if !is_pressed {
+            self.is_held = false;
+            return false;
+        }
+
+        // Ignore OS key auto-repeat while Escape is held down.
+        if self.is_held {
+            return false;
+        }
+        self.is_held = true;
+
+        if let Some(prev) = self.last_press {
+            if now.saturating_duration_since(prev) <= DOUBLE_ESC_WINDOW {
+                self.last_press = None;
+                return true;
+            }
+        }
+
+        self.last_press = Some(now);
+        false
+    }
+
+    fn reset(&mut self) {
+        self.last_press = None;
+        self.is_held = false;
+    }
+}
+
+static DOUBLE_ESC_DETECTOR: Mutex<DoubleEscDetector> = Mutex::new(DoubleEscDetector {
+    last_press: None,
+    is_held: false,
+});
+
+/// Reset the double-Esc cancel detector (called when a dictation session starts or ends).
+pub fn reset_cancel_double_tap() {
+    let mut detector = DOUBLE_ESC_DETECTOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    detector.reset();
+}
+
+fn is_escape_shortcut(hotkey_string: &str) -> bool {
+    hotkey_string.trim().eq_ignore_ascii_case("escape")
+}
+
 /// Handle a shortcut event from either implementation.
 ///
 /// This function contains the shared logic for:
 /// - Looking up the action in ACTION_MAP
-/// - Handling the cancel binding (only fires when recording)
+/// - Handling the cancel binding (only fires when dictating; double-tap for Escape)
 /// - Routing transcribe bindings to the coordinator, which applies the
 ///   configured activation mode (toggle / push-to-talk / hold-or-toggle)
 ///
@@ -85,10 +143,30 @@ pub fn handle_shortcut_event(
         return;
     };
 
-    // Cancel binding: only fires when recording and key is pressed
+    // Cancel binding: active throughout the entire capsule dictation lifecycle
+    // (recording, streaming, transcribing, and post-processing).
+    // When bound to Escape, require a quick double-press so accidental single
+    // Esc presses never discard in-progress dictation.
     if binding_id == "cancel" {
         let audio_manager = app.state::<Arc<AudioRecordingManager>>();
-        if audio_manager.is_recording() && is_pressed {
+        let dictation_active = audio_manager.is_recording() || crate::overlay::is_session_showing();
+
+        if is_escape_shortcut(hotkey_string) {
+            if !dictation_active {
+                reset_cancel_double_tap();
+                return;
+            }
+            let triggered = {
+                let mut detector = DOUBLE_ESC_DETECTOR
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                detector.on_event(is_pressed, Instant::now())
+            };
+            if triggered {
+                debug!("Double-Esc detected during dictation; cancelling and discarding");
+                action.start(app, binding_id, hotkey_string);
+            }
+        } else if dictation_active && is_pressed {
             action.start(app, binding_id, hotkey_string);
         }
         return;
@@ -107,5 +185,73 @@ pub fn handle_shortcut_event(
         action.start(app, binding_id, hotkey_string);
     } else {
         action.stop(app, binding_id, hotkey_string);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_esc_press_does_not_trigger_cancel() {
+        let mut detector = DoubleEscDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(true, t0));
+        assert!(!detector.on_event(false, t0 + Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn double_esc_within_window_triggers_cancel_once() {
+        let mut detector = DoubleEscDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(true, t0));
+        assert!(!detector.on_event(false, t0 + Duration::from_millis(60)));
+        assert!(detector.on_event(true, t0 + Duration::from_millis(200)));
+        assert!(!detector.on_event(false, t0 + Duration::from_millis(240)));
+        // A third press immediately after should start a new sequence, not fire again.
+        assert!(!detector.on_event(true, t0 + Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn holding_esc_auto_repeat_does_not_trigger_cancel() {
+        let mut detector = DoubleEscDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(true, t0));
+        // Repeated press events without an intervening release must be ignored.
+        assert!(!detector.on_event(true, t0 + Duration::from_millis(80)));
+        assert!(!detector.on_event(true, t0 + Duration::from_millis(160)));
+    }
+
+    #[test]
+    fn slow_two_presses_outside_window_do_not_trigger() {
+        let mut detector = DoubleEscDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(true, t0));
+        assert!(!detector.on_event(false, t0 + Duration::from_millis(50)));
+        // Second press is outside 400ms window, so it becomes the new first press.
+        let t1 = t0 + Duration::from_millis(500);
+        assert!(!detector.on_event(true, t1));
+        assert!(!detector.on_event(false, t1 + Duration::from_millis(50)));
+        // A third press within 400ms of t1 should trigger.
+        assert!(detector.on_event(true, t1 + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn reset_clears_pending_press_and_held_state() {
+        let mut detector = DoubleEscDetector::default();
+        let t0 = Instant::now();
+        assert!(!detector.on_event(true, t0));
+        detector.reset();
+        // After reset, the next press is treated as a fresh first press.
+        assert!(!detector.on_event(true, t0 + Duration::from_millis(100)));
+    }
+
+    #[test]
+    fn escape_shortcut_matching_is_case_insensitive() {
+        assert!(is_escape_shortcut("escape"));
+        assert!(is_escape_shortcut("Escape"));
+        assert!(is_escape_shortcut(" ESCAPE "));
+        assert!(!is_escape_shortcut("ctrl+escape"));
+        assert!(!is_escape_shortcut("ctrl+shift+c"));
     }
 }

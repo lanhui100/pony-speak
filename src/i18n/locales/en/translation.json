@@ -343,7 +343,7 @@
           },
           "cancel": {
             "name": "Cancel Shortcut",
-            "description": "The keyboard shortcut to cancel the current recording."
+            "description": "Shortcut to stop dictation and discard the transcribed text (double-press Esc when set to Escape)."
           },
           "transcribe_with_post_process": {
             "name": "Post-Processing Hotkey",

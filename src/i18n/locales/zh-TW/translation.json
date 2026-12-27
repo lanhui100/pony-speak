@@ -343,7 +343,7 @@
           },
           "cancel": {
             "name": "取消快捷鍵",
-            "description": "用於取消目前錄製的鍵盤快捷鍵"
+            "description": "聽寫過程中立刻停止並丟棄已聽寫內容的快速鍵（設為 Escape 時雙擊 Esc 觸發）。"
           },
           "transcribe_with_post_process": {
             "name": "後處理快捷鍵",
