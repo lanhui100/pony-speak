@@ -1357,6 +1357,31 @@ impl ShortcutAction for TranscribeAction {
                                 utils::redact_text(&transcription)
                             );
 
+                            let audio_duration_ms = metrics
+                                .as_ref()
+                                .map(|m| m.audio_duration_ms)
+                                .unwrap_or_else(|| (sample_count as i64 * 1000) / 16_000);
+                            if crate::audio_toolkit::is_short_noise_filler(
+                                &transcription,
+                                audio_duration_ms,
+                            ) {
+                                debug!(
+                                    "Dropping short noise/filler-only utterance (audio_duration_ms={})",
+                                    audio_duration_ms
+                                );
+                                if wav_saved {
+                                    let _ = std::fs::remove_file(&wav_path_for_verify);
+                                }
+                                dictation_trace.record_outcome(
+                                    "noise_filtered",
+                                    effective_post_process,
+                                    false,
+                                );
+                                dictation_trace.finish();
+                                finish_without_text(&ah, false, sample_count, stop_time);
+                                return;
+                            }
+
                             if effective_post_process {
                                 if use_streaming_overlay {
                                     tm.emit_stream_working(StreamWorkKind::Polishing);
