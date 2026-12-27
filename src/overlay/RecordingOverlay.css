@@ -99,7 +99,12 @@
   box-shadow:
     0 8px 24px -6px rgba(0, 0, 0, 0.58),
     0 0 0 1px rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+  cursor: grab;
   animation: spreview-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.spreview-bubble:active {
+  cursor: grabbing;
 }
 @keyframes spreview-in {
   from {
@@ -137,6 +142,8 @@
   transform-origin: bottom center;
   background: var(--s-surface);
   border: none;
+  pointer-events: auto;
+  cursor: grab;
   box-shadow:
     0 10px 26px -6px rgba(0, 0, 0, 0.72),
     0 2px 8px rgba(0, 0, 0, 0.48);
@@ -166,22 +173,34 @@
   width: var(--ov-work-w);
 }
 
-/* Hands-Free Deactivated light semantic MicOff indicator (click-through) */
+.scard:active {
+  cursor: grabbing;
+}
+
+/* Hands-Free Deactivated dark microphone capsule (draggable, keeps dark surface) */
 .sdeact-indicator {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 9999px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(244, 244, 247, 0.88);
-  color: rgba(82, 82, 91, 0.78);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: var(--s-surface);
+  color: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  pointer-events: auto;
+  cursor: grab;
   box-shadow:
-    0 2px 8px -2px rgba(15, 23, 42, 0.22),
-    0 1px 2px rgba(15, 23, 42, 0.12);
+    0 6px 18px -4px rgba(0, 0, 0, 0.65),
+    0 1px 4px rgba(0, 0, 0, 0.42);
+  animation: scard-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: color 160ms ease;
+}
+.sdeact-indicator:hover {
+  color: rgba(255, 255, 255, 0.92);
+}
+.sdeact-indicator:active {
+  cursor: grabbing;
 }
 .sdeact-icon {
   width: 16px;

@@ -1222,6 +1222,11 @@ pub fn run(cli_args: CliArgs) {
                     }
                 }
             }
+            tauri::WindowEvent::Moved(pos) => {
+                if window.label() == "recording_overlay" {
+                    overlay::handle_overlay_moved(window, *pos);
+                }
+            }
             tauri::WindowEvent::ThemeChanged(theme) => {
                 log::info!("Theme changed to: {:?}", theme);
                 // Re-apply the current tray state with the new theme's icon set
