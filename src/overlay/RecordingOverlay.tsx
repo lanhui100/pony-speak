@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type as osType } from "@tauri-apps/plugin-os";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -313,14 +314,24 @@ const RecordingOverlay: React.FC = () => {
     </div>
   );
 
-  // ---- State 1: Hands-Free Deactivated Light Circular Indicator (click-through) ----
+  const handleDragStart = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    void getCurrentWindow().startDragging();
+  };
+
+  // ---- State 1: Hands-Free Deactivated Dark Microphone Capsule ----
   if (state === "deactivated") {
     return (
       <div
         dir={direction}
         className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
       >
-        <div className="sdeact-indicator" aria-hidden="true">
+        <div
+          className="sdeact-indicator"
+          onMouseDown={handleDragStart}
+          aria-hidden="true"
+        >
           <svg
             className="sdeact-icon"
             viewBox="0 0 24 24"
@@ -331,11 +342,8 @@ const RecordingOverlay: React.FC = () => {
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            <line x1="2" y1="2" x2="22" y2="22" />
-            <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
-            <path d="M5 10v2a7 7 0 0 0 12 5" />
-            <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
-            <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
             <line x1="12" y1="19" x2="12" y2="22" />
           </svg>
         </div>
@@ -355,6 +363,7 @@ const RecordingOverlay: React.FC = () => {
         </span>
         <div
           className="scard compact ccopied"
+          onMouseDown={handleDragStart}
           style={noticeWidth ? { width: noticeWidth } : undefined}
         >
           <div className="sbase snotice">
@@ -418,7 +427,10 @@ const RecordingOverlay: React.FC = () => {
           className={`sstream-wrap ${position} ${isVisible ? "" : "leaving"}`}
         >
           {showPreviewBubble && (
-            <div className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}>
+            <div
+              className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}
+              onMouseDown={handleDragStart}
+            >
               <div
                 className={`stext-cap ${overflowing ? "overflowing" : ""}`}
                 ref={capRef}
@@ -444,6 +456,7 @@ const RecordingOverlay: React.FC = () => {
           )}
           <div
             className={`scard compact ${working ? "cworking" : ""} ${noticeClass}`}
+            onMouseDown={handleDragStart}
             style={liveNotice ? { width: noticeWidth } : undefined}
           >
             {liveNotice
@@ -468,6 +481,7 @@ const RecordingOverlay: React.FC = () => {
       {noticeProbe}
       <div
         className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
+        onMouseDown={handleDragStart}
         style={shownNotice ? { width: noticeWidth } : undefined}
       >
         {shownNotice
