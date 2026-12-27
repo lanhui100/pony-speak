@@ -1069,6 +1069,7 @@ mod tests {
 
     #[test]
     fn browser_tab_titles_refine_polish_category_without_affecting_process_category() {
+        use super::{classify_browser_title, infer_window_style_hint, ActiveWindowContext};
         let docs_ctx = ActiveWindowContext {
             app_name: Some("chrome".to_string()),
             window_title: Some("Q4 规划 - 飞书云文档 - Google Chrome".to_string()),
