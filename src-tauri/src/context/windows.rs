@@ -26,7 +26,7 @@ unsafe fn create_bounded_uia() -> Option<IUIAutomation> {
             return Some(uia);
         }
     }
-    create_bounded_uia()
+    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
 }
 
 use super::budget::{

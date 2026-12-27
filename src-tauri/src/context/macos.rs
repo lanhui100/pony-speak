@@ -272,6 +272,8 @@ pub fn detect_frontmost_window_off_main() -> Option<(i32, isize, Option<String>)
 /// Read only the focused AX window title (without touching AXValue or
 /// AXSelectedText) so `should_skip_context` can abort before reading any editor
 /// content on incognito/login/password/checkout windows.
+const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
+
 fn collect_ax_focused_window_title() -> Option<String> {
     unsafe {
         if !AXIsProcessTrusted() {
@@ -284,17 +286,14 @@ fn collect_ax_focused_window_title() -> Option<String> {
         let _sys_guard = CfGuard(system_wide);
         AXUIElementSetMessagingTimeout(system_wide, AX_MESSAGING_TIMEOUT_SECS);
 
-        let app_ref = copy_ax_attr(system_wide, "AXFocusedApplication")?;
-        let _app_guard = CfGuard(app_ref);
-        AXUIElementSetMessagingTimeout(app_ref, AX_MESSAGING_TIMEOUT_SECS);
+        let app_el = copy_ax_attr(system_wide, "AXFocusedApplication")?;
+        AXUIElementSetMessagingTimeout(app_el.0, AX_MESSAGING_TIMEOUT_SECS);
 
-        let win_ref = copy_ax_attr(app_ref, "AXFocusedWindow")?;
-        let _win_guard = CfGuard(win_ref);
-        AXUIElementSetMessagingTimeout(win_ref, AX_MESSAGING_TIMEOUT_SECS);
+        let win_el = copy_ax_attr(app_el.0, "AXFocusedWindow")?;
+        AXUIElementSetMessagingTimeout(win_el.0, AX_MESSAGING_TIMEOUT_SECS);
 
-        let title_ref = copy_ax_attr(win_ref, "AXTitle")?;
-        let _title_guard = CfGuard(title_ref);
-        cf_string_to_rust(title_ref)
+        let title_val = copy_ax_attr(win_el.0, "AXTitle")?;
+        cf_string_to_rust(title_val.0)
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     }
