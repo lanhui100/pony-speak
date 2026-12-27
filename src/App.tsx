@@ -25,10 +25,13 @@ import {
   clearOnboardingProgress,
   type OnboardingStep as OnboardingPreviewStep,
 } from "./components/onboarding/onboardingStore";
-import { DebugSettings, ModelsSettings } from "./components/settings";
+import { DebugSettings } from "./components/settings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FileDropOverlay } from "./components/FileDropOverlay";
-import { Sidebar, SidebarSection, SECTIONS_CONFIG } from "./components/Sidebar";
+import { TopBar, type MainTab } from "./components/TopBar";
+import { DictationHome } from "./components/DictationHome";
+import { MinimalPreferences } from "./components/MinimalPreferences";
+import { HistoryDrawer } from "./components/HistoryDrawer";
 import { WhatsNewGate } from "./components/whats-new";
 import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
@@ -45,33 +48,6 @@ type OnboardingStep =
   | "replaceModel"
   | "done";
 
-const renderSettingsContent = (
-  section: SidebarSection,
-  onPreviewOnboarding: (step: OnboardingPreviewStep) => void,
-  onRunOnboarding: () => void,
-  onRunModelMigration: () => void,
-  onSectionChange: (section: SidebarSection) => void,
-) => {
-  if (section === "models") {
-    return (
-      <ModelsSettings onChangeLanguages={() => onSectionChange("general")} />
-    );
-  }
-  if (section === "debug") {
-    return (
-      <DebugSettings
-        onPreviewOnboarding={onPreviewOnboarding}
-        onRunOnboarding={onRunOnboarding}
-        onRunModelMigration={onRunModelMigration}
-      />
-    );
-  }
-
-  const ActiveComponent =
-    SECTIONS_CONFIG[section]?.component || SECTIONS_CONFIG.general.component;
-  return <ActiveComponent />;
-};
-
 function App() {
   const { t, i18n } = useTranslation();
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep | null>(
@@ -82,9 +58,11 @@ function App() {
   // Set when a returning user's selected model is a retired (ONNX) model that
   // is still on disk: they must update it before the app can transcribe.
   const [migrationModelId, setMigrationModelId] = useState<string | null>(null);
-  const [currentSection, setCurrentSection] =
-    useState<SidebarSection>("general");
-  const showHistory = useCallback(() => setCurrentSection("history"), []);
+  const [activeTab, setActiveTab] = useState<MainTab>("dictate");
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const showHistory = useCallback(() => setHistoryOpen(true), []);
+  const closeHistory = useCallback(() => setHistoryOpen(false), []);
+  const goPreferences = useCallback(() => setActiveTab("preferences"), []);
   const { settings, updateSetting } = useSettings();
   const direction = getLanguageDirection(i18n.language);
   const refreshAudioDevices = useSettingsStore(
@@ -95,10 +73,18 @@ function App() {
   );
   const hasCompletedPostOnboardingInit = useRef(false);
   const settingsScrollRef = useRef<HTMLDivElement>(null);
-  // Reset the scroll position whenever the active section changes.
+
+  // Reset the scroll position whenever the active tab changes.
   useLayoutEffect(() => {
     settingsScrollRef.current?.scrollTo({ top: 0 });
-  }, [currentSection]);
+  }, [activeTab]);
+
+  // Leave the debug tab automatically when debug mode is disabled.
+  useEffect(() => {
+    if (!settings?.debug_mode && activeTab === "debug") {
+      setActiveTab("dictate");
+    }
+  }, [settings?.debug_mode, activeTab]);
 
   useEffect(() => {
     checkOnboardingStatus();
@@ -324,34 +310,41 @@ function App() {
         <ErrorBoundary context="What's New">
           <WhatsNewGate />
         </ErrorBoundary>
-        {/* Main content area that takes remaining space */}
-        <div className="flex-1 flex overflow-hidden">
-          <Sidebar
-            activeSection={currentSection}
-            onSectionChange={setCurrentSection}
-          />
-          {/* Scrollable content area */}
-          <div className="flex-1 flex flex-col overflow-hidden">
-            <div ref={settingsScrollRef} className="flex-1 overflow-y-auto">
-              {/* Models fills the window: its table scrolls, not the page. */}
-              <div
-                className={`flex flex-col items-center p-4 gap-4 ${currentSection === "models" ? "h-full" : ""}`}
-              >
-                <SecureInputWarning />
-                {renderSettingsContent(
-                  currentSection,
-                  setOnboardingPreview,
-                  runOnboarding,
-                  runModelMigration,
-                  setCurrentSection,
-                )}
-              </div>
-            </div>
+        <TopBar
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          onOpenHistory={showHistory}
+          debugEnabled={Boolean(settings?.debug_mode)}
+        />
+        {/* Scrollable main panel area */}
+        <div ref={settingsScrollRef} className="flex-1 overflow-y-auto">
+          <div
+            role="tabpanel"
+            id={`panel-${activeTab}`}
+            aria-labelledby={`tab-${activeTab}`}
+            className="flex flex-col items-center p-4 gap-4"
+          >
+            <SecureInputWarning />
+            {activeTab === "dictate" && (
+              <DictationHome
+                onOpenHistory={showHistory}
+                onGoPreferences={goPreferences}
+              />
+            )}
+            {activeTab === "preferences" && <MinimalPreferences />}
+            {activeTab === "debug" && settings?.debug_mode && (
+              <DebugSettings
+                onPreviewOnboarding={setOnboardingPreview}
+                onRunOnboarding={runOnboarding}
+                onRunModelMigration={runModelMigration}
+              />
+            )}
           </div>
         </div>
         {/* Fixed footer at bottom */}
         <Footer onShowHistory={showHistory} />
         <FileDropOverlay onDropped={showHistory} />
+        <HistoryDrawer open={historyOpen} onClose={closeHistory} />
       </div>
     );
   }

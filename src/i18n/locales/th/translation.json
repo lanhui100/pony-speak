@@ -1057,5 +1057,45 @@
     "learnMore": "วิธีแก้ไข",
     "recorderBlocked": "ไม่สามารถเปลี่ยนปุ่มลัดได้ในขณะนี้ — Secure Input ของ macOS กำลังบล็อกการกดปุ่มอยู่ โปรดแก้ไขคำเตือน Secure Input ก่อน",
     "dismiss": "ปิด"
+  },
+  "minimal": {
+    "tabs": {
+      "dictate": "Dictate",
+      "preferences": "Preferences",
+      "navLabel": "Main navigation"
+    },
+    "home": {
+      "noModelSelected": "No model selected",
+      "autoSummary": "Ready to dictate. Fine-tuned defaults are active.",
+      "adjustPreferences": "Preferences",
+      "lastTranscript": "Just said",
+      "viewPolished": "Polished",
+      "viewOriginal": "Original",
+      "copied": "Copied",
+      "allHistory": "All history",
+      "noTranscriptYet": "Your most recent dictation will appear here for quick copy.",
+      "noModelHint": "Select or download a speech model in Preferences to start dictating.",
+      "emptyTranscript": "No transcribed text available for this entry."
+    },
+    "prefs": {
+      "modelTitle": "Speech Model",
+      "modelSubtitle": "Showing B-grade and above models recommended for your device.",
+      "tierBalanced": "Balanced",
+      "tierFast": "Fast",
+      "modelReady": "Ready",
+      "modelInUse": "In use",
+      "modelLoading": "Loading...",
+      "modelChecking": "Checking...",
+      "modelDownloading": "Downloading...",
+      "modelDownloadAndUse": "Download & use",
+      "allModels": "All Models",
+      "allModelsHint": "Browse & download any model",
+      "polishTitle": "Text Polish & Vocabulary",
+      "polishApiTitle": "AI Polish Model & Prompts",
+      "polishApiDescription": "Configure the LLM provider, API key, and custom polish prompts.",
+      "configurePolish": "Configure",
+      "noBPlusModels": "No B-grade or above models match your current languages. Expand All Models below to browse and download.",
+      "customModelActive": "Currently active: {{name}}"
+    }
   }
 }

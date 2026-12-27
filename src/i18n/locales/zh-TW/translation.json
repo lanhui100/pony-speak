@@ -1057,5 +1057,45 @@
     "learnMore": "如何解決",
     "recorderBlocked": "目前無法錄製快捷鍵——macOS 的 Secure Input 正在阻擋按鍵事件。請先解決 Secure Input 警告。",
     "dismiss": "關閉"
+  },
+  "minimal": {
+    "tabs": {
+      "dictate": "聽寫",
+      "preferences": "偏好",
+      "navLabel": "主導覽"
+    },
+    "home": {
+      "noModelSelected": "尚未選擇模型",
+      "autoSummary": "已就緒，按快速鍵即可開始聽寫。",
+      "adjustPreferences": "調整偏好",
+      "lastTranscript": "剛剛說的內容",
+      "viewPolished": "看潤飾版",
+      "viewOriginal": "看原稿",
+      "copied": "已複製",
+      "allHistory": "全部歷史",
+      "noTranscriptYet": "最近一次聽寫的內容會顯示在這裡，方便隨時複製。",
+      "noModelHint": "請在「偏好」中選擇或下載一個語音模型以開始聽寫。",
+      "emptyTranscript": "該筆紀錄暫無轉寫文字。"
+    },
+    "prefs": {
+      "modelTitle": "語音模型",
+      "modelSubtitle": "預設僅顯示適合目前裝置的 B 級以上高品質模型。",
+      "tierBalanced": "均衡推薦",
+      "tierFast": "極速輕量",
+      "modelReady": "已就緒",
+      "modelInUse": "使用中",
+      "modelLoading": "載入中...",
+      "modelChecking": "檢查中...",
+      "modelDownloading": "下載中...",
+      "modelDownloadAndUse": "下載並使用",
+      "allModels": "全部模型",
+      "allModelsHint": "展開測試與下載所有模型",
+      "polishTitle": "文字潤飾與詞庫",
+      "polishApiTitle": "潤飾模型與提示詞",
+      "polishApiDescription": "設定大語言模型服務商、API Key 與自訂潤飾提示詞。",
+      "configurePolish": "設定",
+      "noBPlusModels": "目前所選語言暫無 B 級以上推薦模型，請展開下方「全部模型」進行瀏覽與下載。",
+      "customModelActive": "目前已啟用：{{name}}"
+    }
   }
 }
