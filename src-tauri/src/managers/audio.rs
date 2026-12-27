@@ -1189,12 +1189,16 @@ impl AudioRecordingManager {
                 current_settings.auto_send_pace.silence_windows();
             let auto_send_hooks = auto_send_enabled.then(|| {
                 let app_for_send = self.app_handle.clone();
+                let app_for_ctx = self.app_handle.clone();
                 AutoSendHooks {
                     on_auto_send: Arc::new(move || {
                         crate::hands_free::trigger_auto_send(&app_for_send);
                     }),
                     is_semantic_turn_ended: Arc::new(crate::hands_free::is_semantic_turn_ended),
-                    on_speech_resumed: Arc::new(crate::hands_free::clear_semantic_turn_ended),
+                    on_speech_resumed: Arc::new(move || {
+                        crate::hands_free::clear_semantic_turn_ended();
+                        crate::actions::trigger_hands_free_context_capture(&app_for_ctx);
+                    }),
                     semantic_silence,
                     fallback_silence,
                 }

@@ -2,6 +2,10 @@ fn main() {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     build_apple_intelligence_bridge();
 
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build_screen_context_bridge();
+    }
+
     generate_tray_translations();
 
     // Linux ships transcribe-cpp as a shared libtranscribe + loadable ggml
@@ -573,4 +577,122 @@ fn is_command_line_tools_only() -> bool {
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .map(|path| path.trim().ends_with("CommandLineTools"))
         .unwrap_or(false)
+}
+
+/// Compile the macOS 14.0+ ScreenCaptureKit + Vision Swift bridge as a static
+/// library (`libscreen_context.a`), weak-linking ScreenCaptureKit, Vision,
+/// ImageIO, and UniformTypeIdentifiers so older macOS versions still launch.
+fn build_screen_context_bridge() {
+    use std::env;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const SOURCE_FILE: &str = "swift/screen_context.swift";
+    println!("cargo:rerun-if-changed={SOURCE_FILE}");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
+    println!("cargo:rerun-if-env-changed=SWIFTC");
+
+    if !Path::new(SOURCE_FILE).exists() {
+        panic!("Source file {SOURCE_FILE} is missing!");
+    }
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR is not set"));
+    let object_path = out_dir.join("screen_context.o");
+    let static_lib_path = out_dir.join("libscreen_context.a");
+
+    let sdk_path = env::var("SDKROOT").unwrap_or_else(|_| {
+        let out = Command::new("xcrun")
+            .args(["--sdk", "macosx", "--show-sdk-path"])
+            .output()
+            .expect("Failed to locate macOS SDK");
+        assert!(
+            out.status.success(),
+            "`xcrun --sdk macosx --show-sdk-path` failed"
+        );
+        String::from_utf8(out.stdout)
+            .expect("macOS SDK path is not valid UTF-8")
+            .trim()
+            .to_string()
+    });
+
+    let swiftc_path = env::var("SWIFTC").unwrap_or_else(|_| {
+        let out = Command::new("xcrun")
+            .args(["--find", "swiftc"])
+            .output()
+            .expect("Failed to locate swiftc");
+        assert!(out.status.success(), "`xcrun --find swiftc` failed");
+        String::from_utf8(out.stdout)
+            .expect("swiftc path is not valid UTF-8")
+            .trim()
+            .to_string()
+    });
+
+    let toolchain_swift_lib = Path::new(&swiftc_path)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join("lib/swift/macosx"))
+        .filter(|dir| dir.exists());
+    let sdk_swift_lib = Path::new(&sdk_path).join("usr/lib/swift");
+
+    let target_triple = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86_64") => "x86_64-apple-macosx11.0",
+        _ => "arm64-apple-macosx11.0",
+    };
+
+    let status = Command::new(&swiftc_path)
+        .args([
+            "-parse-as-library",
+            "-target",
+            target_triple,
+            "-sdk",
+            &sdk_path,
+            "-O",
+            "-c",
+            SOURCE_FILE,
+            "-o",
+            object_path
+                .to_str()
+                .expect("Failed to convert object path to string"),
+        ])
+        .status()
+        .expect("Failed to invoke swiftc for screen context bridge");
+    if !status.success() {
+        panic!("swiftc failed to compile {SOURCE_FILE}");
+    }
+
+    let status = Command::new("libtool")
+        .args([
+            "-static",
+            "-o",
+            static_lib_path
+                .to_str()
+                .expect("Failed to convert static lib path to string"),
+            object_path
+                .to_str()
+                .expect("Failed to convert object path to string"),
+        ])
+        .status()
+        .expect("Failed to create static library for screen context bridge");
+    if !status.success() {
+        panic!("libtool failed for screen context bridge");
+    }
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=screen_context");
+    if let Some(lib_dir) = toolchain_swift_lib {
+        println!("cargo:rustc-link-search=native={}", lib_dir.display());
+    }
+    println!("cargo:rustc-link-search=native={}", sdk_swift_lib.display());
+    println!("cargo:rustc-link-lib=framework=Foundation");
+    println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    for fw in [
+        "ScreenCaptureKit",
+        "Vision",
+        "ImageIO",
+        "UniformTypeIdentifiers",
+    ] {
+        println!("cargo:rustc-link-arg=-weak_framework");
+        println!("cargo:rustc-link-arg={fw}");
+    }
+    println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
 }

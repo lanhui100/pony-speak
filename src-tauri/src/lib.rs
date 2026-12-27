@@ -10,6 +10,7 @@ mod chinese_script;
 pub mod cli;
 mod clipboard;
 mod commands;
+pub mod context;
 pub mod engine_supervisor;
 mod hands_free;
 mod helpers;
@@ -1142,6 +1143,7 @@ pub fn run(cli_args: CliArgs) {
             let _ = tauri::async_runtime::handle();
             WEBVIEW_LOG_STREAMING.store(settings.debug_mode, Ordering::Relaxed);
             let app_handle = app.handle().clone();
+            app.manage(context::ContextCollector::new());
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
             observability::init(settings.trace_reporting_enabled);

@@ -1,0 +1,434 @@
+//! Cross-platform L2 screen-context helpers:
+//! - 64-bit grayscale difference hash (dHash) & Hamming distance for incremental
+//!   screen change detection.
+//! - Noise-filtered OCR vocabulary extraction with mandatory secret sanitization.
+//! - Fast BGRA downscaling and zero-dependency RFC 4648 base64 encoding.
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use super::sanitizer::{sanitize_secret_text, sanitize_vocabulary_terms, SanitizedText};
+
+/// Maximum Hamming distance (out of 64 bits) between two window frames to
+/// consider the screen visually unchanged and reuse cached OCR terms.
+pub const PHASH_SIMILARITY_THRESHOLD: u32 = 4;
+
+/// Maximum lifetime of cached per-window OCR vocabulary before forcing a fresh
+/// OCR pass even when pHash matches.
+pub const OCR_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Maximum number of deduplicated OCR vocabulary terms emitted per snapshot.
+pub const MAX_OCR_TERMS: usize = 20;
+
+/// Compute a deterministic 64-bit grayscale difference hash (9x8 dHash) from a
+/// packed 4-byte-per-pixel image buffer (`BGRA` when `is_bgra == true`, `RGBA`
+/// otherwise).
+///
+/// Returns `0` for empty or malformed buffers.
+pub fn compute_dhash_64(pixels: &[u8], width: usize, height: usize, is_bgra: bool) -> u64 {
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let Some(expected_len) = width.checked_mul(height).and_then(|n| n.checked_mul(4)) else {
+        return 0;
+    };
+    if pixels.len() < expected_len {
+        return 0;
+    }
+
+    // Sample a 9x8 grayscale grid using box-area averaging for noise resilience.
+    let mut grid = [0u32; 9 * 8];
+    for gy in 0..8usize {
+        let y0 = gy * height / 8;
+        let y1 = ((gy + 1) * height / 8).max(y0 + 1).min(height);
+        for gx in 0..9usize {
+            let x0 = gx * width / 9;
+            let x1 = ((gx + 1) * width / 9).max(x0 + 1).min(width);
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for y in y0..y1 {
+                let row_off = y * width * 4;
+                for x in x0..x1 {
+                    let off = row_off + x * 4;
+                    let (r, g, b) = if is_bgra {
+                        (
+                            pixels[off + 2] as u64,
+                            pixels[off + 1] as u64,
+                            pixels[off] as u64,
+                        )
+                    } else {
+                        (
+                            pixels[off] as u64,
+                            pixels[off + 1] as u64,
+                            pixels[off + 2] as u64,
+                        )
+                    };
+                    // Standard Rec.601 integer luma approximation (0..255).
+                    sum += (299 * r + 587 * g + 114 * b) / 1000;
+                    count += 1;
+                }
+            }
+            grid[gy * 9 + gx] = if count > 0 { (sum / count) as u32 } else { 0 };
+        }
+    }
+
+    let mut hash = 0u64;
+    let mut bit = 0u32;
+    for gy in 0..8usize {
+        for gx in 0..8usize {
+            if grid[gy * 9 + gx] > grid[gy * 9 + gx + 1] {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    hash
+}
+
+/// Bitwise Hamming distance between two 64-bit perceptual hashes.
+#[inline]
+pub fn hamming_distance_64(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
+/// Downscale a packed 4-byte-per-pixel buffer so its longest edge is at most
+/// `max_edge`, preserving aspect ratio. Returns the original dimensions and a
+/// cloned slice when already within bounds.
+pub fn downscale_4bpp_max_edge(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    max_edge: usize,
+) -> Option<(Vec<u8>, usize, usize)> {
+    if width == 0 || height == 0 || max_edge == 0 {
+        return None;
+    }
+    let expected_len = width.checked_mul(height)?.checked_mul(4)?;
+    if pixels.len() < expected_len {
+        return None;
+    }
+
+    let longest = width.max(height);
+    if longest <= max_edge {
+        return Some((pixels[..expected_len].to_vec(), width, height));
+    }
+
+    let dst_w = ((width as u64 * max_edge as u64) / longest as u64).max(1) as usize;
+    let dst_h = ((height as u64 * max_edge as u64) / longest as u64).max(1) as usize;
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+
+    for dy in 0..dst_h {
+        let sy = (dy * height) / dst_h;
+        let src_row = sy * width * 4;
+        let dst_row = dy * dst_w * 4;
+        for dx in 0..dst_w {
+            let sx = (dx * width) / dst_w;
+            let s_off = src_row + sx * 4;
+            let d_off = dst_row + dx * 4;
+            out[d_off..d_off + 4].copy_from_slice(&pixels[s_off..s_off + 4]);
+        }
+    }
+
+    Some((out, dst_w, dst_h))
+}
+
+/// Standard UI chrome / menu / status-bar stopwords filtered out from OCR lines.
+fn is_ui_noise_token(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "file"
+            | "edit"
+            | "view"
+            | "selection"
+            | "go"
+            | "run"
+            | "terminal"
+            | "window"
+            | "help"
+            | "search"
+            | "settings"
+            | "preferences"
+            | "back"
+            | "next"
+            | "cancel"
+            | "save"
+            | "close"
+            | "open"
+            | "copy"
+            | "paste"
+            | "cut"
+            | "undo"
+            | "redo"
+            | "delete"
+            | "share"
+            | "export"
+            | "import"
+            | "loading"
+            | "wi-fi"
+            | "wifi"
+            | "am"
+            | "pm"
+            | "utf-8"
+            | "crlf"
+            | "lf"
+            | "spaces"
+            | "文件"
+            | "编辑"
+            | "视图"
+            | "窗口"
+            | "帮助"
+            | "设置"
+            | "搜索"
+            | "取消"
+            | "确定"
+            | "保存"
+            | "关闭"
+            | "发送"
+            | "复制"
+            | "粘贴"
+            | "删除"
+    )
+}
+
+fn is_numeric_or_timestamp(token: &str) -> bool {
+    if token.is_empty() {
+        return true;
+    }
+    token.chars().all(|c| {
+        c.is_ascii_digit()
+            || matches!(
+                c,
+                ':' | '-' | '/' | '.' | '%' | ',' | '+' | '(' | ')' | '年' | '月' | '日'
+            )
+    })
+}
+
+fn is_cjk(c: char) -> bool {
+    ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c)
+}
+
+/// Extract clean, bounded, high-signal proper nouns and technical terms from
+/// raw on-device OCR text lines.
+///
+/// Returns `None` if secret sanitization detects a private key or bulk `.env`
+/// block anywhere on screen (fail closed).
+pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>> {
+    if raw_lines.is_empty() {
+        return Some(Vec::new());
+    }
+
+    let joined = raw_lines.join("\n");
+    let cleaned_block = match sanitize_secret_text(&joined) {
+        SanitizedText::DropAll => return None,
+        SanitizedText::Clean(c) => c,
+    };
+
+    let mut candidates: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for line in cleaned_block.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.len() > 400 {
+            continue;
+        }
+        // Skip URLs and obvious file paths.
+        if trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with("file://")
+        {
+            continue;
+        }
+
+        // 1. Extract ASCII/technical identifiers (CamelCase, PascalCase,
+        //    snake_case, acronyms, mixed alphanumeric product names).
+        for raw_word in trimmed.split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ',' | ';'
+                        | '('
+                        | ')'
+                        | '['
+                        | ']'
+                        | '{'
+                        | '}'
+                        | '"'
+                        | '\''
+                        | '`'
+                        | '<'
+                        | '>'
+                        | '|'
+                        | '，'
+                        | '。'
+                        | '、'
+                        | '：'
+                        | '；'
+                        | '（'
+                        | '）'
+                        | '【'
+                        | '】'
+                        | '《'
+                        | '》'
+                )
+        }) {
+            let token = raw_word.trim_matches(|c: char| {
+                matches!(c, '.' | ':' | '!' | '?' | '-' | '_' | '/' | '\\')
+            });
+            if token.is_empty()
+                || token == "[REDACTED]"
+                || token.contains("://")
+                || token.contains('\\')
+                || token.contains('/')
+                || is_numeric_or_timestamp(token)
+                || is_ui_noise_token(token)
+            {
+                continue;
+            }
+
+            let char_count = token.chars().count();
+            if !(2..=24).contains(&char_count) {
+                continue;
+            }
+
+            let is_ascii_tech = token.is_ascii()
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                && token.chars().any(|c| c.is_ascii_alphabetic())
+                && (token.contains('_')
+                    || token.contains('-')
+                    || token.chars().filter(|c| c.is_ascii_uppercase()).count() >= 2
+                    || (token.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && char_count >= 3)
+                    || (token.chars().any(|c| c.is_ascii_digit()) && char_count >= 3));
+
+            let is_cjk_phrase = (2..=10).contains(&char_count)
+                && token
+                    .chars()
+                    .all(|c| is_cjk(c) || c.is_ascii_alphanumeric())
+                && token.chars().any(is_cjk);
+
+            if is_ascii_tech || is_cjk_phrase {
+                let key = token.to_ascii_lowercase();
+                if seen.insert(key) {
+                    candidates.push(token.to_string());
+                }
+            }
+        }
+    }
+
+    Some(sanitize_vocabulary_terms(&candidates, MAX_OCR_TERMS))
+}
+
+/// Zero-dependency RFC 4648 standard base64 encoder (used for optional L3
+/// multimodal JPEG payloads).
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    let mut chunks = input.chunks_exact(3);
+    for chunk in &mut chunks {
+        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    let rem = chunks.remainder();
+    match rem.len() {
+        1 => {
+            let n = (rem[0] as u32) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        2 => {
+            let n = ((rem[0] as u32) << 16) | ((rem[1] as u32) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dhash_is_deterministic_and_separates_distinct_images() {
+        // Horizontal gradient (left bright -> right dark)
+        let w = 36usize;
+        let h = 32usize;
+        let mut grad_lr = vec![0u8; w * h * 4];
+        let mut grad_rl = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                let v_lr = (255 - (x * 255 / (w - 1))) as u8;
+                let v_rl = (x * 255 / (w - 1)) as u8;
+                grad_lr[off..off + 4].copy_from_slice(&[v_lr, v_lr, v_lr, 255]);
+                grad_rl[off..off + 4].copy_from_slice(&[v_rl, v_rl, v_rl, 255]);
+            }
+        }
+        let h1 = compute_dhash_64(&grad_lr, w, h, true);
+        let h2 = compute_dhash_64(&grad_lr, w, h, true);
+        let h_opp = compute_dhash_64(&grad_rl, w, h, true);
+
+        assert_eq!(hamming_distance_64(h1, h2), 0);
+        assert!(hamming_distance_64(h1, h_opp) >= 32);
+
+        // Minor 1-pixel perturbation keeps Hamming distance <= threshold
+        let mut tweaked = grad_lr.clone();
+        tweaked[0] = 200;
+        let h_tweaked = compute_dhash_64(&tweaked, w, h, true);
+        assert!(hamming_distance_64(h1, h_tweaked) <= PHASH_SIMILARITY_THRESHOLD);
+    }
+
+    #[test]
+    fn ocr_extractor_filters_noise_drops_secrets_and_keeps_terms() {
+        let lines = vec![
+            "File Edit View Window Help 12:34 2026-12-27 98%".to_string(),
+            "https://example.com/secret/path".to_string(),
+            "ContextCollector and ScreenCaptureKit in 飞书文档".to_string(),
+            "token sk-1234567890abcdefghijklmnop".to_string(),
+            "user@Example.com foo=BarBaz api.internal.corp".to_string(),
+        ];
+        let terms = extract_ocr_vocabulary_terms(&lines).expect("should not drop all");
+        assert!(terms.contains(&"ContextCollector".to_string()));
+        assert!(terms.contains(&"ScreenCaptureKit".to_string()));
+        assert!(terms.contains(&"飞书文档".to_string()));
+        assert!(!terms
+            .iter()
+            .any(|t| t == "File" || t == "12:34" || t == "98%"));
+        assert!(!terms
+            .iter()
+            .any(|t| t.contains("sk-") || t.contains('@') || t.contains('=') || t.contains('.')));
+    }
+
+    #[test]
+    fn ocr_extractor_drops_all_when_private_key_is_on_screen() {
+        let lines = vec![
+            "ContextCollector".to_string(),
+            "-----BEGIN RSA PRIVATE KEY-----".to_string(),
+            "MIIEpAIBAAKCAQEA...".to_string(),
+        ];
+        assert!(extract_ocr_vocabulary_terms(&lines).is_none());
+    }
+
+    #[test]
+    fn downscale_and_base64_work_correctly() {
+        let src = vec![42u8; 200 * 100 * 4];
+        let (dst, dw, dh) = downscale_4bpp_max_edge(&src, 200, 100, 100).unwrap();
+        assert_eq!((dw, dh), (100, 50));
+        assert_eq!(dst.len(), 100 * 50 * 4);
+
+        assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
+        assert_eq!(encode_base64(b"hi"), "aGk=");
+        assert_eq!(encode_base64(b"abc"), "YWJj");
+    }
+}
