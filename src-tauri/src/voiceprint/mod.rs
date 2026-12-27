@@ -6,6 +6,7 @@
 pub mod embedder;
 pub mod gate;
 pub mod profile;
+pub mod stream_gate;
 
 use std::fs::{self, File};
 use std::io::Write;
@@ -20,7 +21,8 @@ use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use specta::Type;
-use tauri::{AppHandle, Emitter};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::settings::{AppSettings, ModelUnloadTimeout};
 
@@ -36,6 +38,7 @@ pub use gate::{
 pub use profile::{
     validate_enrollment_audio, EnrollmentQuality, VoiceprintProfile, RECOMMENDED_ENROLLMENT_SAMPLES,
 };
+pub use stream_gate::{ApplyScoreAction, PreStreamCheckJob, PreviewGateState, StreamGateSession};
 
 const MODEL_SUBDIR: &str = "models/voiceprint";
 const PROFILE_FILENAME: &str = "voiceprint_profile.json";
@@ -89,6 +92,8 @@ pub struct VoiceprintManager {
     downloading: AtomicBool,
     download_cancelled: AtomicBool,
     last_activity_ms: AtomicU64,
+    stream_gate: Mutex<StreamGateSession>,
+    stream_gate_pending: AtomicBool,
 }
 
 impl VoiceprintManager {
@@ -114,6 +119,8 @@ impl VoiceprintManager {
             downloading: AtomicBool::new(false),
             download_cancelled: AtomicBool::new(false),
             last_activity_ms: AtomicU64::new(0),
+            stream_gate: Mutex::new(StreamGateSession::default()),
+            stream_gate_pending: AtomicBool::new(false),
         }
     }
 
@@ -494,6 +501,201 @@ impl VoiceprintManager {
             Err(e) => {
                 warn!("Voiceprint verification error; failing open: {e}");
                 VoiceprintOutcome::skipped(pcm_16k.len())
+            }
+        }
+    }
+
+    /// Initialize the speculative pre-stream preview gate when a streaming ASR
+    /// session starts. Immediately opens the gate if voiceprint is disabled,
+    /// out of scope, unready, or within the 4.5s confirmed speaker-lock window.
+    pub fn begin_stream_gate(&self, settings: &AppSettings, worker_id: u64, is_hands_free: bool) {
+        let should_gate = settings.voiceprint_enabled
+            && (settings.voiceprint_scope != VoiceprintScope::HandsFreeOnly || is_hands_free)
+            && self.is_model_downloaded()
+            && self
+                .profile
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|p| !p.samples.is_empty())
+            && !self
+                .lock_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_locked(Instant::now());
+
+        let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.begin(
+            should_gate,
+            worker_id,
+            settings.voiceprint_sensitivity,
+            is_hands_free,
+        );
+        self.stream_gate_pending
+            .store(should_gate, Ordering::Release);
+    }
+
+    /// Close the preview gate as `Rejected` (sticky until the next stream starts
+    /// or `reset_stream_gate` runs) so trailing decodes from a cancelling worker
+    /// cannot flash text on the overlay.
+    pub fn cancel_stream_gate(&self) {
+        let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.cancel();
+        self.stream_gate_pending.store(false, Ordering::Release);
+    }
+
+    /// Reset the preview gate to `Open` when finalizing a live stream.
+    pub fn reset_stream_gate(&self) {
+        let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.reset_open();
+        self.stream_gate_pending.store(false, Ordering::Release);
+    }
+
+    /// Serialize preview gating and emission under `stream_gate` so a newly
+    /// approved held snapshot can never race with or overwrite a newer live
+    /// emission or leak after cancellation.
+    pub fn emit_gated_preview_text(&self, app: &AppHandle, committed: &str, tentative: &str) {
+        let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if gate.intercept_preview(committed, tentative) {
+            crate::managers::transcription::emit_stream_text_unconditional(
+                app, committed, tentative,
+            );
+        }
+    }
+
+    /// Feed live 16 kHz VAD-accepted speech frames into the pre-stream gate.
+    /// Lock-free single atomic load when no pre-stream verification is pending.
+    pub fn feed_stream_audio(self: &Arc<Self>, app: &AppHandle, frame: &[f32]) {
+        if !self.stream_gate_pending.load(Ordering::Acquire) {
+            return;
+        }
+        let job = {
+            let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+            gate.push_audio(frame)
+        };
+        if let Some(job) = job {
+            let vp = Arc::clone(self);
+            let app_clone = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                Self::run_pre_stream_check(vp, app_clone, job);
+            });
+        }
+    }
+
+    fn run_pre_stream_check(vp: Arc<Self>, app: AppHandle, mut job: PreStreamCheckJob) {
+        loop {
+            let profile = {
+                let guard = vp.profile.read().unwrap_or_else(|e| e.into_inner());
+                match guard.as_ref() {
+                    Some(p) if !p.samples.is_empty() => p.clone(),
+                    _ => {
+                        let mut gate = vp.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+                        vp.stream_gate_pending.store(false, Ordering::Release);
+                        if let Some(Some((c, t))) = gate.fail_open(job.session_id) {
+                            crate::managers::transcription::emit_stream_text_unconditional(
+                                &app, &c, &t,
+                            );
+                        }
+                        return;
+                    }
+                }
+            };
+
+            let started = Instant::now();
+            let score_res = (|| -> Result<f32> {
+                let mut emb_guard = vp.embedder.lock().unwrap_or_else(|e| e.into_inner());
+                let embedder = vp.ensure_embedder_loaded(&mut emb_guard)?;
+                let emb = embedder.embed(&job.pcm)?;
+                Ok(profile.score_embedding(&emb))
+            })();
+
+            match score_res {
+                Ok(score) if score.is_finite() => {
+                    let infer_ms = started.elapsed().as_millis();
+                    let next_or_cancel = {
+                        let mut gate = vp.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+                        let action = gate.apply_score(job.session_id, job.stage, score);
+                        let still_pending = matches!(
+                            action,
+                            ApplyScoreAction::WaitForStage2 | ApplyScoreAction::RunStage2Now(_)
+                        );
+                        vp.stream_gate_pending
+                            .store(still_pending, Ordering::Release);
+
+                        match action {
+                            ApplyScoreAction::Ignore => None,
+                            ApplyScoreAction::Approved(pending) => {
+                                info!(
+                                    "Pre-stream voiceprint {:?} approved preview (score={:.3}, infer={}ms)",
+                                    job.stage, score, infer_ms
+                                );
+                                if let Some((c, t)) = pending {
+                                    crate::managers::transcription::emit_stream_text_unconditional(
+                                        &app, &c, &t,
+                                    );
+                                }
+                                None
+                            }
+                            ApplyScoreAction::WaitForStage2 => {
+                                info!(
+                                    "Pre-stream voiceprint {:?} in gray zone (score={:.3}, infer={}ms); waiting for Stage 2",
+                                    job.stage, score, infer_ms
+                                );
+                                None
+                            }
+                            ApplyScoreAction::RunStage2Now(next_job) => {
+                                info!(
+                                    "Pre-stream voiceprint {:?} in gray zone (score={:.3}, infer={}ms); running Stage 2 immediately",
+                                    job.stage, score, infer_ms
+                                );
+                                Some(Ok(next_job))
+                            }
+                            ApplyScoreAction::Rejected { worker_id } => {
+                                info!(
+                                    "Pre-stream voiceprint {:?} rejected preview & cancelled stream (score={:.3}, infer={}ms)",
+                                    job.stage, score, infer_ms
+                                );
+                                Some(Err(worker_id))
+                            }
+                        }
+                    };
+
+                    match next_or_cancel {
+                        None => return,
+                        Some(Ok(next_job)) => {
+                            job = next_job;
+                            continue;
+                        }
+                        Some(Err(worker_id)) => {
+                            if let Some(tm) = app.try_state::<Arc<crate::managers::transcription::TranscriptionManager>>() {
+                                tm.cancel_stream_if_worker(worker_id);
+                            }
+                            return;
+                        }
+                    }
+                }
+                Ok(_) => {
+                    warn!("Pre-stream voiceprint produced non-finite score; failing open");
+                    let mut gate = vp.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+                    vp.stream_gate_pending.store(false, Ordering::Release);
+                    if let Some(Some((c, t))) = gate.fail_open(job.session_id) {
+                        crate::managers::transcription::emit_stream_text_unconditional(
+                            &app, &c, &t,
+                        );
+                    }
+                    return;
+                }
+                Err(e) => {
+                    warn!("Pre-stream voiceprint check failed; failing open: {e}");
+                    let mut gate = vp.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
+                    vp.stream_gate_pending.store(false, Ordering::Release);
+                    if let Some(Some((c, t))) = gate.fail_open(job.session_id) {
+                        crate::managers::transcription::emit_stream_text_unconditional(
+                            &app, &c, &t,
+                        );
+                    }
+                    return;
+                }
             }
         }
     }

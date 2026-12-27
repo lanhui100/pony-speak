@@ -636,7 +636,23 @@ impl AudioRecordingManager {
             let app_handle = app.clone();
             Arc::new(move |levels| utils::emit_levels(&app_handle, &levels))
         };
-        let on_audio: AudioFrameCallback = Arc::new(move |frame| stream_router.feed(frame));
+        let on_audio: AudioFrameCallback = {
+            let app_handle = app.clone();
+            let vp_cache: std::sync::OnceLock<Arc<crate::voiceprint::VoiceprintManager>> =
+                std::sync::OnceLock::new();
+            Arc::new(move |frame| {
+                stream_router.feed(frame);
+                if let Some(vp) = vp_cache.get() {
+                    vp.feed_stream_audio(&app_handle, frame);
+                } else if let Some(vp) =
+                    app_handle.try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+                {
+                    let vp = Arc::clone(&vp);
+                    let _ = vp_cache.set(Arc::clone(&vp));
+                    vp.feed_stream_audio(&app_handle, frame);
+                }
+            })
+        };
 
         let manager = Self {
             state: Arc::new(Mutex::new(RecordingState::Idle)),
