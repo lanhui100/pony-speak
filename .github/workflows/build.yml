@@ -355,6 +355,11 @@ jobs:
       - name: Pre-build and locate transcribe-cpp backend libs (Linux)
         if: contains(inputs.platform, 'ubuntu')
         shell: bash
+        env:
+          # Keep compile-time OTLP settings aligned with the Tauri build step below.
+          PONY_OTEL_BUILD_TOKEN: ${{ inputs.release-id != '' && secrets.PONY_OTEL_BUILD_TOKEN || '' }}
+          PONY_OTEL_BUILD_ENDPOINT: ${{ inputs.release-id != '' && secrets.PONY_OTEL_BUILD_ENDPOINT || '' }}
+          PONY_OTEL_ENVIRONMENT: ${{ inputs.release-id != '' && 'production' || 'development' }}
         run: |
           set -euo pipefail
           PROFILE="${{ steps.build-profile.outputs.profile }}"
