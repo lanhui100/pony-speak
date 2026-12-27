@@ -305,6 +305,24 @@ fn capture_utterance_session(
     }
 }
 
+/// Prefer the foreground window captured when recording stopped (so switching
+/// windows or monitors during dictation naturally targets the new window and
+/// refreshes LLM style hints), falling back to the start window if stop
+/// occurred while Pony Speak itself was focused or no window was detected.
+#[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code))]
+fn resolve_target_window(
+    start_window: crate::active_app::ActiveWindowContext,
+    stop_window: crate::active_app::ActiveWindowContext,
+) -> crate::active_app::ActiveWindowContext {
+    if stop_window.window_handle.is_some()
+        || (start_window.window_handle.is_none() && stop_window.app_name.is_some())
+    {
+        stop_window
+    } else {
+        start_window
+    }
+}
+
 fn take_utterance_session_for_binding(binding_id: &str) -> UtteranceSession {
     let session_id = ACTIVE_BINDING_SESSIONS
         .lock()
@@ -1183,12 +1201,29 @@ impl ShortcutAction for TranscribeAction {
         let post_process = self.post_process;
         let cancel_generation = rm.cancel_generation();
         let mut utterance_session = take_utterance_session_for_binding(&binding_id);
-        let captured_active_app = utterance_session.window.app_name.clone();
-        let captured_window_handle = utterance_session.window.window_handle;
-        let captured_app_category = utterance_session.window.category();
+        let start_category = utterance_session.window.category();
+        let start_window_handle = utterance_session.window.window_handle;
+        #[cfg(not(target_os = "macos"))]
+        let target_window = resolve_target_window(
+            utterance_session.window,
+            crate::active_app::capture_active_window(),
+        );
+        #[cfg(target_os = "macos")]
+        let target_window = utterance_session.window;
+        let captured_active_app = target_window.app_name.clone();
+        let captured_window_handle = target_window.window_handle;
+        let captured_app_category = target_window.category();
+        let window_switched_during_recording = start_window_handle.is_some()
+            && captured_window_handle.is_some()
+            && captured_window_handle != start_window_handle;
         let captured_trigger_mode = utterance_session.trigger_mode;
         let captured_trace_session_id = utterance_session.trace_session_uuid.clone();
         let captured_trace = utterance_session.trace.take();
+        if captured_app_category != start_category {
+            if let Some(trace) = captured_trace.as_ref() {
+                trace.record_active_app_category(captured_app_category);
+            }
+        }
 
         tauri::async_runtime::spawn(async move {
             let _guard = FinishGuard(ah.clone(), Arc::clone(&tm));
@@ -1467,11 +1502,42 @@ impl ShortcutAction for TranscribeAction {
                                             crate::observability::PasteCommitSpan::start(
                                                 paste_trace_cx.as_ref(),
                                             );
-                                        let hwnd_matched = captured_window_handle.map(|expected| {
-                                            crate::active_app::get_foreground_window_handle()
-                                                == Some(expected)
-                                        });
-                                        let blocked_by_focus_change = hwnd_matched == Some(false);
+                                        let pre_check_hwnd =
+                                            crate::active_app::get_foreground_window_handle();
+                                        let hwnd_matched = captured_window_handle
+                                            .map(|expected| pre_check_hwnd == Some(expected));
+                                        let focus_changed = window_switched_during_recording
+                                            || hwnd_matched == Some(false);
+                                        let focus_editability = if focus_changed {
+                                            let editability =
+                                                crate::active_app::detect_foreground_focus_editability();
+                                            // Guard against TOCTOU: if foreground shifted again while
+                                            // UIA ran, do not blindly paste into the third window.
+                                            let post_check_hwnd =
+                                                crate::active_app::get_foreground_window_handle();
+                                            let effective = if post_check_hwnd != pre_check_hwnd {
+                                                info!(
+                                                    "Foreground window shifted again during editability probe; treating as non-editable"
+                                                );
+                                                crate::active_app::FocusEditability::NotEditable
+                                            } else {
+                                                editability
+                                            };
+                                            info!(
+                                                "Focus changed during/after dictation (switched_during_recording={}, hwnd_matched={:?}); editability={:?}",
+                                                window_switched_during_recording,
+                                                hwnd_matched,
+                                                effective
+                                            );
+                                            effective
+                                        } else {
+                                            crate::active_app::FocusEditability::Unknown
+                                        };
+                                        let blocked_by_focus_change =
+                                            crate::active_app::should_block_paste_on_focus_change(
+                                                focus_changed,
+                                                focus_editability,
+                                            );
 
                                         let (outcome, notice, trace_outcome_override) = if blocked_by_focus_change {
                                             info!(
@@ -2110,5 +2176,32 @@ Target:
             p.base_url = "http://localhost:11434/v1".to_string();
         }
         assert!(is_post_process_ready(&settings));
+    }
+
+    #[test]
+    fn resolve_target_window_prefers_stop_window_unless_empty() {
+        use super::resolve_target_window;
+        use crate::active_app::ActiveWindowContext;
+
+        let start = ActiveWindowContext {
+            app_name: Some("chrome".to_string()),
+            window_handle: Some(100),
+        };
+        let switched_at_stop = ActiveWindowContext {
+            app_name: Some("Code".to_string()),
+            window_handle: Some(200),
+        };
+
+        // Switching window/monitor during recording updates target to stop window
+        assert_eq!(
+            resolve_target_window(start.clone(), switched_at_stop.clone()),
+            switched_at_stop
+        );
+
+        // If stop occurred while Pony Speak itself was focused (empty context), keep start window
+        assert_eq!(
+            resolve_target_window(start.clone(), ActiveWindowContext::default()),
+            start
+        );
     }
 }

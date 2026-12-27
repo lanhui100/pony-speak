@@ -265,6 +265,341 @@ pub fn get_active_app_name() -> Option<String> {
     None
 }
 
+/// Returns `true` for dedicated terminal emulators whose primary viewport
+/// always accepts text input even when GPU-rendered (no Win32 caret or UIA
+/// text patterns, e.g. Alacritty, WezTerm, mintty, Warp).
+pub fn is_terminal_app(app_name: Option<&str>) -> bool {
+    let Some(name) = app_name else {
+        return false;
+    };
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "windowsterminal"
+            | "wt"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
+            | "alacritty"
+            | "wezterm"
+            | "wezterm-gui"
+            | "mintty"
+            | "warp"
+    )
+}
+
+/// Whether the currently focused UI element in the foreground window accepts
+/// direct text input (editable UI Automation control or active Win32 caret).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusEditability {
+    /// Confirmed editable text input.
+    Editable,
+    /// Confirmed non-editable (e.g. desktop, read-only document, button, explorer list).
+    NotEditable,
+    /// Could not determine reliably (non-Windows platform, OS query error, or timeout).
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub(crate) enum UiaControlKind {
+    Edit,
+    ComboBox,
+    Document,
+    Text,
+    CustomOrPane,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub(crate) struct UiaFocusSignals {
+    pub is_enabled: bool,
+    pub control_kind: UiaControlKind,
+    /// `Some(true)` if ValuePattern is supported and read-only,
+    /// `Some(false)` if ValuePattern is supported and writable,
+    /// `None` if ValuePattern is not supported.
+    pub value_read_only: Option<bool>,
+    pub has_text_edit_pattern: bool,
+    pub has_text_pattern: bool,
+    pub has_active_caret: bool,
+    pub app_category: ActiveAppCategory,
+    pub is_terminal: bool,
+}
+
+/// Pure classifier for Windows UI Automation + caret focus signals.
+#[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+pub(crate) fn classify_uia_focus_editability(signals: UiaFocusSignals) -> FocusEditability {
+    if !signals.is_enabled {
+        return FocusEditability::NotEditable;
+    }
+
+    // Explicit read-only ValuePattern always wins (prevents ES_READONLY caret false positives).
+    if signals.value_read_only == Some(true) {
+        return FocusEditability::NotEditable;
+    }
+
+    match signals.control_kind {
+        UiaControlKind::Edit => FocusEditability::Editable,
+        UiaControlKind::ComboBox => {
+            if signals.value_read_only == Some(false)
+                || signals.has_text_edit_pattern
+                || signals.has_active_caret
+            {
+                FocusEditability::Editable
+            } else {
+                FocusEditability::NotEditable
+            }
+        }
+        UiaControlKind::Document => {
+            if signals.value_read_only == Some(false) || signals.has_text_edit_pattern {
+                FocusEditability::Editable
+            } else if signals.has_text_pattern
+                && matches!(
+                    signals.app_category,
+                    ActiveAppCategory::Ide | ActiveAppCategory::Docs | ActiveAppCategory::Chat
+                )
+            {
+                // Rich desktop editors (VS Code, Word, Electron chat) often
+                // expose Document + TextPattern without ValuePattern.
+                FocusEditability::Editable
+            } else if signals.is_terminal {
+                FocusEditability::Editable
+            } else {
+                FocusEditability::NotEditable
+            }
+        }
+        UiaControlKind::Text => {
+            // Windows Terminal's TermControl reports UIA_TextControlTypeId + TextPattern
+            // (and never ValuePattern). Keep static Text labels in Browser/Explorer blocked.
+            if (signals.has_text_pattern && signals.app_category == ActiveAppCategory::Ide)
+                || signals.is_terminal
+            {
+                FocusEditability::Editable
+            } else {
+                FocusEditability::NotEditable
+            }
+        }
+        UiaControlKind::CustomOrPane => {
+            if signals.value_read_only == Some(false)
+                || signals.has_text_edit_pattern
+                || signals.has_active_caret
+                || signals.is_terminal
+            {
+                FocusEditability::Editable
+            } else {
+                FocusEditability::NotEditable
+            }
+        }
+        UiaControlKind::Other => {
+            if signals.is_terminal && !signals.has_text_pattern && signals.value_read_only.is_none()
+            {
+                // GPU-rendered terminals (Alacritty, WezTerm, Warp) expose a bare Window control.
+                FocusEditability::Editable
+            } else {
+                FocusEditability::NotEditable
+            }
+        }
+    }
+}
+
+/// Decide whether focus-change protection should fall back to clipboard-only copy.
+///
+/// - When the foreground window did not change (neither during recording nor
+///   after stop), always paste directly.
+/// - When the foreground window changed at any point (during recording or
+///   during post-stop transcription/polishing), allow direct paste if the new
+///   focused control is confirmed editable; otherwise fall back to clipboard
+///   copy so we never blindly paste into desktop, File Explorer, or read-only surfaces.
+pub fn should_block_paste_on_focus_change(
+    focus_changed: bool,
+    focus_editability: FocusEditability,
+) -> bool {
+    focus_changed && focus_editability != FocusEditability::Editable
+}
+
+/// Probe Win32 `GetGUIThreadInfo` for a visible, non-empty caret in `hwnd`'s thread.
+#[cfg(target_os = "windows")]
+fn has_active_win32_caret(hwnd: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO, GUI_CARETBLINKING,
+    };
+
+    unsafe {
+        if hwnd.is_invalid() {
+            return false;
+        }
+        let thread_id = GetWindowThreadProcessId(hwnd, None);
+        if thread_id == 0 {
+            return false;
+        }
+        let mut gui_info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(thread_id, &mut gui_info).is_ok()
+            && !gui_info.hwndCaret.is_invalid()
+            && (gui_info.rcCaret.right > gui_info.rcCaret.left
+                || gui_info.rcCaret.bottom > gui_info.rcCaret.top)
+        {
+            // Require either active blinking or a valid focused caret rect.
+            let _ = GUI_CARETBLINKING;
+            return true;
+        }
+        false
+    }
+}
+
+/// Detect whether the currently focused UI element in the foreground window
+/// accepts text input.
+///
+/// Runs UI Automation on a dedicated, bounded-timeout (250ms) MTA worker thread
+/// so a hung foreground application can never stall the paste pipeline or conflict
+/// with STA apartments. Falls back to Win32 `GetGUIThreadInfo` caret detection
+/// only when UIA fails or times out.
+#[cfg(target_os = "windows")]
+pub fn detect_foreground_focus_editability() -> FocusEditability {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationTextEditPattern, IUIAutomationTextPattern,
+        IUIAutomationValuePattern, UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId,
+        UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_PaneControlTypeId,
+        UIA_TextControlTypeId, UIA_TextEditPatternId, UIA_TextPatternId, UIA_ValuePatternId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    const UIA_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
+    // Snapshot foreground app & caret once before spawning the bounded UIA probe.
+    let active_ctx = capture_active_window();
+    // If Pony Speak itself is focused, never treat it as an external editable target.
+    if active_ctx.window_handle.is_none() && active_ctx.app_name.is_none() {
+        return FocusEditability::NotEditable;
+    }
+    let app_category = active_ctx.category();
+    let is_terminal = is_terminal_app(active_ctx.app_name.as_deref());
+    let has_active_caret = unsafe { has_active_win32_caret(GetForegroundWindow()) };
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    let spawn_res = std::thread::Builder::new()
+        .name("uia-focus-probe".into())
+        .spawn(move || {
+            struct ComGuard(bool);
+            impl Drop for ComGuard {
+                fn drop(&mut self) {
+                    if self.0 {
+                        unsafe {
+                            CoUninitialize();
+                        }
+                    }
+                }
+            }
+
+            let result = unsafe {
+                let co_init_hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+                if co_init_hr.is_err() {
+                    log::debug!("UIA CoInitializeEx failed: {:?}", co_init_hr);
+                    return;
+                }
+                let _com_guard = ComGuard(true);
+
+                let automation: IUIAutomation =
+                    match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            log::debug!("UIA CoCreateInstance failed: {e}");
+                            return;
+                        }
+                    };
+
+                let element = match automation.GetFocusedElement() {
+                    Ok(el) => el,
+                    Err(e) => {
+                        log::debug!("UIA GetFocusedElement failed: {e}");
+                        return;
+                    }
+                };
+
+                let is_enabled = element
+                    .CurrentIsEnabled()
+                    .map(|b| b.as_bool())
+                    .unwrap_or(true);
+
+                let control_type = match element.CurrentControlType() {
+                    Ok(ct) => ct,
+                    Err(e) => {
+                        log::debug!("UIA CurrentControlType failed: {e}");
+                        return;
+                    }
+                };
+
+                let control_kind = if control_type == UIA_EditControlTypeId {
+                    UiaControlKind::Edit
+                } else if control_type == UIA_ComboBoxControlTypeId {
+                    UiaControlKind::ComboBox
+                } else if control_type == UIA_DocumentControlTypeId {
+                    UiaControlKind::Document
+                } else if control_type == UIA_TextControlTypeId {
+                    UiaControlKind::Text
+                } else if control_type == UIA_CustomControlTypeId
+                    || control_type == UIA_PaneControlTypeId
+                {
+                    UiaControlKind::CustomOrPane
+                } else {
+                    UiaControlKind::Other
+                };
+
+                let value_read_only = element
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .ok()
+                    .and_then(|pattern| pattern.CurrentIsReadOnly().ok())
+                    .map(|b| b.as_bool());
+
+                let has_text_edit_pattern = element
+                    .GetCurrentPatternAs::<IUIAutomationTextEditPattern>(UIA_TextEditPatternId)
+                    .is_ok();
+                let has_text_pattern = element
+                    .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .is_ok();
+
+                classify_uia_focus_editability(UiaFocusSignals {
+                    is_enabled,
+                    control_kind,
+                    value_read_only,
+                    has_text_edit_pattern,
+                    has_text_pattern,
+                    has_active_caret,
+                    app_category,
+                    is_terminal,
+                })
+            };
+            let _ = tx.send(result);
+        });
+
+    if spawn_res.is_ok() {
+        if let Ok(editability) = rx.recv_timeout(UIA_PROBE_TIMEOUT) {
+            return editability;
+        }
+        log::debug!("UIA focus editability probe timed out or failed; using fallback");
+    }
+
+    // Fallback when UIA is unavailable or timed out.
+    if has_active_caret || is_terminal {
+        FocusEditability::Editable
+    } else {
+        FocusEditability::Unknown
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_foreground_focus_editability() -> FocusEditability {
+    FocusEditability::Unknown
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -331,5 +666,228 @@ mod tests {
         assert!(super::is_self_app_name("Pony Speak"));
         assert!(super::is_self_app_name("pony-speak"));
         assert_eq!(extract_app_name_from_path(r"C:\Apps\pony-speak.exe"), None);
+    }
+
+    #[test]
+    fn classifies_uia_editable_and_non_editable_controls() {
+        use super::{
+            classify_uia_focus_editability, FocusEditability, UiaControlKind, UiaFocusSignals,
+        };
+
+        // Standard writable edit control
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Edit,
+                value_read_only: Some(false),
+                has_text_edit_pattern: false,
+                has_text_pattern: true,
+                has_active_caret: true,
+                app_category: ActiveAppCategory::Browser,
+                is_terminal: false,
+            }),
+            FocusEditability::Editable
+        );
+
+        // Read-only edit control with caret still blocked (ES_READONLY protection)
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Edit,
+                value_read_only: Some(true),
+                has_text_edit_pattern: false,
+                has_text_pattern: true,
+                has_active_caret: true,
+                app_category: ActiveAppCategory::Browser,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+
+        // Read-only browser document (clicked webpage background)
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Document,
+                value_read_only: None,
+                has_text_edit_pattern: false,
+                has_text_pattern: true,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Browser,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+
+        // Browser contenteditable document with TextEditPattern
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Document,
+                value_read_only: None,
+                has_text_edit_pattern: true,
+                has_text_pattern: true,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Browser,
+                is_terminal: false,
+            }),
+            FocusEditability::Editable
+        );
+
+        // Windows Terminal TermControl (UIA_TextControlTypeId + TextPattern)
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Text,
+                value_read_only: None,
+                has_text_edit_pattern: false,
+                has_text_pattern: true,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Ide,
+                is_terminal: true,
+            }),
+            FocusEditability::Editable
+        );
+
+        // Static Text label in Browser/Explorer remains NotEditable
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Text,
+                value_read_only: None,
+                has_text_edit_pattern: false,
+                has_text_pattern: true,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Browser,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+
+        // GPU-rendered terminal (Alacritty / WezTerm) exposing bare Window control
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Other,
+                value_read_only: None,
+                has_text_edit_pattern: false,
+                has_text_pattern: false,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Ide,
+                is_terminal: true,
+            }),
+            FocusEditability::Editable
+        );
+
+        // Editable ComboBox (e.g. browser address bar) vs dropdown-only ComboBox
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::ComboBox,
+                value_read_only: Some(false),
+                has_text_edit_pattern: false,
+                has_text_pattern: false,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Browser,
+                is_terminal: false,
+            }),
+            FocusEditability::Editable
+        );
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::ComboBox,
+                value_read_only: Some(true),
+                has_text_edit_pattern: false,
+                has_text_pattern: false,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Other,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+
+        // Custom/Pane input with active caret or TextEditPattern vs plain container pane
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::CustomOrPane,
+                value_read_only: None,
+                has_text_edit_pattern: false,
+                has_text_pattern: false,
+                has_active_caret: true,
+                app_category: ActiveAppCategory::Chat,
+                is_terminal: false,
+            }),
+            FocusEditability::Editable
+        );
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::CustomOrPane,
+                value_read_only: None,
+                has_text_edit_pattern: false,
+                has_text_pattern: false,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Other,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+
+        // Non-editable controls (button / desktop list item) and disabled edit
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: true,
+                control_kind: UiaControlKind::Other,
+                value_read_only: Some(false),
+                has_text_edit_pattern: false,
+                has_text_pattern: false,
+                has_active_caret: false,
+                app_category: ActiveAppCategory::Other,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+        assert_eq!(
+            classify_uia_focus_editability(UiaFocusSignals {
+                is_enabled: false,
+                control_kind: UiaControlKind::Edit,
+                value_read_only: Some(false),
+                has_text_edit_pattern: true,
+                has_text_pattern: true,
+                has_active_caret: true,
+                app_category: ActiveAppCategory::Chat,
+                is_terminal: false,
+            }),
+            FocusEditability::NotEditable
+        );
+    }
+
+    #[test]
+    fn focus_change_blocks_only_when_switched_to_non_editable_target() {
+        use super::{should_block_paste_on_focus_change, FocusEditability};
+
+        // Unchanged window never blocks
+        assert!(!should_block_paste_on_focus_change(
+            false,
+            FocusEditability::NotEditable
+        ));
+
+        // Switched window + editable input -> paste directly
+        assert!(!should_block_paste_on_focus_change(
+            true,
+            FocusEditability::Editable
+        ));
+
+        // Switched window + non-editable or unknown -> fall back to clipboard
+        assert!(should_block_paste_on_focus_change(
+            true,
+            FocusEditability::NotEditable
+        ));
+        assert!(should_block_paste_on_focus_change(
+            true,
+            FocusEditability::Unknown
+        ));
     }
 }
