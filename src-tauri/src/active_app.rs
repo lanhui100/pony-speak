@@ -34,17 +34,43 @@ impl ActiveAppCategory {
 /// Snapshot of the foreground desktop window captured when an utterance begins.
 /// Bound to each utterance so rapid window switches or overlapping async
 /// post-processing never clobber context or paste into the wrong window.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ActiveWindowContext {
     pub app_name: Option<String>,
+    /// Foreground window title (e.g. Windows `GetWindowTextW`). Used strictly
+    /// locally to refine browser scene classification and never logged,
+    /// injected verbatim into prompts, or sent to telemetry.
+    pub window_title: Option<String>,
     /// Platform foreground window handle (Windows `HWND` as `isize`, `None` on
     /// platforms that do not expose a comparable handle).
     pub window_handle: Option<isize>,
 }
 
+impl std::fmt::Debug for ActiveWindowContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_title = self
+            .window_title
+            .as_ref()
+            .map(|t| format!("<redacted len={}>", t.chars().count()));
+        f.debug_struct("ActiveWindowContext")
+            .field("app_name", &self.app_name)
+            .field("window_title", &redacted_title)
+            .field("window_handle", &self.window_handle)
+            .finish()
+    }
+}
+
 impl ActiveWindowContext {
+    /// Coarse process-level category used by UIA focus-editability checks.
     pub fn category(&self) -> ActiveAppCategory {
         classify_app_category(self.app_name.as_deref())
+    }
+
+    /// Scene category used for LLM polishing and telemetry. Refines `Browser`
+    /// using local tab title keywords while keeping process-level `category()`
+    /// unchanged for focus-editability safety.
+    pub fn polish_category(&self) -> ActiveAppCategory {
+        classify_window_category(self.app_name.as_deref(), self.window_title.as_deref())
     }
 }
 
@@ -123,21 +149,153 @@ pub fn classify_app_category(app_name: Option<&str>) -> ActiveAppCategory {
     }
 }
 
-/// Map a foreground application name to a concise style hint for LLM
-/// post-processing.
-pub fn infer_app_style_hint(app_name: &str) -> Option<&'static str> {
-    match classify_app_category(Some(app_name)) {
+fn contains_ascii_word(haystack: &str, word: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let wlen = word.len();
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(word) {
+        let abs = start + pos;
+        let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
+        let after = abs + wlen;
+        let after_ok = after == bytes.len() || !bytes[after].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = abs + wlen;
+    }
+    false
+}
+
+/// Classify a browser window/tab title locally into a coarse scene category.
+/// Check document/mail keywords before generic chat names (e.g. "飞书文档" -> Docs).
+pub fn classify_browser_title(title: &str) -> ActiveAppCategory {
+    let lower = title.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return ActiveAppCategory::Browser;
+    }
+
+    if lower.contains("google docs")
+        || lower.contains("飞书云文档")
+        || lower.contains("飞书文档")
+        || lower.contains("飞书多维表格")
+        || lower.contains("feishu docs")
+        || lower.contains("lark docs")
+        || lower.contains("notion")
+        || lower.contains("confluence")
+        || lower.contains("yuque")
+        || lower.contains("语雀")
+        || lower.contains("腾讯文档")
+        || lower.contains("石墨文档")
+        || lower.contains("overleaf")
+        || lower.contains("dropbox paper")
+    {
+        return ActiveAppCategory::Docs;
+    }
+
+    if lower.contains("gmail")
+        || lower.contains("outlook")
+        || lower.contains("proton mail")
+        || lower.contains("fastmail")
+        || lower.contains("qq邮箱")
+        || lower.contains("网易邮箱")
+        || lower.contains("163邮箱")
+        || lower.contains("126邮箱")
+        || lower.contains("foxmail")
+        || lower.contains("收件箱")
+        || lower.contains(" - mail")
+    {
+        return ActiveAppCategory::Email;
+    }
+
+    if lower.contains("微信")
+        || lower.contains("wechat")
+        || lower.contains("飞书")
+        || lower.contains("feishu")
+        || lower.contains("larksuite")
+        || contains_ascii_word(&lower, "lark")
+        || lower.contains("钉钉")
+        || lower.contains("dingtalk")
+        || lower.contains("slack")
+        || lower.contains("discord")
+        || lower.contains("telegram")
+        || lower.contains("whatsapp")
+        || lower.contains("microsoft teams")
+        || lower.contains("messenger")
+    {
+        return ActiveAppCategory::Chat;
+    }
+
+    if lower.contains("github")
+        || lower.contains("gitlab")
+        || lower.contains("bitbucket")
+        || lower.contains("stack overflow")
+        || lower.contains("chatgpt")
+        || lower.contains("claude")
+        || lower.contains("gemini")
+        || lower.contains("deepseek")
+        || lower.contains("perplexity")
+        || lower.contains("jupyter")
+        || lower.contains("colab")
+        || lower.contains("codespaces")
+        || lower.contains("langfuse")
+        || lower.contains("grafana")
+        || lower.contains(" - linear")
+        || lower.contains("linear.app")
+        || lower.contains("jira")
+        || lower.contains("vscode")
+        || lower.contains("visual studio code")
+    {
+        return ActiveAppCategory::Ide;
+    }
+
+    ActiveAppCategory::Browser
+}
+
+/// Classify a foreground window into a coarse scene category, refining browser
+/// tabs with local title keywords when available.
+pub fn classify_window_category(
+    app_name: Option<&str>,
+    window_title: Option<&str>,
+) -> ActiveAppCategory {
+    let base = classify_app_category(app_name);
+    if base == ActiveAppCategory::Browser {
+        window_title
+            .map(classify_browser_title)
+            .unwrap_or(ActiveAppCategory::Browser)
+    } else {
+        base
+    }
+}
+
+/// Map a coarse scene category to a concise style hint for LLM post-processing.
+pub fn style_hint_for_category(category: ActiveAppCategory) -> Option<&'static str> {
+    match category {
         ActiveAppCategory::Chat => Some(
             "当前在即时通讯聊天软件中输入：保持简短、自然、偏口语化，不必过度书面或正式，无需添加客套话。",
         ),
         ActiveAppCategory::Ide => Some(
-            "当前在代码编辑器或终端中输入：精准保留英文技术术语、API/变量名、命令与符号原样，表达简洁准确。",
+            "当前在代码编辑器、技术工具或 AI 对话中输入：精准保留英文技术术语、API/变量名、命令与符号原样，表达简洁准确。",
         ),
         ActiveAppCategory::Email | ActiveAppCategory::Docs => Some(
             "当前在邮件或文档编辑器中输入：语气偏专业、得体、书面化，注意分段与清晰的结构化表达。",
         ),
         ActiveAppCategory::Browser | ActiveAppCategory::Other => None,
     }
+}
+
+/// Map a foreground application name to a concise style hint for LLM
+/// post-processing.
+pub fn infer_app_style_hint(app_name: &str) -> Option<&'static str> {
+    style_hint_for_category(classify_app_category(Some(app_name)))
+}
+
+/// Map a foreground window (app name + optional local title) to a concise style
+/// hint for LLM post-processing without ever exposing the raw window title.
+pub fn infer_window_style_hint(
+    app_name: Option<&str>,
+    window_title: Option<&str>,
+) -> Option<&'static str> {
+    style_hint_for_category(classify_window_category(app_name, window_title))
 }
 
 /// Capture both the foreground application name and opaque window handle in a
@@ -150,7 +308,9 @@ pub fn capture_active_window() -> ActiveWindowContext {
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
+    };
 
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -162,12 +322,14 @@ pub fn capture_active_window() -> ActiveWindowContext {
         if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0 || pid == 0 {
             return ActiveWindowContext {
                 app_name: None,
+                window_title: None,
                 window_handle: Some(raw_hwnd),
             };
         }
         let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return ActiveWindowContext {
                 app_name: None,
+                window_title: None,
                 window_handle: Some(raw_hwnd),
             };
         };
@@ -184,6 +346,7 @@ pub fn capture_active_window() -> ActiveWindowContext {
         if !ok || len == 0 {
             return ActiveWindowContext {
                 app_name: None,
+                window_title: None,
                 window_handle: Some(raw_hwnd),
             };
         }
@@ -195,8 +358,20 @@ pub fn capture_active_window() -> ActiveWindowContext {
             return ActiveWindowContext::default();
         }
         let app_name = extract_app_name_from_path(&full_path);
+        let mut title_buf = [0u16; 512];
+        let title_len = GetWindowTextW(hwnd, &mut title_buf);
+        let window_title = if title_len > 0 {
+            let used = (title_len as usize).min(title_buf.len());
+            let trimmed = String::from_utf16_lossy(&title_buf[..used])
+                .trim()
+                .to_string();
+            (!trimmed.is_empty()).then_some(trimmed)
+        } else {
+            None
+        };
         ActiveWindowContext {
             app_name,
+            window_title,
             window_handle: Some(raw_hwnd),
         }
     }
@@ -222,6 +397,7 @@ pub fn get_foreground_window_handle() -> Option<isize> {
 pub fn capture_active_window() -> ActiveWindowContext {
     ActiveWindowContext {
         app_name: get_active_app_name(),
+        window_title: None,
         window_handle: None,
     }
 }
@@ -889,5 +1065,81 @@ mod tests {
             true,
             FocusEditability::Unknown
         ));
+    }
+
+    #[test]
+    fn browser_tab_titles_refine_polish_category_without_affecting_process_category() {
+        let docs_ctx = ActiveWindowContext {
+            app_name: Some("chrome".to_string()),
+            window_title: Some("Q4 规划 - 飞书云文档 - Google Chrome".to_string()),
+            window_handle: Some(1),
+        };
+        assert_eq!(docs_ctx.category(), ActiveAppCategory::Browser);
+        assert_eq!(docs_ctx.polish_category(), ActiveAppCategory::Docs);
+        assert!(infer_window_style_hint(
+            docs_ctx.app_name.as_deref(),
+            docs_ctx.window_title.as_deref()
+        )
+        .unwrap()
+        .contains("邮件或文档"));
+
+        let chat_ctx = ActiveWindowContext {
+            app_name: Some("msedge".to_string()),
+            window_title: Some("研发群 - 飞书 - Microsoft Edge".to_string()),
+            window_handle: Some(2),
+        };
+        assert_eq!(chat_ctx.category(), ActiveAppCategory::Browser);
+        assert_eq!(chat_ctx.polish_category(), ActiveAppCategory::Chat);
+
+        let mail_ctx = ActiveWindowContext {
+            app_name: Some("chrome".to_string()),
+            window_title: Some("收件箱 (3) - Gmail".to_string()),
+            window_handle: Some(3),
+        };
+        assert_eq!(mail_ctx.polish_category(), ActiveAppCategory::Email);
+
+        let tech_ctx = ActiveWindowContext {
+            app_name: Some("chrome".to_string()),
+            window_title: Some("lanhui100/pony-speak · GitHub".to_string()),
+            window_handle: Some(4),
+        };
+        assert_eq!(tech_ctx.polish_category(), ActiveAppCategory::Ide);
+
+        let ai_ctx = ActiveWindowContext {
+            app_name: Some("chrome".to_string()),
+            window_title: Some("Gemini - Google Chrome".to_string()),
+            window_handle: Some(5),
+        };
+        assert_eq!(ai_ctx.polish_category(), ActiveAppCategory::Ide);
+
+        // Avoid false positives on substrings like Clark/Skylark or Linear Algebra
+        assert_eq!(
+            classify_browser_title("Clark Kent - Wikipedia"),
+            ActiveAppCategory::Browser
+        );
+        assert_eq!(
+            classify_browser_title("Linear Algebra Notes"),
+            ActiveAppCategory::Browser
+        );
+        assert_eq!(
+            classify_browser_title("Roadmap - Feishu Docs"),
+            ActiveAppCategory::Docs
+        );
+        // Debug formatting must never leak raw window_title
+        let dbg = format!("{:?}", docs_ctx);
+        assert!(!dbg.contains("Q4 规划"));
+        assert!(dbg.contains("<redacted len="));
+
+        let generic_ctx = ActiveWindowContext {
+            app_name: Some("chrome".to_string()),
+            window_title: Some("Hacker News - Google Chrome".to_string()),
+            window_handle: Some(6),
+        };
+        assert_eq!(generic_ctx.polish_category(), ActiveAppCategory::Browser);
+        assert!(infer_window_style_hint(
+            generic_ctx.app_name.as_deref(),
+            generic_ctx.window_title.as_deref()
+        )
+        .is_none());
     }
 }
