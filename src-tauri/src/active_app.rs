@@ -441,6 +441,28 @@ pub fn get_active_app_name() -> Option<String> {
     None
 }
 
+/// Must be called on the macOS main thread (`NSWorkspace::frontmostApplication`
+/// is not thread-safe). Returns the frontmost external application's PID.
+#[cfg(target_os = "macos")]
+pub fn get_active_app_pid() -> Option<i32> {
+    use objc2_app_kit::NSWorkspace;
+
+    let workspace = NSWorkspace::sharedWorkspace();
+    let app = workspace.frontmostApplication()?;
+    if let Some(name) = app.localizedName() {
+        if is_self_app_name(&name.to_string()) {
+            return None;
+        }
+    }
+    let pid = app.processIdentifier();
+    (pid > 0).then_some(pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn get_active_app_pid() -> Option<i32> {
+    None
+}
+
 /// Returns `true` for dedicated terminal emulators whose primary viewport
 /// always accepts text input even when GPU-rendered (no Win32 caret or UIA
 /// text patterns, e.g. Alacritty, WezTerm, mintty, Warp).

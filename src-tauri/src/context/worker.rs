@@ -1,0 +1,256 @@
+//! Single resident background context worker with single-slot overwrite
+//! mailbox, generation checking, per-target circuit breaker, and cancellation
+//! token support.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+
+use super::DesktopContextSnapshot;
+use crate::active_app::ActiveWindowContext;
+
+/// Per-call timeout threshold after which a probe counts toward the circuit
+/// breaker.
+pub const WORKER_SLOW_THRESHOLD: Duration = Duration::from_millis(250);
+/// Consecutive slow/timeout probes before tripping the circuit breaker.
+pub const CIRCUIT_BREAKER_THRESHOLD: u32 = 2;
+/// Cooldown duration while the circuit breaker is open for a misbehaving HWND.
+pub const CIRCUIT_BREAKER_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// Work item submitted to the resident context worker.
+pub struct ContextRequest {
+    pub session_id: u64,
+    pub generation: u64,
+    pub window: ActiveWindowContext,
+    pub owner_pid: Option<i32>,
+    pub editor_enabled: bool,
+    pub ocr_enabled: bool,
+    pub multimodal_enabled: bool,
+    pub cancel: Arc<AtomicBool>,
+    pub reply: oneshot::Sender<Option<DesktopContextSnapshot>>,
+}
+
+struct CircuitState {
+    consecutive_slow: u32,
+    open_until: Option<Instant>,
+}
+
+struct Mailbox {
+    slot: Mutex<Option<ContextRequest>>,
+    notify: Condvar,
+}
+
+/// Resident single-thread context collector worker.
+pub struct ContextWorker {
+    mailbox: Arc<Mailbox>,
+    generation: AtomicU64,
+    circuit: Arc<Mutex<HashMap<isize, CircuitState>>>,
+}
+
+impl Default for ContextWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ContextWorker {
+    pub fn new() -> Self {
+        let mailbox = Arc::new(Mailbox {
+            slot: Mutex::new(None),
+            notify: Condvar::new(),
+        });
+        let circuit: Arc<Mutex<HashMap<isize, CircuitState>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        let mb_clone = Arc::clone(&mailbox);
+        let cb_clone = Arc::clone(&circuit);
+
+        let _ = std::thread::Builder::new()
+            .name("context-collector-worker".into())
+            .spawn(move || {
+                worker_loop(mb_clone, cb_clone);
+            });
+
+        Self {
+            mailbox,
+            generation: AtomicU64::new(0),
+            circuit,
+        }
+    }
+
+    /// Submit a non-blocking collection request. Overwrites any unconsumed
+    /// older request sitting in the single-slot mailbox so short rapid presses
+    /// never build up a backlog.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_async(
+        &self,
+        session_id: u64,
+        window: ActiveWindowContext,
+        owner_pid: Option<i32>,
+        editor_enabled: bool,
+        ocr_enabled: bool,
+        multimodal_enabled: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> oneshot::Receiver<Option<DesktopContextSnapshot>> {
+        let (tx, rx) = oneshot::channel();
+        if !editor_enabled && !ocr_enabled && !multimodal_enabled {
+            let _ = tx.send(None);
+            return rx;
+        }
+        if let Some(hwnd) = window.window_handle {
+            if self.is_circuit_open(hwnd, Instant::now()) {
+                let _ = tx.send(None);
+                return rx;
+            }
+        }
+
+        let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let req = ContextRequest {
+            session_id,
+            generation: gen,
+            window,
+            owner_pid,
+            editor_enabled,
+            ocr_enabled,
+            multimodal_enabled,
+            cancel,
+            reply: tx,
+        };
+
+        if let Ok(mut guard) = self.mailbox.slot.lock() {
+            // Overwrite any stale unconsumed request; its dropped `reply`
+            // channel immediately signals cancellation to the superseded caller.
+            *guard = Some(req);
+            self.mailbox.notify.notify_one();
+        }
+        rx
+    }
+
+    /// Check whether the circuit breaker is open for `target_key`.
+    fn is_circuit_open(&self, target_key: isize, now: Instant) -> bool {
+        let Ok(mut guard) = self.circuit.lock() else {
+            return false;
+        };
+        if let Some(state) = guard.get_mut(&target_key) {
+            if let Some(until) = state.open_until {
+                if now < until {
+                    return true;
+                }
+                state.open_until = None;
+                state.consecutive_slow = 0;
+            }
+        }
+        false
+    }
+}
+
+fn record_probe_duration(
+    circuit: &Mutex<HashMap<isize, CircuitState>>,
+    target_key: Option<isize>,
+    elapsed: Duration,
+    now: Instant,
+) {
+    let Some(key) = target_key else {
+        return;
+    };
+    let Ok(mut guard) = circuit.lock() else {
+        return;
+    };
+    if guard.len() > 64 {
+        guard.retain(|_, s| s.open_until.is_some_and(|u| now < u));
+    }
+    let entry = guard.entry(key).or_insert(CircuitState {
+        consecutive_slow: 0,
+        open_until: None,
+    });
+    if elapsed >= WORKER_SLOW_THRESHOLD {
+        entry.consecutive_slow += 1;
+        if entry.consecutive_slow >= CIRCUIT_BREAKER_THRESHOLD {
+            entry.open_until = Some(now + CIRCUIT_BREAKER_COOLDOWN);
+            log::warn!(
+                "Context collector circuit breaker tripped for target {} ({:?})",
+                key,
+                elapsed
+            );
+        }
+    } else {
+        entry.consecutive_slow = 0;
+        entry.open_until = None;
+    }
+}
+
+fn worker_loop(mailbox: Arc<Mailbox>, circuit: Arc<Mutex<HashMap<isize, CircuitState>>>) {
+    #[cfg(target_os = "windows")]
+    let mut platform_state = super::windows::WindowsWorkerState::init();
+
+    loop {
+        let req = {
+            let Ok(mut guard) = mailbox.slot.lock() else {
+                return;
+            };
+            while guard.is_none() {
+                match mailbox.notify.wait(guard) {
+                    Ok(g) => guard = g,
+                    Err(_) => return,
+                }
+            }
+            guard.take().unwrap()
+        };
+
+        if req.cancel.load(Ordering::Acquire) || req.reply.is_closed() {
+            continue;
+        }
+
+        let started = Instant::now();
+        let target_key = req
+            .window
+            .window_handle
+            .or(req.owner_pid.map(|p| p as isize));
+
+        #[cfg(target_os = "windows")]
+        let snapshot = super::windows::collect_on_worker(&mut platform_state, &req);
+
+        #[cfg(target_os = "macos")]
+        let snapshot = super::macos::collect_on_worker(&req);
+
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        let snapshot: Option<DesktopContextSnapshot> = None;
+
+        let elapsed = started.elapsed();
+        record_probe_duration(&circuit, target_key, elapsed, Instant::now());
+
+        // Drop stale or cancelled results without delivering them.
+        if req.cancel.load(Ordering::Acquire) || req.reply.is_closed() {
+            continue;
+        }
+        let _ = req.reply.send(snapshot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circuit_breaker_trips_after_two_slow_probes_and_resets_after_cooldown() {
+        let circuit = Mutex::new(HashMap::new());
+        let t0 = Instant::now();
+        record_probe_duration(&circuit, Some(42), Duration::from_millis(260), t0);
+        {
+            let guard = circuit.lock().unwrap();
+            assert!(guard.get(&42).unwrap().open_until.is_none());
+        }
+        record_probe_duration(
+            &circuit,
+            Some(42),
+            Duration::from_millis(300),
+            t0 + Duration::from_secs(1),
+        );
+        {
+            let guard = circuit.lock().unwrap();
+            assert!(guard.get(&42).unwrap().open_until.is_some());
+        }
+    }
+}

@@ -525,6 +525,16 @@ pub struct AppSettings {
     #[serde(default)]
     pub post_process_selected_prompt_id: Option<String>,
     #[serde(default)]
+    pub context_editor_enabled: bool,
+    #[serde(default = "default_context_session_memory_enabled")]
+    pub context_session_memory_enabled: bool,
+    #[serde(default)]
+    pub context_screen_ocr_enabled: bool,
+    #[serde(default)]
+    pub context_multimodal_screenshot_enabled: bool,
+    #[serde(default = "default_context_excluded_apps")]
+    pub context_excluded_apps: Vec<String>,
+    #[serde(default)]
     pub mute_while_recording: bool,
     #[serde(default)]
     pub append_trailing_space: bool,
@@ -771,6 +781,14 @@ fn default_sound_theme() -> SoundTheme {
 
 fn default_theme() -> Theme {
     Theme::System
+}
+
+fn default_context_session_memory_enabled() -> bool {
+    true
+}
+
+fn default_context_excluded_apps() -> Vec<String> {
+    crate::context::default_excluded_apps()
 }
 
 fn default_post_process_enabled() -> bool {
@@ -1207,6 +1225,11 @@ pub fn get_default_settings() -> AppSettings {
         post_process_models: default_post_process_models(),
         post_process_prompts: default_post_process_prompts(),
         post_process_selected_prompt_id: Some(DEFAULT_ZH_POLISH_PROMPT_ID.to_string()),
+        context_editor_enabled: false,
+        context_session_memory_enabled: default_context_session_memory_enabled(),
+        context_screen_ocr_enabled: false,
+        context_multimodal_screenshot_enabled: false,
+        context_excluded_apps: default_context_excluded_apps(),
         mute_while_recording: false,
         append_trailing_space: false,
         app_language: default_app_language(),
