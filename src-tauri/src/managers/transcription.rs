@@ -850,6 +850,13 @@ impl TranscriptionManager {
             warn!("start_stream lost a race with another stream worker");
             return;
         }
+        if let Some(vp) = self
+            .app_handle
+            .try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+        {
+            let settings = get_settings(&self.app_handle);
+            vp.begin_stream_gate(&settings, worker_id, crate::hands_free::is_active());
+        }
         let (rx, cancelled) = self.router.open();
         self.stream_active.store(false, Ordering::Release);
 
@@ -1005,6 +1012,12 @@ impl TranscriptionManager {
     /// queue position, not a failure (#1841), and the engine bounds the
     /// finalize itself by the audio it still has to decode.
     fn finalize_live(&self, recorded_samples: usize) -> Result<Option<RunOutcome>> {
+        if let Some(vp) = self
+            .app_handle
+            .try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+        {
+            vp.reset_stream_gate();
+        }
         let Some(route) = self.router.take() else {
             return Ok(None);
         };
@@ -1026,11 +1039,27 @@ impl TranscriptionManager {
     /// Abandon any live decode without producing text (e.g. on cancel). A
     /// chunk already decoding finishes; audio queued behind it is dropped.
     pub fn cancel_stream(&self) {
+        if let Some(vp) = self
+            .app_handle
+            .try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+        {
+            vp.cancel_stream_gate();
+        }
         if let Some(route) = self.router.take() {
             route.cancelled.store(true, Ordering::Release);
             let _ = route.tx.send(StreamCmd::Cancel);
         }
         self.stream_active.store(false, Ordering::Release);
+    }
+
+    /// Cancel the active live stream only if it still belongs to `worker_id`.
+    /// Prevents a delayed pre-stream voiceprint rejection from cancelling a
+    /// newly started utterance's stream.
+    pub fn cancel_stream_if_worker(&self, worker_id: u64) {
+        if self.active_stream_worker.load(Ordering::Acquire) != worker_id {
+            return;
+        }
+        self.cancel_stream();
     }
 
     /// Stop the transcription in progress (a batch run or stream finalize),
@@ -1532,12 +1561,24 @@ fn agreed_language(transcripts: &[Transcript]) -> Option<String> {
         .filter(|first| detected.all(|language| language.as_ref() == Some(first)))
 }
 
-fn emit_stream_text(app_handle: &AppHandle, committed: &str, tentative: &str) {
+pub(crate) fn emit_stream_text_unconditional(
+    app_handle: &AppHandle,
+    committed: &str,
+    tentative: &str,
+) {
     let _ = StreamTextEvent {
         committed: committed.to_string(),
         tentative: tentative.to_string(),
     }
     .emit(app_handle);
+}
+
+fn emit_stream_text(app_handle: &AppHandle, committed: &str, tentative: &str) {
+    if let Some(vp) = app_handle.try_state::<Arc<crate::voiceprint::VoiceprintManager>>() {
+        vp.emit_gated_preview_text(app_handle, committed, tentative);
+        return;
+    }
+    emit_stream_text_unconditional(app_handle, committed, tentative);
 }
 
 fn lock_perf(perf: &Mutex<StreamPerf>) -> MutexGuard<'_, StreamPerf> {
