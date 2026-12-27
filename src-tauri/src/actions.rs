@@ -272,7 +272,7 @@ fn capture_utterance_session(
         // NSWorkspace::frontmostApplication() must run on the macOS main thread.
         let _ = app.run_on_main_thread(move || {
             let window = crate::active_app::capture_active_window();
-            let category = window.category();
+            let category = window.polish_category();
             if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
                 if let Some(entry) = guard.get_mut(&session) {
                     entry.window = window;
@@ -290,7 +290,7 @@ fn capture_utterance_session(
         let trace = crate::observability::DictationTrace::start_with_metadata(
             &trace_session_uuid,
             trigger_mode,
-            window.category(),
+            window.polish_category(),
         );
         store_utterance_session(
             binding_id,
@@ -521,6 +521,7 @@ fn build_system_prompt(
 /// Build the legacy user prompt by substituting `${output}` and injecting context
 /// without allowing injected vocabulary, app names, or transcript content to
 /// trigger secondary placeholder expansion or break `<transcript>` boundaries.
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_legacy_prompt(
     prompt_template: &str,
     transcription: &str,
@@ -535,6 +536,42 @@ fn build_legacy_prompt(
     let safe_transcription = sanitize_transcript_tags(transcription);
     let with_context = apply_prompt_context(prompt_template, &safe_words, safe_app.as_deref());
     with_context.replace("${output}", &safe_transcription)
+}
+
+/// Build cache-friendly `(system_prompt, user_content)` messages.
+///
+/// Static instructions and `custom_words` stay in `system_prompt` so the prompt
+/// prefix remains byte-identical across turns and foreground apps (maximizing
+/// server-side prefix cache hits). Dynamic per-utterance context (coarse scene
+/// hint derived locally from app + optional browser tab title, never the raw
+/// window title) is placed right before `<transcript>` in `user_content`.
+///
+/// If the user's custom template explicitly includes `${active_app}`, preserve
+/// in-place substitution in `system_prompt` for backward compatibility.
+fn build_cache_friendly_prompts(
+    prompt_template: &str,
+    transcription: &str,
+    custom_words: &[String],
+    active_app: Option<&str>,
+    window_title: Option<&str>,
+) -> (String, String) {
+    let wrapped = wrap_user_transcript(transcription);
+    if prompt_template.contains(ACTIVE_APP_PLACEHOLDER) {
+        let system_prompt = build_system_prompt(prompt_template, custom_words, active_app);
+        return (system_prompt, wrapped);
+    }
+
+    let stripped = strip_empty_transcript_wrapper(&prompt_template.replace("${output}", ""));
+    let system_prompt = apply_prompt_context(&stripped, custom_words, None);
+    let user_content = if let Some(style_hint) =
+        crate::active_app::infer_window_style_hint(active_app, window_title)
+    {
+        format!("应用上下文：{style_hint}\n\n{wrapped}")
+    } else {
+        wrapped
+    };
+
+    (system_prompt, user_content)
 }
 
 /// Returns `true` when LLM post-processing is enabled and ready to run on the
@@ -629,18 +666,24 @@ enum PostProcessOutcome {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 async fn post_process_transcription(
     settings: &AppSettings,
     transcription: &str,
     active_app: Option<&str>,
 ) -> PostProcessOutcome {
-    post_process_transcription_with_telemetry(settings, transcription, active_app, None).await
+    let ctx = active_app.map(|name| crate::active_app::ActiveWindowContext {
+        app_name: Some(name.to_string()),
+        window_title: None,
+        window_handle: None,
+    });
+    post_process_transcription_with_telemetry(settings, transcription, ctx.as_ref(), None).await
 }
 
 async fn post_process_transcription_with_telemetry(
     settings: &AppSettings,
     transcription: &str,
-    active_app: Option<&str>,
+    active_window: Option<&crate::active_app::ActiveWindowContext>,
     telemetry: Option<crate::llm_client::PolishTelemetry>,
 ) -> PostProcessOutcome {
     if is_blank_transcription(transcription) {
@@ -717,11 +760,16 @@ async fn post_process_transcription_with_telemetry(
         "custom" | "openrouter" | "dashscope" | "deepseek" | "siliconflow"
     );
 
+    let (system_prompt, user_content) = build_cache_friendly_prompts(
+        &prompt,
+        transcription,
+        &settings.custom_words,
+        active_window.and_then(|w| w.app_name.as_deref()),
+        active_window.and_then(|w| w.window_title.as_deref()),
+    );
+
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
-
-        let system_prompt = build_system_prompt(&prompt, &settings.custom_words, active_app);
-        let user_content = wrap_user_transcript(transcription);
 
         // Handle Apple Intelligence separately since it uses native Swift APIs
         if provider.id == APPLE_INTELLIGENCE_PROVIDER_ID {
@@ -784,8 +832,8 @@ async fn post_process_transcription_with_telemetry(
             &provider,
             api_key.clone(),
             &model,
-            user_content,
-            Some(system_prompt),
+            user_content.clone(),
+            (!system_prompt.trim().is_empty()).then(|| system_prompt.clone()),
             Some(json_schema),
             disable_reasoning,
             telemetry,
@@ -827,7 +875,7 @@ async fn post_process_transcription_with_telemetry(
             }
             Err(e) => {
                 warn!(
-                    "Structured output failed for provider '{}': {}. Falling back to legacy mode.",
+                    "Structured output failed for provider '{}': {}. Falling back to split chat mode.",
                     provider.id, e
                 );
                 // Fall through to legacy mode below
@@ -835,16 +883,20 @@ async fn post_process_transcription_with_telemetry(
         }
     }
 
-    // Legacy mode: Replace ${output} variable in the prompt with the actual text
-    let processed_prompt =
-        build_legacy_prompt(&prompt, transcription, &settings.custom_words, active_app);
-    debug!("Processed prompt length: {} chars", processed_prompt.len());
+    // Chat mode (separate system + user messages without JSON schema) so static
+    // instructions stay in the cached prefix across turns.
+    debug!(
+        "Sending split chat polish request (system={} chars, user={} chars)",
+        system_prompt.len(),
+        user_content.len()
+    );
 
-    match crate::llm_client::send_chat_completion_with_telemetry(
+    match crate::llm_client::send_chat_completion_with_system_and_telemetry(
         &provider,
         api_key,
         &model,
-        processed_prompt,
+        user_content,
+        (!system_prompt.trim().is_empty()).then_some(system_prompt),
         disable_reasoning,
         telemetry,
     )
@@ -888,15 +940,26 @@ pub(crate) async fn process_transcription_output(
     post_process: bool,
     active_app: Option<&str>,
 ) -> ProcessedTranscription {
-    process_transcription_output_with_telemetry(app, transcription, post_process, active_app, None)
-        .await
+    let ctx = active_app.map(|name| crate::active_app::ActiveWindowContext {
+        app_name: Some(name.to_string()),
+        window_title: None,
+        window_handle: None,
+    });
+    process_transcription_output_with_telemetry(
+        app,
+        transcription,
+        post_process,
+        ctx.as_ref(),
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn process_transcription_output_with_telemetry(
     app: &AppHandle,
     transcription: &str,
     post_process: bool,
-    active_app: Option<&str>,
+    active_window: Option<&crate::active_app::ActiveWindowContext>,
     telemetry: Option<crate::llm_client::PolishTelemetry>,
 ) -> ProcessedTranscription {
     let settings = get_settings(app);
@@ -912,7 +975,7 @@ pub(crate) async fn process_transcription_output_with_telemetry(
             post_process_transcription_with_telemetry(
                 &settings,
                 &final_text,
-                active_app,
+                active_window,
                 telemetry,
             ),
         )
@@ -1015,6 +1078,11 @@ impl ShortcutAction for TranscribeAction {
         // Get the microphone mode to determine audio feedback timing
         let plan_started = Instant::now();
         let settings = get_settings(app);
+        if is_post_process_ready(&settings) {
+            if let Some(provider) = settings.active_post_process_provider() {
+                crate::llm_client::prewarm_connection(provider);
+            }
+        }
         let is_always_on = settings.always_on_microphone;
 
         let selected_model_info = app
@@ -1201,7 +1269,7 @@ impl ShortcutAction for TranscribeAction {
         let post_process = self.post_process;
         let cancel_generation = rm.cancel_generation();
         let mut utterance_session = take_utterance_session_for_binding(&binding_id);
-        let start_category = utterance_session.window.category();
+        let start_category = utterance_session.window.polish_category();
         let start_window_handle = utterance_session.window.window_handle;
         #[cfg(not(target_os = "macos"))]
         let target_window = resolve_target_window(
@@ -1210,9 +1278,8 @@ impl ShortcutAction for TranscribeAction {
         );
         #[cfg(target_os = "macos")]
         let target_window = utterance_session.window;
-        let captured_active_app = target_window.app_name.clone();
         let captured_window_handle = target_window.window_handle;
-        let captured_app_category = target_window.category();
+        let captured_app_category = target_window.polish_category();
         let window_switched_during_recording = start_window_handle.is_some()
             && captured_window_handle.is_some()
             && captured_window_handle != start_window_handle;
@@ -1401,7 +1468,7 @@ impl ShortcutAction for TranscribeAction {
                                 &ah,
                                 &transcription,
                                 effective_post_process,
-                                captured_active_app.as_deref(),
+                                Some(&target_window),
                                 polish_telemetry,
                             );
                             let Some(processed) = complete_unless_cancelled(
@@ -2210,10 +2277,12 @@ Target:
 
         let start = ActiveWindowContext {
             app_name: Some("chrome".to_string()),
+            window_title: Some("Gmail".to_string()),
             window_handle: Some(100),
         };
         let switched_at_stop = ActiveWindowContext {
             app_name: Some("Code".to_string()),
+            window_title: Some("actions.rs - Visual Studio Code".to_string()),
             window_handle: Some(200),
         };
 
@@ -2228,5 +2297,44 @@ Target:
             resolve_target_window(start.clone(), ActiveWindowContext::default()),
             start
         );
+    }
+
+    #[test]
+    fn cache_friendly_prompts_keep_system_prefix_static_across_apps_and_hide_raw_title() {
+        use super::build_cache_friendly_prompts;
+
+        let template = "<transcript>\n${output}\n</transcript>\n请润色文本。";
+        let words = vec!["LangFuse".to_string(), "Tauri".to_string()];
+
+        let (sys_docs, user_docs) = build_cache_friendly_prompts(
+            template,
+            "帮我整理一下会议纪要",
+            &words,
+            Some("chrome"),
+            Some("机密项目Q4计划 - 飞书云文档 - Google Chrome"),
+        );
+        let (sys_chat, user_chat) = build_cache_friendly_prompts(
+            template,
+            "晚上一起吃饭吗",
+            &words,
+            Some("WeChat"),
+            Some("张三 - 微信"),
+        );
+
+        // System prompt must stay byte-identical across apps/tabs for prefix caching
+        assert_eq!(sys_docs, sys_chat);
+        assert!(sys_docs.contains("请润色文本。"));
+        assert!(sys_docs.contains("LangFuse, Tauri"));
+        assert!(!sys_docs.contains("${output}"));
+        assert!(!sys_docs.contains("<transcript>"));
+
+        // Dynamic scene hints go into user_content without ever exposing raw window titles
+        assert!(user_docs.contains("邮件或文档"));
+        assert!(!user_docs.contains("机密项目Q4计划"));
+        assert!(user_docs.contains("<transcript>\n帮我整理一下会议纪要\n</transcript>"));
+
+        assert!(user_chat.contains("即时通讯"));
+        assert!(!user_chat.contains("张三"));
+        assert!(user_chat.contains("<transcript>\n晚上一起吃饭吗\n</transcript>"));
     }
 }

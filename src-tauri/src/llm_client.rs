@@ -3,10 +3,10 @@ use log::{debug, error, info};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, REFERER, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error as StdError;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Serialize)]
 struct ChatMessage {
@@ -176,6 +176,8 @@ const ANTHROPIC_MAX_TOKENS: u32 = 4096;
 struct AnthropicMessagesRequest {
     model: String,
     max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system: Option<String>,
     messages: Vec<ChatMessage>,
 }
 
@@ -330,6 +332,93 @@ fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<Provid
     })
 }
 
+const PREWARM_COOLDOWN: Duration = Duration::from_secs(15);
+const PREWARM_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(120);
+const PREWARM_TIMEOUT: Duration = Duration::from_secs(3);
+const PREWARM_HISTORY_CAP: usize = 32;
+
+/// Maps each origin to the earliest `Instant` when the next pre-warm is allowed.
+fn prewarm_history() -> &'static Mutex<HashMap<String, Instant>> {
+    static HISTORY: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    HISTORY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Extract a normalized `scheme://host[:port]` origin for HTTP(S) connection
+/// pre-warming. Returns `None` for non-HTTP schemes or invalid URLs.
+fn prewarm_origin(base_url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(base_url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{}:{}", parsed.scheme(), host, port),
+        None => format!("{}://{}", parsed.scheme(), host),
+    })
+}
+
+fn should_prewarm_origin(origin: &str, now: Instant) -> bool {
+    let Ok(mut map) = prewarm_history().lock() else {
+        return false;
+    };
+    if map
+        .get(origin)
+        .is_some_and(|next_allowed| now < *next_allowed)
+    {
+        return false;
+    }
+    if map.len() >= PREWARM_HISTORY_CAP {
+        map.retain(|_, next_allowed| now < *next_allowed);
+    }
+    map.insert(origin.to_string(), now + PREWARM_COOLDOWN);
+    true
+}
+
+fn extend_prewarm_backoff(origin: &str, backoff: Duration) {
+    if let Ok(mut map) = prewarm_history().lock() {
+        map.insert(origin.to_string(), Instant::now() + backoff);
+    }
+}
+
+/// Fire-and-forget TCP/TLS connection pre-warming for the active LLM provider.
+/// Called when recording starts so handshake latency is hidden behind speech
+/// capture rather than added after transcription finishes.
+pub fn prewarm_connection(provider: &PostProcessProvider) {
+    if provider.id == "apple_intelligence" {
+        return;
+    }
+    let Some(origin) = prewarm_origin(&provider.base_url) else {
+        return;
+    };
+    if !should_prewarm_origin(&origin, Instant::now()) {
+        return;
+    }
+    let base_url = provider.base_url.clone();
+    tauri::async_runtime::spawn(async move {
+        let Ok(client) = shared_client(&base_url) else {
+            return;
+        };
+        let target = format!("{origin}/");
+        if let Ok(resp) = client
+            .head(&target)
+            .header(
+                USER_AGENT,
+                HeaderValue::from_static(
+                    "PonySpeak/1.0 (+https://github.com/lanhui100/pony-speak)",
+                ),
+            )
+            .timeout(PREWARM_TIMEOUT)
+            .send()
+            .await
+        {
+            if resp.status().as_u16() == 429 {
+                extend_prewarm_backoff(&origin, PREWARM_RATE_LIMIT_BACKOFF);
+            }
+        }
+        debug!("Pre-warmed LLM connection pool for {}", origin);
+    });
+}
+
 /// Format a bounded error source chain.
 ///
 /// `reqwest::Error`'s Display implementation intentionally gives only a short
@@ -474,16 +563,49 @@ pub async fn send_chat_completion_with_telemetry(
     disable_reasoning: bool,
     telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
+    send_chat_completion_with_system_and_telemetry(
+        provider,
+        api_key,
+        model,
+        prompt,
+        None,
+        disable_reasoning,
+        telemetry,
+    )
+    .await
+}
+
+/// Send a chat completion request with an optional separate `system` message
+/// (no JSON schema). Keeping static instructions in `system` and dynamic text
+/// in `user` enables server-side prefix prompt caching across turns.
+#[allow(clippy::too_many_arguments)]
+pub async fn send_chat_completion_with_system_and_telemetry(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    disable_reasoning: bool,
+    telemetry: Option<PolishTelemetry>,
+) -> Result<Option<String>, String> {
     if provider.api_format == PostProcessApiFormat::Anthropic {
-        return send_anthropic_message(provider, api_key, model, prompt, telemetry).await;
+        return send_anthropic_message(
+            provider,
+            api_key,
+            model,
+            user_content,
+            system_prompt,
+            telemetry,
+        )
+        .await;
     }
 
     send_chat_completion_with_schema_and_telemetry(
         provider,
         api_key,
         model,
-        prompt,
-        None,
+        user_content,
+        system_prompt,
         None,
         disable_reasoning,
         telemetry,
@@ -540,6 +662,11 @@ pub async fn send_chat_completion_with_schema_and_telemetry(
     let sanitized_endpoint = sanitized_url_for_log(&url);
     let mode = if json_schema.is_some() {
         "structured"
+    } else if system_prompt
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        "chat"
     } else {
         "legacy"
     };
@@ -568,7 +695,7 @@ pub async fn send_chat_completion_with_schema_and_telemetry(
     let mut messages = Vec::new();
 
     // Add system prompt if provided
-    if let Some(system) = system_prompt {
+    if let Some(system) = system_prompt.filter(|s| !s.trim().is_empty()) {
         messages.push(ChatMessage {
             role: "system".to_string(),
             content: system,
@@ -737,7 +864,8 @@ async fn send_anthropic_message(
     provider: &PostProcessProvider,
     api_key: String,
     model: &str,
-    prompt: String,
+    user_content: String,
+    system_prompt: Option<String>,
     telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
     let url = format!("{}/messages", provider.base_url.trim_end_matches('/'));
@@ -761,9 +889,10 @@ async fn send_anthropic_message(
     let request_body = AnthropicMessagesRequest {
         model: model.to_string(),
         max_tokens: ANTHROPIC_MAX_TOKENS,
+        system: system_prompt.filter(|s| !s.trim().is_empty()),
         messages: vec![ChatMessage {
             role: "user".to_string(),
-            content: prompt,
+            content: user_content,
         }],
     };
 
@@ -1174,6 +1303,7 @@ mod tests {
         let request = AnthropicMessagesRequest {
             model: "claude-haiku".to_string(),
             max_tokens: ANTHROPIC_MAX_TOKENS,
+            system: None,
             messages: vec![ChatMessage {
                 role: "user".to_string(),
                 content: "hi".to_string(),
@@ -1273,5 +1403,46 @@ mod tests {
             dk_params.thinking,
             Some(serde_json::json!({ "type": "disabled" }))
         );
+    }
+
+    #[test]
+    fn prewarm_origin_extracts_http_origins_and_rejects_invalid() {
+        assert_eq!(
+            prewarm_origin("https://tokens.ponyjob.top/v1").as_deref(),
+            Some("https://tokens.ponyjob.top")
+        );
+        assert_eq!(
+            prewarm_origin("http://127.0.0.1:11434/v1/chat/completions").as_deref(),
+            Some("http://127.0.0.1:11434")
+        );
+        assert_eq!(prewarm_origin("ftp://example.com"), None);
+        assert_eq!(prewarm_origin("not-a-url"), None);
+    }
+
+    #[test]
+    fn anthropic_request_serializes_optional_system_field() {
+        let with_sys = AnthropicMessagesRequest {
+            model: "claude-3-5-haiku".to_string(),
+            max_tokens: 1024,
+            system: Some("Static rules".to_string()),
+            messages: vec![ChatMessage {
+                role: "user".to_string(),
+                content: "<transcript>hi</transcript>".to_string(),
+            }],
+        };
+        let v = serde_json::to_value(&with_sys).unwrap();
+        assert_eq!(v["system"], "Static rules");
+
+        let without_sys = AnthropicMessagesRequest {
+            model: "claude-3-5-haiku".to_string(),
+            max_tokens: 1024,
+            system: None,
+            messages: vec![ChatMessage {
+                role: "user".to_string(),
+                content: "hello".to_string(),
+            }],
+        };
+        let v2 = serde_json::to_value(&without_sys).unwrap();
+        assert!(v2.get("system").is_none());
     }
 }
