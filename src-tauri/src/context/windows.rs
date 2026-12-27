@@ -188,10 +188,12 @@ pub fn collect_on_worker(
         return None;
     }
 
-    let screen_vocab = if req.ocr_enabled {
+    // Always run on-device OCR secret pre-flight scan before L3 JPEG encoding
+    // even when `ocr_enabled == false`, so visible secrets abort L3.
+    let screen_vocab = if req.ocr_enabled || req.multimodal_enabled {
         if let Some((raw_bgra, width, height)) = captured_frame.as_ref() {
             match collect_window_ocr_l2_from_frame(raw_bgra, *width, *height, req, memory) {
-                OcrProbeOutcome::Vocab(v) => Some(v),
+                OcrProbeOutcome::Vocab(v) => req.ocr_enabled.then_some(v),
                 OcrProbeOutcome::Empty => None,
                 OcrProbeOutcome::SensitiveAbort => return None,
             }

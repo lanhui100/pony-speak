@@ -190,28 +190,33 @@ unsafe fn copy_ax_attr(el: AXUIElementRef, attr_name: &str) -> Option<CfGuard> {
 
 /// Public API lookup of the frontmost normal window (`kCGWindowLayer == 0`)
 /// belonging to `owner_pid`. Returns `(window_id, optional_window_title)`.
-pub fn lookup_frontmost_window_by_pid(owner_pid: i32) -> (Option<isize>, Option<String>) {
+pub fn lookup_frontmost_window_by_pid(
+    owner_pid: i32,
+) -> (Option<isize>, Option<String>, Option<String>) {
     unsafe {
         let list = CGWindowListCopyWindowInfo(
             K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
             0,
         );
         if list.is_null() {
-            return (None, None);
+            return (None, None, None);
         }
         let _list_guard = CfGuard(list);
 
         let Some(k_pid) = cf_string("kCGWindowOwnerPID") else {
-            return (None, None);
+            return (None, None, None);
         };
         let Some(k_layer) = cf_string("kCGWindowLayer") else {
-            return (None, None);
+            return (None, None, None);
         };
         let Some(k_num) = cf_string("kCGWindowNumber") else {
-            return (None, None);
+            return (None, None, None);
         };
         let Some(k_name) = cf_string("kCGWindowName") else {
-            return (None, None);
+            return (None, None, None);
+        };
+        let Some(k_owner_name) = cf_string("kCGWindowOwnerName") else {
+            return (None, None, None);
         };
 
         let count = CFArrayGetCount(list);
@@ -233,10 +238,15 @@ pub fn lookup_frontmost_window_by_pid(owner_pid: i32) -> (Option<isize>, Option<
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
 
-            return (win_id, title);
+            let owner_ref = CFDictionaryGetValue(dict, k_owner_name.0);
+            let owner_name = cf_string_to_rust(owner_ref)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            return (win_id, title, owner_name);
         }
 
-        (None, None)
+        (None, None, None)
     }
 }
 
@@ -420,12 +430,15 @@ pub fn collect_on_worker(
 
     let mut window = req.window.clone();
     if let Some(pid) = req.owner_pid {
-        let (win_id, cg_title) = lookup_frontmost_window_by_pid(pid);
+        let (win_id, cg_title, cg_owner_name) = lookup_frontmost_window_by_pid(pid);
         if window.window_handle.is_none() {
             window.window_handle = win_id;
         }
         if window.window_title.is_none() {
             window.window_title = cg_title;
+        }
+        if window.app_name.is_none() {
+            window.app_name = cg_owner_name;
         }
     }
 
@@ -467,9 +480,15 @@ pub fn collect_on_worker(
         return None;
     }
 
-    let screen_vocab = if req.ocr_enabled {
+    // Fail closed for pixel capture if a mid-recording PID switch left `app_name`
+    // unresolved, since excluded-app checks cannot be verified without it.
+    let can_capture_pixels = !(req.owner_pid.is_some() && window.app_name.is_none());
+
+    // Always run on-device OCR secret pre-flight scan before L3 screenshot
+    // capture even when `ocr_enabled == false`, so visible secrets abort L3.
+    let screen_vocab = if can_capture_pixels && (req.ocr_enabled || req.multimodal_enabled) {
         match collect_window_ocr_l2(&window, req, memory) {
-            OcrProbeOutcome::Vocab(v) => Some(v),
+            OcrProbeOutcome::Vocab(v) => req.ocr_enabled.then_some(v),
             OcrProbeOutcome::Empty => None,
             OcrProbeOutcome::SensitiveAbort => return None,
         }
@@ -481,7 +500,7 @@ pub fn collect_on_worker(
         return None;
     }
 
-    let screenshot_jpeg_b64 = if req.multimodal_enabled {
+    let screenshot_jpeg_b64 = if can_capture_pixels && req.multimodal_enabled {
         collect_window_screenshot_l3(&window, req)
     } else {
         None

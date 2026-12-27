@@ -595,6 +595,24 @@ fn sanitized_url_for_log(url: &str) -> String {
         .unwrap_or_else(|_| "<invalid URL>".to_string())
 }
 
+/// Redact any echoed `data:image/...` base64 URI from a provider error body so
+/// misbehaving proxies cannot leak screenshot bytes into logs or error strings.
+fn sanitize_error_body(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(512));
+    let mut rest = raw;
+    while let Some(idx) = rest.find("data:image/") {
+        out.push_str(&rest[..idx]);
+        out.push_str("<redacted-image-data>");
+        let after = &rest[idx + "data:image/".len()..];
+        let end = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '}' | ']'))
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
     let kinds = reqwest_error_kinds(error);
     let url = error
@@ -806,6 +824,34 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
     screenshot_jpeg_b64: Option<&str>,
     telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
+    send_chat_completion_with_schema_image_timeout_and_telemetry(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        json_schema,
+        disable_reasoning,
+        screenshot_jpeg_b64,
+        VISION_REQUEST_TIMEOUT,
+        telemetry,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_chat_completion_with_schema_image_timeout_and_telemetry(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    json_schema: Option<Value>,
+    disable_reasoning: bool,
+    screenshot_jpeg_b64: Option<&str>,
+    vision_timeout: Duration,
+    telemetry: Option<PolishTelemetry>,
+) -> Result<Option<String>, String> {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
     let sanitized_endpoint = sanitized_url_for_log(&url);
@@ -906,7 +952,7 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
     let first_req = {
         let req = client.post(&url).json(&request_body);
         if has_image {
-            req.timeout(VISION_REQUEST_TIMEOUT)
+            req.timeout(vision_timeout)
         } else {
             req
         }
@@ -916,8 +962,8 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
         Ok(resp) => resp,
         Err(e) if has_image && e.is_timeout() => {
             info!(
-                "Multimodal chat completion timed out after {}s; retrying text-only",
-                VISION_REQUEST_TIMEOUT.as_secs()
+                "Multimodal chat completion timed out after {:?}; retrying text-only",
+                vision_timeout
             );
             has_image = false;
             retry_count += 1;
@@ -952,9 +998,86 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
         sanitized_url(response.url())
     );
 
-    // A 400/415/422 on a request carrying an L3 screenshot may indicate a
-    // text-only model or unsupported media format — retry once text-only and
-    // remember vision rejection only when dropping the image makes it succeed.
+    // 1. If a request carrying reasoning-disable fields returned 400/422, try
+    //    dropping reasoning fields FIRST (preserving any attached screenshot)
+    //    so vision-capable endpoints that reject reasoning params succeed in a
+    //    single retry with the screenshot intact.
+    if !status.is_success()
+        && matches!(status.as_u16(), 400 | 422)
+        && !request_body.reasoning.is_empty()
+    {
+        let error_text = sanitize_error_body(&response.text().await.unwrap_or_else(|e| {
+            report_reqwest_error("Failed to read reasoning rejection response", &e)
+        }));
+        info!(
+            "Endpoint rejected request with reasoning disabled (status {}): {}. Retrying without reasoning fields",
+            status, error_text
+        );
+
+        retry_count += 1;
+        llm_span.set_retry_count(retry_count as _);
+        request_body.reasoning = ReasoningParams::default();
+        let retry_req = {
+            let req = client.post(&url).json(&request_body);
+            if has_image {
+                req.timeout(vision_timeout)
+            } else {
+                req
+            }
+        };
+        response = match retry_req.send().await {
+            Ok(resp) => resp,
+            Err(e) if has_image && e.is_timeout() => {
+                info!(
+                    "Multimodal retry timed out after {:?}; retrying text-only",
+                    vision_timeout
+                );
+                has_image = false;
+                retry_count += 1;
+                llm_span.set_retry_count(retry_count as _);
+                if let Some(last) = request_body.messages.last_mut() {
+                    if let Some(plain) = plain_user_content.take() {
+                        last.content = ChatMessageContent::Text(plain);
+                    }
+                }
+                client
+                    .post(&url)
+                    .json(&request_body)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                        llm_span.record_error(&msg);
+                        msg
+                    })?
+            }
+            Err(e) => {
+                let msg = report_reqwest_error("HTTP retry failed", &e);
+                llm_span.record_error(&msg);
+                return Err(msg);
+            }
+        };
+        status = response.status();
+        debug!(
+            "Chat completion retry response received with status {} over {:?} from {}",
+            status,
+            response.version(),
+            sanitized_url(response.url())
+        );
+
+        if status.is_success() {
+            info!(
+                "Retry without reasoning fields succeeded; '{}' (model '{}') will skip them from now on",
+                sanitized_url_for_log(base_url),
+                model
+            );
+            remember_rejection(key.clone());
+        }
+    }
+
+    // 2. If the request still has an L3 screenshot and returned 400/415/422,
+    //    retry once text-only and remember vision rejection only when dropping
+    //    the image makes it succeed.
     if !status.is_success() && has_image && matches!(status.as_u16(), 400 | 415 | 422) {
         let _ = response.bytes().await;
         info!(
@@ -993,60 +1116,18 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
                 sanitized_url_for_log(base_url),
                 model
             );
-            remember_vision_rejection(key.clone());
+            remember_vision_rejection(key);
         }
     }
     let _ = has_image;
 
-    // A 400/422 on a request carrying reasoning-disable fields is almost always
-    // the endpoint rejecting those fields — retry once without them.
-    if !status.is_success()
-        && matches!(status.as_u16(), 400 | 422)
-        && !request_body.reasoning.is_empty()
-    {
-        let error_text = response.text().await.unwrap_or_else(|e| {
-            report_reqwest_error("Failed to read reasoning rejection response", &e)
-        });
-        info!(
-            "Endpoint rejected request with reasoning disabled (status {}): {}. Retrying without reasoning fields",
-            status, error_text
-        );
-
-        retry_count += 1;
-        llm_span.set_retry_count(retry_count as _);
-        request_body.reasoning = ReasoningParams::default();
-        response = client
-            .post(&url)
-            .json(&request_body)
-            .send()
-            .await
-            .map_err(|e| {
-                let msg = report_reqwest_error("HTTP retry failed", &e);
-                llm_span.record_error(&msg);
-                msg
-            })?;
-        status = response.status();
-        debug!(
-            "Chat completion retry response received with status {} over {:?} from {}",
-            status,
-            response.version(),
-            sanitized_url(response.url())
-        );
-
-        if status.is_success() {
-            info!(
-                "Retry without reasoning fields succeeded; '{}' (model '{}') will skip them from now on",
-                sanitized_url_for_log(base_url), model
-            );
-            remember_rejection(key);
-        }
-    }
-
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
+        let error_text = sanitize_error_body(
+            &response
+                .text()
+                .await
+                .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e)),
+        );
         llm_span.record_error(&format!(
             "API request failed with status {} ({})",
             status, sanitized_endpoint
@@ -1231,6 +1312,7 @@ async fn send_anthropic_message(
             "Anthropic endpoint rejected multimodal request (status {}); retrying text-only",
             status
         );
+        has_image = false;
         llm_span.set_retry_count(1);
         if let Some(first) = request_body.messages.first_mut() {
             if let Some(plain) = plain_user_content.take() {
@@ -1265,11 +1347,15 @@ async fn send_anthropic_message(
         }
     }
 
+    let _ = has_image;
+
     if !status.is_success() {
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e));
+        let error_text = sanitize_error_body(
+            &response
+                .text()
+                .await
+                .unwrap_or_else(|e| report_reqwest_error("Failed to read API error response", &e)),
+        );
         llm_span.record_error(&format!(
             "API request failed with status {} ({})",
             status, sanitized_endpoint
@@ -1993,5 +2079,138 @@ mod tests {
         let req2 = rx.recv().await.unwrap();
         assert!(!req2.contains("YW50aHJvcGljX2pwZWc="));
         assert!(is_vision_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[test]
+    fn sanitize_error_body_redacts_echoed_image_data_uris() {
+        let raw = r#"{"error":"bad field data:image/jpeg;base64,/9j/4AAQSECRET=="}"#;
+        let clean = sanitize_error_body(raw);
+        assert!(!clean.contains("SECRET"));
+        assert!(clean.contains("<redacted-image-data>"));
+    }
+
+    #[tokio::test]
+    async fn reasoning_rejection_with_image_preserves_image_and_does_not_poison_vision_memo() {
+        let (base_url, mut rx) = serve_sequence(vec![
+            (
+                "400 Bad Request",
+                r#"{"error":"unknown field reasoning_effort"}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"PolishedWithImg"},"finish_reason":"stop"}]}"#,
+            ),
+        ])
+        .await;
+        let prov = provider("custom", &base_url);
+        let model = "vision-no-reasoning-test";
+
+        let res = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw text".to_string(),
+            Some("sys".to_string()),
+            true,
+            Some("aW1hZ2VfZGF0YQ=="),
+            None,
+        )
+        .await;
+        assert_eq!(res, Ok(Some("PolishedWithImg".to_string())));
+
+        let req1 = rx.recv().await.unwrap();
+        assert!(req1.contains("reasoning_effort"));
+        assert!(req1.contains("image_url"));
+
+        let req2 = rx.recv().await.unwrap();
+        assert!(!req2.contains("reasoning_effort"));
+        // Screenshot must be preserved on the reasoning-stripped retry!
+        assert!(req2.contains("image_url"));
+
+        let key = endpoint_key(&prov, model);
+        assert!(is_known_rejected(&key));
+        assert!(!is_vision_rejected(&key));
+    }
+
+    #[tokio::test]
+    async fn vision_timeout_retries_text_only_without_poisoning_vision_memo() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+
+        tokio::spawn(async move {
+            // Request 1: stall beyond the short test timeout
+            if let Ok((mut s1, _)) = listener.accept().await {
+                let mut buf = vec![0_u8; 8192];
+                let n = s1.read(&mut buf).await.unwrap_or(0);
+                let _ = tx
+                    .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                    .await;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            // Request 2: fast text-only retry succeeds
+            if let Ok((mut s2, _)) = listener.accept().await {
+                let mut buf = vec![0_u8; 8192];
+                let n = s2.read(&mut buf).await.unwrap_or(0);
+                let _ = tx
+                    .send(String::from_utf8_lossy(&buf[..n]).into_owned())
+                    .await;
+                let body = r#"{"choices":[{"message":{"content":"TimeoutFallback"},"finish_reason":"stop"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s2.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let prov = provider("custom", &format!("http://{address}"));
+        let model = "slow-vision-timeout-test";
+        let res = send_chat_completion_with_schema_image_timeout_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw".to_string(),
+            Some("sys".to_string()),
+            None,
+            false,
+            Some("dGltZW91dF9pbWc="),
+            Duration::from_millis(60),
+            None,
+        )
+        .await;
+        assert_eq!(res, Ok(Some("TimeoutFallback".to_string())));
+
+        let req1 = rx.recv().await.unwrap();
+        assert!(req1.contains("image_url"));
+        let req2 = rx.recv().await.unwrap();
+        assert!(!req2.contains("image_url"));
+        // Transient timeout must NOT permanently blacklist vision!
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[tokio::test]
+    async fn text_only_retry_failure_does_not_poison_vision_memo() {
+        let (base_url, _rx) = serve_sequence(vec![
+            ("400 Bad Request", r#"{"error":"bad request 1"}"#),
+            ("400 Bad Request", r#"{"error":"bad request 2"}"#),
+        ])
+        .await;
+        let prov = provider("custom", &base_url);
+        let model = "double-400-test";
+
+        let res = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw".to_string(),
+            None,
+            false,
+            Some("ZmFrZQ=="),
+            None,
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
     }
 }

@@ -33,6 +33,12 @@ public func psHasScreenCaptureAccess() -> Bool {
 #if canImport(ScreenCaptureKit) && canImport(Vision) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
 
 @available(macOS 14.0, *)
+private final class SignalBox: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    func signal() { semaphore.signal() }
+    func wait(timeout: DispatchTime) -> DispatchTimeoutResult { semaphore.wait(timeout: timeout) }
+}
+
 private final class ImageBox: @unchecked Sendable {
     private let lock = NSLock()
     private var image: CGImage?
@@ -93,10 +99,10 @@ private func captureSingleWindowCGImage(windowID: UInt32, maxEdge: Int, timeoutS
     }
 
     let box = ImageBox()
-    let semaphore = DispatchSemaphore(value: 0)
+    let signal = SignalBox()
 
     let task = Task.detached(priority: .userInitiated) {
-        defer { semaphore.signal() }
+        defer { signal.signal() }
         guard !Task.isCancelled else { return }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(
@@ -137,7 +143,7 @@ private func captureSingleWindowCGImage(windowID: UInt32, maxEdge: Int, timeoutS
         }
     }
 
-    if semaphore.wait(timeout: .now() + timeoutSec) == .timedOut {
+    if signal.wait(timeout: .now() + timeoutSec) == .timedOut {
         task.cancel()
         return nil
     }
@@ -255,8 +261,11 @@ public func psCaptureWindowJpegV1(
 ) -> Int32 {
     #if canImport(ScreenCaptureKit) && canImport(Vision) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     if #available(macOS 14.0, *) {
+        guard let outBytes, let outLen, maxBytes > 0 else {
+            return -1
+        }
         let edge = max(Int(maxEdge), 64)
-        let cap = max(Int(maxBytes), 1024)
+        let cap = Int(maxBytes)
         guard let image = captureSingleWindowCGImage(windowID: windowID, maxEdge: edge, timeoutSec: 1.2) else {
             return -1
         }
@@ -264,12 +273,12 @@ public func psCaptureWindowJpegV1(
             return -1
         }
         let len = jpegData.count
-        guard len > 0, let buf = malloc(len)?.assumingMemoryBound(to: UInt8.self) else {
+        guard len > 0, len <= cap, let buf = malloc(len)?.assumingMemoryBound(to: UInt8.self) else {
             return -1
         }
         jpegData.copyBytes(to: buf, count: len)
-        outBytes?.pointee = buf
-        outLen?.pointee = Int32(len)
+        outBytes.pointee = buf
+        outLen.pointee = Int32(len)
         return 0
     }
     #endif
