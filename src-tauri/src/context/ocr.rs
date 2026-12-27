@@ -224,7 +224,8 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
         SanitizedText::Clean(c) => c,
     };
 
-    let mut candidates: Vec<String> = Vec::new();
+    let mut ascii_candidates: Vec<String> = Vec::new();
+    let mut cjk_candidates: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for line in cleaned_block.lines() {
@@ -309,16 +310,24 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
                     .all(|c| is_cjk(c) || c.is_ascii_alphanumeric())
                 && token.chars().any(is_cjk);
 
-            if is_ascii_tech || is_cjk_phrase {
+            if is_ascii_tech {
                 let key = token.to_ascii_lowercase();
                 if seen.insert(key) {
-                    candidates.push(token.to_string());
+                    ascii_candidates.push(token.to_string());
+                }
+            } else if is_cjk_phrase {
+                let key = token.to_ascii_lowercase();
+                if seen.insert(key) {
+                    cjk_candidates.push(token.to_string());
                 }
             }
         }
     }
 
-    Some(sanitize_vocabulary_terms(&candidates, MAX_OCR_TERMS))
+    // Prioritize technical ASCII identifiers ahead of general CJK runs so
+    // code symbols/product names are not crowded out by MAX_OCR_TERMS.
+    ascii_candidates.extend(cjk_candidates);
+    Some(sanitize_vocabulary_terms(&ascii_candidates, MAX_OCR_TERMS))
 }
 
 /// Zero-dependency RFC 4648 standard base64 encoder (used for optional L3

@@ -297,6 +297,12 @@ fn tail_is_speech(pcm: &[f32]) -> bool {
 
 /// Decide whether `last_preview_cache` (covering `cached_len` samples) can be
 /// reused for `active_len` without running a duplicate full `run_batch` on stop.
+/// Maximum trailing tail (300 ms = 4,800 samples) within which a single
+/// sub-syllable transient window (<= 32 ms = `SPEECH_WINDOW_SAMPLES`) is
+/// treated as non-speech hangover/breath so `finish()` can reuse the cached
+/// preview instead of re-decoding the entire utterance.
+const MAX_TRANSIENT_TAIL_SAMPLES: usize = (SAMPLE_RATE * 3) / 10;
+
 fn can_reuse_preview_cache(
     cached_len: usize,
     active_len: usize,
@@ -306,7 +312,10 @@ fn can_reuse_preview_cache(
         return false;
     }
     let added = active_len - cached_len;
-    speech_since_cache_samples == 0 || added <= MAX_CACHE_REUSE_TAIL_SAMPLES
+    speech_since_cache_samples == 0
+        || added <= MAX_CACHE_REUSE_TAIL_SAMPLES
+        || (added <= MAX_TRANSIENT_TAIL_SAMPLES
+            && speech_since_cache_samples <= SPEECH_WINDOW_SAMPLES)
 }
 
 /// Split `current` into `(stable_committed, tentative_tail)` relative to `previous`
@@ -920,6 +929,11 @@ mod tests {
         assert!(!can_reuse_preview_cache(32_000, 40_000, 4_000));
         // Sanity check: cached_len > active_len never reuses
         assert!(!can_reuse_preview_cache(40_000, 32_000, 0));
+        // Single 32ms transient frame within 300ms tail is reused (not a spoken word)
+        assert!(can_reuse_preview_cache(32_000, 35_200, 512));
+        // Longer than 300ms tail or multiple voiced frames must re-decode
+        assert!(!can_reuse_preview_cache(32_000, 38_000, 512));
+        assert!(!can_reuse_preview_cache(32_000, 35_200, 1_024));
     }
 
     #[test]

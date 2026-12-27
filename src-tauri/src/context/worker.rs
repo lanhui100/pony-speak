@@ -45,6 +45,14 @@ enum TargetKey {
     Pid(i32),
 }
 
+/// Separate L1 (editor UIA) from L2/L3 (OCR/screenshot) circuit breakers so
+/// slow on-device OCR never trips the breaker for fast L1 editor reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct CircuitKey {
+    target: TargetKey,
+    heavy_ocr: bool,
+}
+
 impl TargetKey {
     fn from_request(window_handle: Option<isize>, owner_pid: Option<i32>) -> Option<Self> {
         window_handle
@@ -67,7 +75,7 @@ struct Mailbox {
 pub struct ContextWorker {
     mailbox: Arc<Mailbox>,
     generation: Arc<AtomicU64>,
-    circuit: Arc<Mutex<HashMap<TargetKey, CircuitState>>>,
+    circuit: Arc<Mutex<HashMap<CircuitKey, CircuitState>>>,
 }
 
 impl Default for ContextWorker {
@@ -82,7 +90,7 @@ impl ContextWorker {
             slot: Mutex::new(None),
             notify: Condvar::new(),
         });
-        let circuit: Arc<Mutex<HashMap<TargetKey, CircuitState>>> =
+        let circuit: Arc<Mutex<HashMap<CircuitKey, CircuitState>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
         let generation = Arc::new(AtomicU64::new(0));
@@ -119,15 +127,38 @@ impl ContextWorker {
         cancel: Arc<AtomicBool>,
     ) -> oneshot::Receiver<Option<DesktopContextSnapshot>> {
         let (tx, rx) = oneshot::channel();
-        if !editor_enabled && !ocr_enabled && !multimodal_enabled {
+        let mut effective_editor = editor_enabled;
+        let mut effective_ocr = ocr_enabled;
+        let mut effective_multimodal = multimodal_enabled;
+        if let Some(target_key) = TargetKey::from_request(window.window_handle, owner_pid) {
+            let now = Instant::now();
+            if effective_editor
+                && self.is_circuit_open(
+                    CircuitKey {
+                        target: target_key,
+                        heavy_ocr: false,
+                    },
+                    now,
+                )
+            {
+                effective_editor = false;
+            }
+            if (effective_ocr || effective_multimodal)
+                && self.is_circuit_open(
+                    CircuitKey {
+                        target: target_key,
+                        heavy_ocr: true,
+                    },
+                    now,
+                )
+            {
+                effective_ocr = false;
+                effective_multimodal = false;
+            }
+        }
+        if !effective_editor && !effective_ocr && !effective_multimodal {
             let _ = tx.send(None);
             return rx;
-        }
-        if let Some(target_key) = TargetKey::from_request(window.window_handle, owner_pid) {
-            if self.is_circuit_open(target_key, Instant::now()) {
-                let _ = tx.send(None);
-                return rx;
-            }
         }
 
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -136,9 +167,9 @@ impl ContextWorker {
             generation: gen,
             window,
             owner_pid,
-            editor_enabled,
-            ocr_enabled,
-            multimodal_enabled,
+            editor_enabled: effective_editor,
+            ocr_enabled: effective_ocr,
+            multimodal_enabled: effective_multimodal,
             excluded_apps,
             cancel,
             reply: tx,
@@ -154,7 +185,7 @@ impl ContextWorker {
     }
 
     /// Check whether the circuit breaker is open for `target_key`.
-    fn is_circuit_open(&self, target_key: TargetKey, now: Instant) -> bool {
+    fn is_circuit_open(&self, target_key: CircuitKey, now: Instant) -> bool {
         let Ok(mut guard) = self.circuit.lock() else {
             return false;
         };
@@ -172,8 +203,8 @@ impl ContextWorker {
 }
 
 fn record_probe_duration(
-    circuit: &Mutex<HashMap<TargetKey, CircuitState>>,
-    target_key: Option<TargetKey>,
+    circuit: &Mutex<HashMap<CircuitKey, CircuitState>>,
+    target_key: Option<CircuitKey>,
     elapsed: Duration,
     threshold: Duration,
     now: Instant,
@@ -224,7 +255,7 @@ pub fn lookup_resolved_ocr_cache(
 
 fn worker_loop(
     mailbox: Arc<Mailbox>,
-    circuit: Arc<Mutex<HashMap<TargetKey, CircuitState>>>,
+    circuit: Arc<Mutex<HashMap<CircuitKey, CircuitState>>>,
     latest_generation: Arc<AtomicU64>,
     memory: Arc<Mutex<WindowSessionMemory>>,
 ) {
@@ -253,9 +284,11 @@ fn worker_loop(
         }
 
         let started = Instant::now();
-        let target_key = TargetKey::from_request(req.window.window_handle, req.owner_pid);
+        let heavy_ocr = req.ocr_enabled || req.multimodal_enabled;
+        let target_key = TargetKey::from_request(req.window.window_handle, req.owner_pid)
+            .map(|target| CircuitKey { target, heavy_ocr });
 
-        let slow_threshold = if req.ocr_enabled || req.multimodal_enabled {
+        let slow_threshold = if heavy_ocr {
             WORKER_OCR_SLOW_THRESHOLD
         } else {
             WORKER_SLOW_THRESHOLD
@@ -300,36 +333,39 @@ mod tests {
     #[test]
     fn circuit_breaker_trips_after_two_slow_probes_and_resets_after_cooldown() {
         let circuit = Mutex::new(HashMap::new());
+        let key = CircuitKey {
+            target: TargetKey::Window(42),
+            heavy_ocr: false,
+        };
         let t0 = Instant::now();
         record_probe_duration(
             &circuit,
-            Some(TargetKey::Window(42)),
+            Some(key),
             Duration::from_millis(260),
             WORKER_SLOW_THRESHOLD,
             t0,
         );
         {
             let guard = circuit.lock().unwrap();
-            assert!(guard
-                .get(&TargetKey::Window(42))
-                .unwrap()
-                .open_until
-                .is_none());
+            assert!(guard.get(&key).unwrap().open_until.is_none());
         }
         record_probe_duration(
             &circuit,
-            Some(TargetKey::Window(42)),
+            Some(key),
             Duration::from_millis(300),
             WORKER_SLOW_THRESHOLD,
             t0 + Duration::from_secs(1),
         );
         {
             let guard = circuit.lock().unwrap();
+            assert!(guard.get(&key).unwrap().open_until.is_some());
+            // Heavy OCR breaker remains independent of L1 editor breaker.
             assert!(guard
-                .get(&TargetKey::Window(42))
-                .unwrap()
-                .open_until
-                .is_some());
+                .get(&CircuitKey {
+                    target: TargetKey::Window(42),
+                    heavy_ocr: true,
+                })
+                .is_none());
         }
     }
 }

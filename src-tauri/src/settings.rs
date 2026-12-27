@@ -746,7 +746,10 @@ fn default_word_correction_threshold() -> f64 {
 }
 
 fn default_paste_delay_ms() -> u64 {
-    60
+    #[cfg(target_os = "linux")]
+    return 60;
+    #[cfg(not(target_os = "linux"))]
+    return 25;
 }
 
 fn default_paste_delay_after_ms() -> u64 {
@@ -756,7 +759,7 @@ fn default_paste_delay_after_ms() -> u64 {
     #[cfg(target_os = "linux")]
     return 500;
     #[cfg(not(target_os = "linux"))]
-    return 60;
+    return 40;
 }
 
 fn default_auto_submit() -> bool {

@@ -3,7 +3,7 @@
 //! Runs in parallel with speculative streaming ASR:
 //! - While `Pending`, ASR decodes in the background for zero added latency on
 //!   valid user speech, but overlay preview text is held back (`pending_text`).
-//! - Stage 1 (~1.0 s of active speech):
+//! - Stage 1 (~0.7 s of active speech, staggered ahead of 1.0 s first preview):
 //!   - In Hands-Free (`Balanced`/`Strict`): `score >= high_threshold` -> `Open`
 //!     immediately; `score < gray_floor` (`(low - 0.10).max(0.25)`) -> `Rejected`
 //!     immediately; gray zone (`gray_floor <= score < high`) -> `ContinueToStage2`.
@@ -17,8 +17,10 @@
 use super::gate::VoiceprintSensitivity;
 
 const SAMPLE_RATE: usize = 16_000;
-/// Stage 1 trigger length: 1.0 s of 16 kHz speech (~92 ms WeSpeaker inference).
-pub const PRE_STREAM_STAGE1_SAMPLES: usize = SAMPLE_RATE;
+/// Stage 1 trigger length: 0.7 s of 16 kHz speech (~92 ms WeSpeaker inference).
+/// Staggered ahead of `FIRST_PREVIEW_SAMPLES` (1.0 s) so WeSpeaker ONNX inference
+/// finishes before first ASR preview decode begins, avoiding CPU contention on TTFP.
+pub const PRE_STREAM_STAGE1_SAMPLES: usize = (SAMPLE_RATE * 7) / 10;
 /// Stage 2 trigger length: 2.0 s of 16 kHz speech for gray-zone confirmation.
 pub const PRE_STREAM_STAGE2_SAMPLES: usize = SAMPLE_RATE * 2;
 /// Margin below `low_threshold` defining the Stage 1 gray zone.
@@ -336,7 +338,7 @@ mod tests {
 
         let half = vec![0.1_f32; PRE_STREAM_STAGE1_SAMPLES / 2];
         assert!(gate.push_audio(&half).is_none());
-        let job = gate.push_audio(&half).expect("Stage 1 should fire at 1.0s");
+        let job = gate.push_audio(&half).expect("Stage 1 should fire at 0.7s");
         assert_eq!(job.stage, PreStreamCheckStage::Stage1);
         assert_eq!(job.worker_id, 42);
 
@@ -380,7 +382,8 @@ mod tests {
         ));
         assert_eq!(gate.state, PreviewGateState::Pending);
 
-        let job2 = gate.push_audio(&one_sec).unwrap();
+        let stage2_remainder = vec![0.1_f32; PRE_STREAM_STAGE2_SAMPLES - PRE_STREAM_STAGE1_SAMPLES];
+        let job2 = gate.push_audio(&stage2_remainder).unwrap();
         assert_eq!(job2.stage, PreStreamCheckStage::Stage2);
         // 0.55 < 0.60 at Stage 2 -> Rejected cleanly without ever flashing preview!
         assert!(matches!(
@@ -395,8 +398,9 @@ mod tests {
         gate.begin(true, 11, VoiceprintSensitivity::Balanced, false);
         let one_sec = vec![0.1_f32; PRE_STREAM_STAGE1_SAMPLES];
         let job1 = gate.push_audio(&one_sec).unwrap();
-        // While Stage 1 is in flight, another 1.0s arrives.
-        assert!(gate.push_audio(&one_sec).is_none());
+        // While Stage 1 is in flight, enough audio arrives to reach Stage 2.
+        let stage2_remainder = vec![0.1_f32; PRE_STREAM_STAGE2_SAMPLES - PRE_STREAM_STAGE1_SAMPLES];
+        assert!(gate.push_audio(&stage2_remainder).is_none());
 
         match gate.apply_score(job1.session_id, job1.stage, 0.42) {
             ApplyScoreAction::RunStage2Now(job2) => {

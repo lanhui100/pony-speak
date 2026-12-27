@@ -138,12 +138,14 @@ fn paste_via_clipboard(
         // Fall back to enigo if no native tool handled it
         if !key_combo_sent {
             let paste_method = *paste_method;
+            #[cfg(target_os = "linux")]
+            let modifier_hold_ms: u64 = 100;
+            #[cfg(not(target_os = "linux"))]
+            let modifier_hold_ms: u64 = 30;
             with_enigo(app_handle, move |enigo| match paste_method {
-                // The legacy path cannot detect a mistimed chord, so it keeps the
-                // conservative 100ms modifier hold.
-                PasteMethod::CtrlV => input::send_paste_ctrl_v(enigo, 100),
-                PasteMethod::CtrlShiftV => input::send_paste_ctrl_shift_v(enigo, 100),
-                PasteMethod::ShiftInsert => input::send_paste_shift_insert(enigo, 100),
+                PasteMethod::CtrlV => input::send_paste_ctrl_v(enigo, modifier_hold_ms),
+                PasteMethod::CtrlShiftV => input::send_paste_ctrl_shift_v(enigo, modifier_hold_ms),
+                PasteMethod::ShiftInsert => input::send_paste_shift_insert(enigo, modifier_hold_ms),
                 _ => Err("Invalid paste method for clipboard paste".into()),
             })?;
         }

@@ -134,7 +134,12 @@ pub fn should_skip_context(window: &ActiveWindowContext, excluded_apps: &[String
 
     if let Some(title) = window.window_title.as_deref() {
         let lower = title.trim().to_ascii_lowercase();
-        if is_incognito_or_sensitive_title(&lower) {
+        let check_auth_markers = matches!(
+            window.polish_category(),
+            crate::active_app::ActiveAppCategory::Browser
+                | crate::active_app::ActiveAppCategory::Other
+        );
+        if is_incognito_or_sensitive_title(&lower, check_auth_markers) {
             return true;
         }
     }
@@ -142,16 +147,24 @@ pub fn should_skip_context(window: &ActiveWindowContext, excluded_apps: &[String
     false
 }
 
-fn is_incognito_or_sensitive_title(lower_title: &str) -> bool {
+fn is_incognito_or_sensitive_title(lower_title: &str, check_auth_markers: bool) -> bool {
     if lower_title.is_empty() {
         return false;
     }
-    const BLOCKED_MARKERS: &[&str] = &[
+    const INCOGNITO_MARKERS: &[&str] = &[
         "incognito",
         "inprivate",
         "private browsing",
         "无痕",
         "隐私浏览",
+    ];
+    if INCOGNITO_MARKERS.iter().any(|m| lower_title.contains(m)) {
+        return true;
+    }
+    if !check_auth_markers {
+        return false;
+    }
+    const AUTH_PAYMENT_MARKERS: &[&str] = &[
         "sign in",
         "log in",
         "login",
@@ -162,7 +175,7 @@ fn is_incognito_or_sensitive_title(lower_title: &str) -> bool {
         "密码",
         "登录",
     ];
-    BLOCKED_MARKERS.iter().any(|m| lower_title.contains(m))
+    AUTH_PAYMENT_MARKERS.iter().any(|m| lower_title.contains(m))
 }
 
 /// Managed Tauri state coordinating asynchronous context collection and
@@ -338,6 +351,13 @@ mod tests {
             window_handle: Some(4),
         };
         assert!(!should_skip_context(&normal, &excluded));
+
+        let ide_login_file = ActiveWindowContext {
+            app_name: Some("Code".to_string()),
+            window_title: Some("login_handler.rs — pony-speak".to_string()),
+            window_handle: Some(5),
+        };
+        assert!(!should_skip_context(&ide_login_file, &excluded));
     }
 
     #[test]
