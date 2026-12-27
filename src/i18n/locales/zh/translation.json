@@ -1128,7 +1128,10 @@
     "tabs": {
       "dictate": "听写",
       "preferences": "偏好",
-      "navLabel": "主导航"
+      "navLabel": "主导航",
+      "voice": "语音",
+      "polish": "润色",
+      "system": "系统"
     },
     "home": {
       "noModelSelected": "未选择模型",
@@ -1141,7 +1144,8 @@
       "allHistory": "全部历史",
       "noTranscriptYet": "最近一次听写的内容会显示在这里，方便随时复制。",
       "noModelHint": "请在「偏好」中选择或下载一个语音模型以开始听写。",
-      "emptyTranscript": "该条记录暂无转写文本。"
+      "emptyTranscript": "该条记录暂无转写文本。",
+      "switchModel": "切换模型"
     },
     "prefs": {
       "modelTitle": "语音模型",
@@ -1162,6 +1166,10 @@
       "configurePolish": "配置",
       "noBPlusModels": "当前所选语言暂无 B 级及以上推荐模型，请展开下方「全部模型」进行浏览与下载。",
       "customModelActive": "当前已启用：{{name}}"
+    },
+    "window": {
+      "minimize": "最小化窗口",
+      "close": "关闭窗口"
     }
   }
 }

@@ -33,8 +33,8 @@ export const SettingContainer: React.FC<SettingContainerProps> = ({
   );
 
   const containerClasses = grouped
-    ? "px-3.5 py-2.5 rounded-xl transition-colors duration-150 hover:bg-white/[0.025]"
-    : "glass-surface px-4 py-3 rounded-2xl";
+    ? "px-1 py-2.5 transition-colors duration-150 hover:bg-white/[0.02]"
+    : "border-t border-b border-line px-1 py-3";
 
   if (layout === "stacked") {
     if (descriptionMode === "tooltip") {
@@ -73,8 +73,8 @@ export const SettingContainer: React.FC<SettingContainerProps> = ({
   // Horizontal layout (default)
   const horizontalContainerClasses = `${
     grouped
-      ? "flex items-center justify-between min-h-12 px-3.5 py-2.5 rounded-xl transition-colors duration-150 hover:bg-white/[0.025]"
-      : "glass-surface flex items-center justify-between min-h-12 px-4 py-3 rounded-2xl"
+      ? "flex items-center justify-between min-h-11 px-1 py-2.5 transition-colors duration-150 hover:bg-white/[0.02]"
+      : "border-t border-b border-line flex items-center justify-between min-h-11 px-1 py-3"
   }${grow ? " gap-4" : ""}`;
   const titleClasses = grow ? "max-w-2/3 shrink-0" : "max-w-2/3";
   const controlClasses = grow

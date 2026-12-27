@@ -26,7 +26,6 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
-    // Move initial focus inside the drawer for keyboard/screen-reader users.
     const focusTimer = requestAnimationFrame(() => {
       const container = drawerRef.current;
       if (!container) return;
@@ -74,7 +73,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex justify-end bg-background/60 backdrop-blur-xs"
+      className="fixed inset-0 z-40 flex justify-end bg-black/45 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-label={t("sidebar.history")}
@@ -85,19 +84,19 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       <aside
         ref={drawerRef}
         tabIndex={-1}
-        className="w-full max-w-xl h-full bg-background border-s border-line-strong shadow-2xl flex flex-col overflow-hidden outline-none"
+        className="glass-drawer w-full max-w-xl h-full border-s border-line-strong flex flex-col overflow-hidden outline-none"
       >
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-line shrink-0">
-          <h2 className="text-sm font-semibold text-text">
+        <div className="flex items-center justify-between px-5 h-12 border-b border-line shrink-0">
+          <h2 className="text-sm font-medium text-text">
             {t("sidebar.history")}
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label={t("common.close")}
-            className="p-1.5 rounded-lg text-ink-3 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
+            className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
           >
-            <X size={16} aria-hidden="true" />
+            <X size={15} aria-hidden="true" />
           </button>
         </div>
 

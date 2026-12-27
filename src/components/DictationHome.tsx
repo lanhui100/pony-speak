@@ -22,12 +22,12 @@ import { formatDateTime } from "@/utils/dateFormat";
 
 interface DictationHomeProps {
   onOpenHistory: () => void;
-  onGoPreferences: () => void;
+  onGoVoice: () => void;
 }
 
 export const DictationHome: React.FC<DictationHomeProps> = ({
   onOpenHistory,
-  onGoPreferences,
+  onGoVoice,
 }) => {
   const { t, i18n } = useTranslation();
   const osType = useOsType();
@@ -62,7 +62,6 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
     };
   }, []);
 
-  // Keep ref in sync and reset view/copy transient state whenever the displayed entry changes.
   useEffect(() => {
     latestEntryIdRef.current = latestEntry?.id ?? null;
     setShowOriginal(false);
@@ -153,9 +152,9 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
   };
 
   return (
-    <div className="max-w-2xl w-full mx-auto space-y-5 py-2">
-      {/* Readiness summary strip */}
-      <div className="rounded-2xl bg-surface border border-line p-5 flex items-center justify-between gap-4 flex-wrap">
+    <div className="max-w-2xl w-full mx-auto space-y-6 py-2">
+      {/* Flat readiness strip */}
+      <div className="flex items-center justify-between gap-4 flex-wrap pb-4 border-b border-line">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span
@@ -163,7 +162,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
                 activeEntry ? "bg-moss" : "bg-ink-3"
               }`}
             />
-            <span className="text-sm font-semibold text-text truncate">
+            <span className="text-sm font-medium text-text truncate">
               {activeEntry?.name ?? t("minimal.home.noModelSelected")}
             </span>
             {activeGrade && activeGrade.letter !== "none" && (
@@ -182,10 +181,10 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
 
         <button
           type="button"
-          onClick={onGoPreferences}
-          className="px-3 py-1.5 rounded-lg bg-surface-control hover:bg-surface-control-hover border border-line text-xs font-medium text-ink-2 hover:text-text cursor-pointer transition-colors shrink-0"
+          onClick={onGoVoice}
+          className="px-2.5 py-1 rounded-md border border-line hover:bg-surface-control text-xs text-ink-2 hover:text-text cursor-pointer transition-colors shrink-0"
         >
-          {t("minimal.home.adjustPreferences")}
+          {t("minimal.home.switchModel")}
         </button>
       </div>
 
@@ -203,11 +202,11 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}
       </SettingsGroup>
 
-      {/* Safety-net strip: only the latest transcript */}
-      <div className="rounded-2xl bg-surface border border-line p-4 space-y-3">
+      {/* Flat safety-net strip: latest transcript */}
+      <section className="space-y-2.5 pt-1">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-2 text-xs">
-            <span className="font-semibold text-ink-2">
+            <span className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.07em]">
               {t("minimal.home.lastTranscript")}
             </span>
             {latestEntry && (
@@ -222,7 +221,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
               <button
                 type="button"
                 onClick={() => setShowOriginal((v) => !v)}
-                className="px-2 py-1 rounded-md bg-surface-control hover:bg-surface-control-hover border border-line text-xs text-ink-2 hover:text-text cursor-pointer transition-colors"
+                className="px-2 py-1 rounded-md border border-line hover:bg-surface-control text-xs text-ink-2 hover:text-text cursor-pointer transition-colors"
               >
                 {showOriginal
                   ? t("minimal.home.viewPolished")
@@ -233,7 +232,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
               <button
                 type="button"
                 onClick={handleCopyLatest}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-surface-control hover:bg-surface-control-hover border border-line text-xs font-medium text-text cursor-pointer transition-colors"
+                className="flex items-center gap-1 px-2 py-1 rounded-md border border-line hover:bg-surface-control text-xs text-text cursor-pointer transition-colors"
               >
                 {copied ? (
                   <Check size={12} aria-hidden="true" />
@@ -248,7 +247,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
             <button
               type="button"
               onClick={onOpenHistory}
-              className="flex items-center gap-0.5 px-2 py-1 rounded-md text-xs text-ink-3 hover:text-text cursor-pointer transition-colors"
+              className="flex items-center gap-0.5 px-1.5 py-1 rounded-md text-xs text-ink-3 hover:text-text cursor-pointer transition-colors"
             >
               <span>{t("minimal.home.allHistory")}</span>
               <ChevronRight size={13} aria-hidden="true" />
@@ -256,22 +255,24 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
           </div>
         </div>
 
-        {latestEntry ? (
-          displayedText ? (
-            <p className="text-sm text-text leading-relaxed whitespace-pre-wrap line-clamp-4 select-text">
-              {displayedText}
-            </p>
+        <div className="border-t border-b border-line py-3 px-1">
+          {latestEntry ? (
+            displayedText ? (
+              <p className="text-sm text-text leading-relaxed whitespace-pre-wrap line-clamp-4 select-text">
+                {displayedText}
+              </p>
+            ) : (
+              <p className="text-xs text-ink-3">
+                {t("minimal.home.emptyTranscript")}
+              </p>
+            )
           ) : (
             <p className="text-xs text-ink-3">
-              {t("minimal.home.emptyTranscript")}
+              {t("minimal.home.noTranscriptYet")}
             </p>
-          )
-        ) : (
-          <p className="text-xs text-ink-3">
-            {t("minimal.home.noTranscriptYet")}
-          </p>
-        )}
-      </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 };

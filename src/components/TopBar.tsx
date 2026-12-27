@@ -1,10 +1,11 @@
 import React, { useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { FlaskConical, History } from "lucide-react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { FlaskConical, History, Minus, X } from "lucide-react";
 import PonySpeakWordmark from "./icons/PonySpeakWordmark";
 import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
 
-export type MainTab = "dictate" | "preferences" | "debug";
+export type MainTab = "dictate" | "voice" | "polish" | "system" | "debug";
 
 interface TopBarProps {
   activeTab: MainTab;
@@ -30,9 +31,11 @@ export const TopBar: React.FC<TopBarProps> = ({
     icon?: boolean;
   }[] = [
     { id: "dictate", label: t("minimal.tabs.dictate") },
+    { id: "voice", label: t("minimal.tabs.voice") },
+    { id: "polish", label: t("minimal.tabs.polish") },
     {
-      id: "preferences",
-      label: t("minimal.tabs.preferences"),
+      id: "system",
+      label: t("minimal.tabs.system"),
       badge: hasUpdate,
     },
     ...(debugEnabled
@@ -62,16 +65,30 @@ export const TopBar: React.FC<TopBarProps> = ({
     }
   };
 
+  const handleMinimize = () => {
+    void getCurrentWindow().minimize();
+  };
+
+  const handleClose = () => {
+    void getCurrentWindow().close();
+  };
+
   return (
-    <header className="glass-sidebar shrink-0 w-full px-5 py-3 border-b border-line flex items-center justify-between gap-4 select-none">
-      <div className="flex items-center gap-2.5 min-w-0">
-        <PonySpeakWordmark height={21} />
+    <header
+      data-tauri-drag-region
+      className="shrink-0 w-full px-4 h-12 border-b border-line flex items-center justify-between gap-3 select-none"
+    >
+      <div
+        data-tauri-drag-region
+        className="flex items-center gap-2 min-w-0 pointer-events-none"
+      >
+        <PonySpeakWordmark height={19} />
       </div>
 
       <nav
         role="tablist"
         aria-label={t("minimal.tabs.navLabel")}
-        className="flex items-center p-1 rounded-xl bg-surface-control border border-line gap-1"
+        className="flex items-center h-full gap-1"
       >
         {tabs.map((tab, index) => {
           const isActive = activeTab === tab.id;
@@ -89,18 +106,22 @@ export const TopBar: React.FC<TopBarProps> = ({
               tabIndex={isActive ? 0 : -1}
               onClick={() => onTabChange(tab.id)}
               onKeyDown={(e) => handleTabKeyDown(e, index)}
-              className={`flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer transition-all duration-180 ${
-                isActive
-                  ? "bg-surface-elevated text-text shadow-sm"
-                  : "text-ink-2 hover:text-text"
+              className={`relative flex items-center gap-1.5 h-full px-3 text-[13px] font-medium cursor-pointer transition-colors ${
+                isActive ? "text-text" : "text-ink-3 hover:text-ink-2"
               }`}
             >
-              {tab.icon && <FlaskConical size={14} aria-hidden="true" />}
+              {tab.icon && <FlaskConical size={13} aria-hidden="true" />}
               <span>{tab.label}</span>
               {tab.badge && (
                 <span
                   aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full bg-logo-primary animate-pulse"
+                  className="w-1.5 h-1.5 rounded-full bg-logo-primary"
+                />
+              )}
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute bottom-0 inset-x-2 h-[2px] bg-text"
                 />
               )}
             </button>
@@ -108,14 +129,33 @@ export const TopBar: React.FC<TopBarProps> = ({
         })}
       </nav>
 
-      <div className="flex items-center justify-end">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
           onClick={onOpenHistory}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-control hover:bg-surface-control-hover border border-line text-[13px] font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
+          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium text-ink-2 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
         >
-          <History size={15} aria-hidden="true" />
+          <History size={14} aria-hidden="true" />
           <span>{t("sidebar.history")}</span>
+        </button>
+
+        <span aria-hidden="true" className="w-px h-3.5 bg-line mx-1" />
+
+        <button
+          type="button"
+          onClick={handleMinimize}
+          aria-label={t("minimal.window.minimize")}
+          className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
+        >
+          <Minus size={14} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={handleClose}
+          aria-label={t("minimal.window.close")}
+          className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-error/20 cursor-pointer transition-colors"
+        >
+          <X size={14} aria-hidden="true" />
         </button>
       </div>
     </header>

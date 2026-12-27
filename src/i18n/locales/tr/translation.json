@@ -1128,7 +1128,10 @@
     "tabs": {
       "dictate": "Dictate",
       "preferences": "Preferences",
-      "navLabel": "Main navigation"
+      "navLabel": "Main navigation",
+      "voice": "Voice",
+      "polish": "Polish",
+      "system": "System"
     },
     "home": {
       "noModelSelected": "No model selected",
@@ -1141,7 +1144,8 @@
       "allHistory": "All history",
       "noTranscriptYet": "Your most recent dictation will appear here for quick copy.",
       "noModelHint": "Select or download a speech model in Preferences to start dictating.",
-      "emptyTranscript": "No transcribed text available for this entry."
+      "emptyTranscript": "No transcribed text available for this entry.",
+      "switchModel": "Models"
     },
     "prefs": {
       "modelTitle": "Speech Model",
@@ -1162,6 +1166,10 @@
       "configurePolish": "Configure",
       "noBPlusModels": "No B-grade or above models match your current languages. Expand All Models below to browse and download.",
       "customModelActive": "Currently active: {{name}}"
+    },
+    "window": {
+      "minimize": "Minimize window",
+      "close": "Close window"
     }
   }
 }

@@ -30,7 +30,9 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FileDropOverlay } from "./components/FileDropOverlay";
 import { TopBar, type MainTab } from "./components/TopBar";
 import { DictationHome } from "./components/DictationHome";
-import { MinimalPreferences } from "./components/MinimalPreferences";
+import { VoiceTab } from "./components/VoiceTab";
+import { PolishTab } from "./components/PolishTab";
+import { SystemTab } from "./components/SystemTab";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { WhatsNewGate } from "./components/whats-new";
 import { useSettings } from "./hooks/useSettings";
@@ -62,7 +64,7 @@ function App() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const showHistory = useCallback(() => setHistoryOpen(true), []);
   const closeHistory = useCallback(() => setHistoryOpen(false), []);
-  const goPreferences = useCallback(() => setActiveTab("preferences"), []);
+  const goVoice = useCallback(() => setActiveTab("voice"), []);
   const { settings, updateSetting } = useSettings();
   const direction = getLanguageDirection(i18n.language);
   const refreshAudioDevices = useSettingsStore(
@@ -126,10 +128,7 @@ function App() {
       }
     };
 
-    // Add event listener when component mounts
     document.addEventListener("keydown", handleKeyDown);
-
-    // Cleanup event listener when component unmounts
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
     };
@@ -150,8 +149,6 @@ function App() {
     return retired.some((m) => m.id === selectedModel) ? selectedModel : null;
   };
 
-  // Returning users land in the app unless their model needs updating. The
-  // window may start hidden, so bring it forward for the update screen.
   const finishReturningUser = async (retiredModelId: string | null) => {
     if (retiredModelId) {
       await revealMainWindowForPermissions();
@@ -170,7 +167,6 @@ function App() {
       const currentPlatform = platform();
 
       if (hasCompletedOnboarding) {
-        // Returning user - check if they need to grant permissions first
         const retiredModelId = await getMigrationModelId(
           settingsResult.data.selected_model ?? "",
         );
@@ -189,7 +185,6 @@ function App() {
             }
           } catch (e) {
             console.warn("Failed to check macOS permissions:", e);
-            // If we can't check, proceed to main app and let them fix it there
           }
         }
 
@@ -207,13 +202,11 @@ function App() {
             }
           } catch (e) {
             console.warn("Failed to check Windows microphone permissions:", e);
-            // If we can't check, proceed to main app and let them fix it there
           }
         }
 
         await finishReturningUser(retiredModelId);
       } else {
-        // New user - start full onboarding
         setOnboardingStep("flow");
       }
     } catch (error) {
@@ -222,14 +215,11 @@ function App() {
     }
   };
 
-  // Debug: the real onboarding from Welcome, for testing it end to end.
   const runOnboarding = () => {
     clearOnboardingProgress();
     setOnboardingStep("flow");
   };
 
-  // Debug: the real model migration screen. It leads with the selected model
-  // if that's retired, otherwise with the first retired model on disk.
   const runModelMigration = async () => {
     const retired = await commands.getRetiredModels();
     if (retired.length === 0) {
@@ -244,26 +234,20 @@ function App() {
   };
 
   const handleModelSelected = async () => {
-    // Reached when the user picks a different model instead of updating.
     for (const model of await commands.getRetiredModels()) {
       await deleteRetiredModel(model.id);
     }
     setOnboardingStep("done");
   };
 
-  // Still checking onboarding status
   if (onboardingStep === null) {
     return null;
   }
 
-  // Select the content for the current step. NoticePanel is rendered once,
-  // beside this node, so errors surface on every step, including onboarding.
   let content: ReactNode;
   if (onboardingPreview) {
-    // Previews render in the same top-level slot as real onboarding, inert:
-    // no prompts, downloads or setting writes.
     content = (
-      <>
+      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
         <OnboardingFlow
           preview
           previewStep={onboardingPreview}
@@ -272,40 +256,50 @@ function App() {
         <button
           type="button"
           onClick={() => setOnboardingPreview(null)}
-          className="fixed top-4 end-4 z-50 rounded-lg border border-line bg-background px-4 py-2 text-sm font-medium text-text shadow-lg hover:bg-logo-primary/20 cursor-pointer"
+          className="fixed top-4 end-4 z-50 rounded-md border border-line bg-background px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-control cursor-pointer"
         >
           {t("settings.debug.onboardingPreview.exitButton")}
         </button>
-      </>
+      </div>
     );
   } else if (onboardingStep === "flow") {
-    content = <OnboardingFlow onComplete={() => setOnboardingStep("done")} />;
+    content = (
+      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+        <OnboardingFlow onComplete={() => setOnboardingStep("done")} />
+      </div>
+    );
   } else if (onboardingStep === "permissions") {
     content = (
-      <ReturningPermissions
-        onComplete={() => finishReturningUser(migrationModelId)}
-      />
+      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+        <ReturningPermissions
+          onComplete={() => finishReturningUser(migrationModelId)}
+        />
+      </div>
     );
   } else if (onboardingStep === "migration" && migrationModelId) {
     content = (
-      <ModelMigration
-        inUseModelId={migrationModelId}
-        onComplete={() => setOnboardingStep("done")}
-        onChooseAnother={() => setOnboardingStep("replaceModel")}
-      />
+      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+        <ModelMigration
+          inUseModelId={migrationModelId}
+          onComplete={() => setOnboardingStep("done")}
+          onChooseAnother={() => setOnboardingStep("replaceModel")}
+        />
+      </div>
     );
   } else if (onboardingStep === "replaceModel") {
     content = (
-      <ReplaceModel
-        onBack={() => setOnboardingStep("migration")}
-        onComplete={handleModelSelected}
-      />
+      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+        <ReplaceModel
+          onBack={() => setOnboardingStep("migration")}
+          onComplete={handleModelSelected}
+        />
+      </div>
     );
   } else {
     content = (
       <div
         dir={direction}
-        className="h-screen flex flex-col select-none cursor-default"
+        className="glass-window h-screen flex flex-col select-none cursor-default border border-line-strong/70 overflow-hidden"
       >
         <ErrorBoundary context="What's New">
           <WhatsNewGate />
@@ -316,22 +310,21 @@ function App() {
           onOpenHistory={showHistory}
           debugEnabled={Boolean(settings?.debug_mode)}
         />
-        {/* Scrollable main panel area */}
+        {/* Scrollable flat panel area */}
         <div ref={settingsScrollRef} className="flex-1 overflow-y-auto">
           <div
             role="tabpanel"
             id={`panel-${activeTab}`}
             aria-labelledby={`tab-${activeTab}`}
-            className="flex flex-col items-center p-4 gap-4"
+            className="flex flex-col items-center px-5 py-4 gap-4"
           >
             <SecureInputWarning />
             {activeTab === "dictate" && (
-              <DictationHome
-                onOpenHistory={showHistory}
-                onGoPreferences={goPreferences}
-              />
+              <DictationHome onOpenHistory={showHistory} onGoVoice={goVoice} />
             )}
-            {activeTab === "preferences" && <MinimalPreferences />}
+            {activeTab === "voice" && <VoiceTab />}
+            {activeTab === "polish" && <PolishTab />}
+            {activeTab === "system" && <SystemTab />}
             {activeTab === "debug" && settings?.debug_mode && (
               <DebugSettings
                 onPreviewOnboarding={setOnboardingPreview}
