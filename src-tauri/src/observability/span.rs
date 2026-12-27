@@ -46,6 +46,7 @@ pub const ATTR_DICTATION_POST_PROCESS_FAILED: &str = "pony.dictation.post_proces
 pub const ATTR_DICTATION_TRIGGER_MODE: &str = "pony.dictation.trigger_mode";
 pub const ATTR_DICTATION_ACTIVE_APP_CATEGORY: &str = "pony.dictation.active_app_category";
 pub const ATTR_DICTATION_TTFP_MS: &str = "pony.dictation.ttfp_ms";
+pub const ATTR_DICTATION_IDLE_WAIT_MS: &str = "pony.dictation.idle_wait_ms";
 pub const ATTR_DICTATION_UTTERANCE_COUNT: &str = "pony.dictation.utterance_count";
 
 pub const ATTR_ASR_MODEL: &str = "pony.asr.model";
@@ -285,7 +286,8 @@ impl TranscriptionSpan {
         let span = with_tracer(|tracer| {
             let builder = tracer
                 .span_builder(SPAN_TRANSCRIPTION_LOCAL)
-                .with_kind(SpanKind::Internal);
+                .with_kind(SpanKind::Internal)
+                .with_attributes([KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "span")]);
             match parent_cx {
                 Some(cx) => tracer.build_with_context(builder, cx),
                 None => tracer.build(builder),
@@ -344,7 +346,8 @@ impl PreviewSpan {
         let span = with_tracer(|tracer| {
             let builder = tracer
                 .span_builder(SPAN_TRANSCRIPTION_PREVIEW)
-                .with_kind(SpanKind::Internal);
+                .with_kind(SpanKind::Internal)
+                .with_attributes([KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "span")]);
             match parent_cx {
                 Some(cx) => tracer.build_with_context(builder, cx),
                 None => tracer.build(builder),
@@ -393,7 +396,8 @@ impl TurnDetectSpan {
         let span = with_tracer(|tracer| {
             let builder = tracer
                 .span_builder(SPAN_TURN_DETECT)
-                .with_kind(SpanKind::Internal);
+                .with_kind(SpanKind::Internal)
+                .with_attributes([KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "span")]);
             match parent_cx {
                 Some(cx) => tracer.build_with_context(builder, cx),
                 None => tracer.build(builder),
@@ -448,7 +452,8 @@ impl PasteCommitSpan {
         let span = with_tracer(|tracer| {
             let builder = tracer
                 .span_builder(SPAN_PASTE_COMMIT)
-                .with_kind(SpanKind::Internal);
+                .with_kind(SpanKind::Internal)
+                .with_attributes([KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "span")]);
             match parent_cx {
                 Some(cx) => tracer.build_with_context(builder, cx),
                 None => tracer.build(builder),

@@ -958,7 +958,7 @@ pub(crate) async fn process_transcription_output_with_telemetry(
 }
 
 impl ShortcutAction for TranscribeAction {
-    fn start(&self, app: &AppHandle, binding_id: &str, _shortcut_str: &str) {
+    fn start(&self, app: &AppHandle, binding_id: &str, shortcut_str: &str) {
         let start_time = Instant::now();
         debug!("TranscribeAction::start called for binding: {}", binding_id);
 
@@ -1002,12 +1002,12 @@ impl ShortcutAction for TranscribeAction {
         let binding_id = binding_id.to_string();
         crate::hands_free::clear_paused_by_user();
         let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
-        capture_utterance_session(
-            app,
-            &binding_id,
-            session,
-            crate::observability::TriggerMode::Hotkey,
-        );
+        let trigger_mode = if shortcut_str == "hands_free" {
+            crate::observability::TriggerMode::HandsFree
+        } else {
+            crate::observability::TriggerMode::Hotkey
+        };
+        capture_utterance_session(app, &binding_id, session, trigger_mode);
         let tray_started = Instant::now();
         set_tray_state(app, TrayIconState::Recording);
         let tray_elapsed = tray_started.elapsed();
