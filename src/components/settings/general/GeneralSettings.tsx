@@ -7,9 +7,8 @@ import { NoiseSuppression } from "../NoiseSuppression";
 import { ShortcutInput } from "../ShortcutInput";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { OutputDeviceSelector } from "../OutputDeviceSelector";
-import { ShortcutActivationSetting } from "../ShortcutActivation";
 import { HandsFreeMode } from "../HandsFreeMode";
-import { AutoSendOnSilence } from "../AutoSendOnSilence";
+import { AutoSendPace } from "../AutoSendPace";
 import { AudioFeedback } from "../AudioFeedback";
 import { useSettings } from "../../../hooks/useSettings";
 import { VolumeSlider } from "../VolumeSlider";
@@ -23,6 +22,7 @@ export const GeneralSettings: React.FC = () => {
   const { t } = useTranslation();
   const { audioFeedbackEnabled, getSetting } = useSettings();
   const isLinux = type() === "linux";
+  const handsFreeMode = Boolean(getSetting("hands_free_mode"));
   // Only for Chinese speakers, or anyone who already picked a script.
   const speaksChinese =
     (getSetting("spoken_languages") ?? []).some(isChinese) ||
@@ -30,12 +30,14 @@ export const GeneralSettings: React.FC = () => {
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <SettingsGroup title={t("settings.general.title")}>
-        <ShortcutInput shortcutId="transcribe" grouped={true} />
-        <ShortcutActivationSetting descriptionMode="tooltip" grouped={true} />
         <HandsFreeMode descriptionMode="tooltip" grouped={true} />
-        <AutoSendOnSilence descriptionMode="tooltip" grouped={true} />
-        {getSetting("hands_free_mode") && (
-          <ShortcutInput shortcutId="hands_free_toggle" grouped={true} />
+        {handsFreeMode ? (
+          <>
+            <ShortcutInput shortcutId="transcribe" grouped={true} />
+            <AutoSendPace descriptionMode="tooltip" grouped={true} />
+          </>
+        ) : (
+          <ShortcutInput shortcutId="push_to_talk" grouped={true} />
         )}
         {/* Cancel shortcut remains hidden on Linux because of dynamic shortcut instability. */}
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}

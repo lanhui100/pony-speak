@@ -233,14 +233,17 @@ fn auto_send_tracker_respects_semantic_and_fallback_windows() {
     let t1 = t0 + Duration::from_secs(4);
     assert_eq!(tracker.observe(true, 4000, t1, false), (false, true));
 
-    // At 900ms silence without semantic turn -> does not fire yet
+    // Default Natural pace: 1200ms semantic / 3000ms fallback
     assert_eq!(
-        tracker.observe(false, 512, t1 + Duration::from_millis(950), false),
+        tracker.observe(false, 512, t1 + Duration::from_millis(1150), true),
         (false, false)
     );
-    // With semantic turn ended -> fires immediately once >= 900ms elapsed
     assert_eq!(
-        tracker.observe(false, 512, t1 + Duration::from_millis(950), true),
+        tracker.observe(false, 512, t1 + Duration::from_millis(1250), false),
+        (false, false)
+    );
+    assert_eq!(
+        tracker.observe(false, 512, t1 + Duration::from_millis(1250), true),
         (true, false)
     );
     // Fires at most once per session
@@ -249,15 +252,36 @@ fn auto_send_tracker_respects_semantic_and_fallback_windows() {
         (false, false)
     );
 
-    // Fallback without semantic turn fires at >= 1800ms
+    // Default Natural fallback without semantic turn fires at >= 3000ms
     let mut fallback = AutoSendTracker::new();
     assert_eq!(fallback.observe(true, 6000, t0, false), (false, true));
     assert_eq!(
-        fallback.observe(false, 512, t0 + Duration::from_millis(1700), false),
+        fallback.observe(false, 512, t0 + Duration::from_millis(2900), false),
         (false, false)
     );
     assert_eq!(
-        fallback.observe(false, 512, t0 + Duration::from_millis(1850), false),
+        fallback.observe(false, 512, t0 + Duration::from_millis(3050), false),
+        (true, false)
+    );
+
+    // Custom Compact (900/2000) and Relaxed (1800/4000) windows
+    let (compact_sem, compact_fb) = crate::settings::AutoSendPace::Compact.silence_windows();
+    let mut compact = AutoSendTracker::with_windows(compact_sem, compact_fb);
+    assert_eq!(compact.observe(true, 6000, t0, false), (false, true));
+    assert_eq!(
+        compact.observe(false, 512, t0 + Duration::from_millis(950), true),
+        (true, false)
+    );
+
+    let (relaxed_sem, relaxed_fb) = crate::settings::AutoSendPace::Relaxed.silence_windows();
+    let mut relaxed = AutoSendTracker::with_windows(relaxed_sem, relaxed_fb);
+    assert_eq!(relaxed.observe(true, 6000, t0, false), (false, true));
+    assert_eq!(
+        relaxed.observe(false, 512, t0 + Duration::from_millis(3900), false),
+        (false, false)
+    );
+    assert_eq!(
+        relaxed.observe(false, 512, t0 + Duration::from_millis(4050), false),
         (true, false)
     );
 }

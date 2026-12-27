@@ -38,25 +38,6 @@ const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 300;
 const NOTICE_PILL_CHROME = 44;
 
-const formatShortcutLabel = (raw: string | undefined): string => {
-  if (!raw) return "";
-  return raw
-    .split("+")
-    .map((part) => {
-      const p = part.trim().toLowerCase();
-      if (p === "ctrl" || p === "control") return "Ctrl";
-      if (p === "shift") return "Shift";
-      if (p === "alt") return "Alt";
-      if (p === "option") return "Option";
-      if (p === "cmd" || p === "command" || p === "super" || p === "meta") {
-        return "Cmd";
-      }
-      if (p === "space") return "Space";
-      return p.length === 1 ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1);
-    })
-    .join("+");
-};
-
 /**
  * Reduces a raw mic FFT/level frame into a single normalized voice energy
  * sample in [0, 1] for the chronological left-scrolling waveform timeline.
@@ -95,9 +76,6 @@ const RecordingOverlay: React.FC = () => {
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [noticeWidth, setNoticeWidth] = useState<number>();
-  const [handsFreeMode, setHandsFreeMode] = useState(false);
-  const [handsFreeShortcut, setHandsFreeShortcut] = useState("");
-  const [deactivatedHover, setDeactivatedHover] = useState(false);
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
@@ -116,13 +94,9 @@ const RecordingOverlay: React.FC = () => {
         setPosition(
           settings.data.overlay_position === "top" ? "top" : "bottom",
         );
-        setHandsFreeMode(Boolean(settings.data.hands_free_mode));
-        const binding =
-          settings.data.bindings?.hands_free_toggle?.current_binding;
-        setHandsFreeShortcut(formatShortcutLabel(binding));
       }
     } catch {
-      // Keep previous/default placement & shortcut
+      // Keep previous/default placement
     }
   };
 
@@ -152,7 +126,6 @@ const RecordingOverlay: React.FC = () => {
           const overlayState = event.payload as OverlayState;
           clearTimeout(fadeTimerRef.current);
           if (!isNoticeState(overlayState)) setNotice(null);
-          if (overlayState !== "deactivated") setDeactivatedHover(false);
           if (
             overlayState === "recording" ||
             overlayState === "streaming" ||
@@ -182,23 +155,11 @@ const RecordingOverlay: React.FC = () => {
           setIsVisible(false);
           setCaptureReady(false);
           pendingEnergyRef.current = 0;
-          setDeactivatedHover(false);
           clearTimeout(fadeTimerRef.current);
           fadeTimerRef.current = setTimeout(() => {
             setNotice(null);
             setStreamText({ committed: "", tentative: "" });
           }, OVERLAY_FADE_MS);
-        }),
-      );
-
-      register(
-        await listen<string>("hands-free-state", async (event) => {
-          const hfState = event.payload;
-          if (hfState === "off") {
-            setHandsFreeMode(false);
-          } else {
-            await refreshOverlaySettings();
-          }
         }),
       );
 
@@ -319,15 +280,6 @@ const RecordingOverlay: React.FC = () => {
     pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 16;
   };
 
-  const handleStopOrPause = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (handsFreeMode) {
-      commands.toggleHandsFreeActive();
-    } else {
-      commands.cancelOperation();
-    }
-  };
-
   // Chronological left-scrolling waveform: newest bar enters on the right and scrolls left
   const renderWaveform = (mode: "ready" | "arming" | "processing") => (
     <div className={`swave ${mode}`} dir="ltr">
@@ -361,79 +313,31 @@ const RecordingOverlay: React.FC = () => {
     </div>
   );
 
-  const stopBtn = (
-    <button
-      className="sx"
-      aria-label={
-        handsFreeMode ? t("overlay.pauseHandsFree") : t("tray.cancel")
-      }
-      title={handsFreeMode ? t("overlay.pauseHandsFree") : t("tray.cancel")}
-      onClick={handleStopOrPause}
-    >
-      {handsFreeMode ? (
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path
-            d="M4 4 L12 12 M12 4 L4 12"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-          />
-        </svg>
-      )}
-    </button>
-  );
-
-  // ---- State 1: Hands-Free Deactivated Circular Capsule ----
+  // ---- State 1: Hands-Free Deactivated Light Circular Indicator (click-through) ----
   if (state === "deactivated") {
-    const tooltipText = handsFreeShortcut
-      ? t("overlay.handsFreeDeactivatedTooltip", {
-          shortcut: handsFreeShortcut,
-        })
-      : t("overlay.handsFreeDeactivatedTooltipNoKey");
-
     return (
       <div
         dir={direction}
         className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
       >
-        <div className={`sdeact-wrap ${position}`}>
-          <div
-            className={`sdeact-tip ${deactivatedHover ? "show" : ""}`}
-            role="tooltip"
+        <div className="sdeact-indicator" aria-hidden="true">
+          <svg
+            className="sdeact-icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
           >
-            {tooltipText}
-          </div>
-          <button
-            type="button"
-            className="scard sdeact-btn"
-            aria-label={tooltipText}
-            onMouseEnter={() => setDeactivatedHover(true)}
-            onMouseLeave={() => setDeactivatedHover(false)}
-            onClick={() => commands.toggleHandsFreeActive()}
-          >
-            {/* Semantic MicOff icon */}
-            <svg
-              className="sdeact-icon"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <line x1="2" y1="2" x2="22" y2="22" />
-              <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
-              <path d="M5 10v2a7 7 0 0 0 12 5" />
-              <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
-              <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
-              <line x1="12" y1="19" x2="12" y2="22" />
-            </svg>
-          </button>
+            <line x1="2" y1="2" x2="22" y2="22" />
+            <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+            <path d="M5 10v2a7 7 0 0 0 12 5" />
+            <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+            <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+            <line x1="12" y1="19" x2="12" y2="22" />
+          </svg>
         </div>
       </div>
     );
@@ -452,7 +356,6 @@ const RecordingOverlay: React.FC = () => {
         <div
           className="scard compact ccopied"
           style={noticeWidth ? { width: noticeWidth } : undefined}
-          onClick={() => commands.dismissOverlayNotice()}
         >
           <div className="sbase snotice">
             <svg
@@ -474,17 +377,10 @@ const RecordingOverlay: React.FC = () => {
     );
   }
 
-  // Ultra-slim compact row: waveform (plus stop button when Hands-Free is active)
-  const compactWaveRow = (mode: "ready" | "arming" | "processing") =>
-    handsFreeMode ? (
-      <div className="sbase sbase-hf-compact">
-        <div className="sbase-l" />
-        {renderWaveform(mode)}
-        <div className="sbase-r">{stopBtn}</div>
-      </div>
-    ) : (
-      <div className="sbase">{renderWaveform(mode)}</div>
-    );
+  // Ultra-slim minimalist waveform-only pill
+  const compactWaveRow = (mode: "ready" | "arming" | "processing") => (
+    <div className="sbase">{renderWaveform(mode)}</div>
+  );
 
   const noticeRow = (
     <div className="sbase snotice">
@@ -498,9 +394,6 @@ const RecordingOverlay: React.FC = () => {
     </span>
   );
   const noticeClass = shownNotice ? `cnotice level-${shownNotice.level}` : "";
-  const dismissNotice = shownNotice
-    ? () => commands.dismissOverlayNotice()
-    : undefined;
 
   // ---- State 3: Live streaming with detached floating preview above the capsule ----
   const liveNotice = state === "live_notice" ? shownNotice : null;
@@ -525,10 +418,7 @@ const RecordingOverlay: React.FC = () => {
           className={`sstream-wrap ${position} ${isVisible ? "" : "leaving"}`}
         >
           {showPreviewBubble && (
-            <div
-              className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}
-              onClick={dismissNotice}
-            >
+            <div className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}>
               <div
                 className={`stext-cap ${overflowing ? "overflowing" : ""}`}
                 ref={capRef}
@@ -553,11 +443,8 @@ const RecordingOverlay: React.FC = () => {
             </div>
           )}
           <div
-            className={`scard compact ${working ? "cworking" : ""} ${
-              handsFreeMode && !liveNotice ? "hf-compact" : ""
-            } ${noticeClass}`}
+            className={`scard compact ${working ? "cworking" : ""} ${noticeClass}`}
             style={liveNotice ? { width: noticeWidth } : undefined}
-            onClick={dismissNotice}
           >
             {liveNotice
               ? noticeRow
@@ -580,11 +467,8 @@ const RecordingOverlay: React.FC = () => {
     >
       {noticeProbe}
       <div
-        className={`scard compact ${working && isVisible ? "cworking" : ""} ${
-          handsFreeMode && !shownNotice ? "hf-compact" : ""
-        } ${noticeClass}`}
+        className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
         style={shownNotice ? { width: noticeWidth } : undefined}
-        onClick={dismissNotice}
       >
         {shownNotice
           ? noticeRow

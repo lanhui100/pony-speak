@@ -12,10 +12,10 @@ use crate::audio_toolkit::{
 /// Minimum accumulated active-speech samples (~300 ms at 16 kHz) before
 /// post-speech silence is allowed to trigger auto-send.
 const MIN_AUTO_SEND_SPEECH_SAMPLES: usize = (constants::WHISPER_SAMPLE_RATE as usize * 3) / 10;
-/// Silence confirmation window after `smart-turn-v3.2` confirms a semantic turn ended.
-const AUTO_SEND_SEMANTIC_SILENCE: Duration = Duration::from_millis(900);
-/// Fallback silence confirmation window when no semantic turn signal is available.
-const AUTO_SEND_FALLBACK_SILENCE: Duration = Duration::from_millis(1800);
+/// Default silence confirmation window after `smart-turn-v3.2` confirms a semantic turn ended.
+const DEFAULT_AUTO_SEND_SEMANTIC_SILENCE: Duration = Duration::from_millis(1200);
+/// Default fallback silence confirmation window when no semantic turn signal is available.
+const DEFAULT_AUTO_SEND_FALLBACK_SILENCE: Duration = Duration::from_millis(3000);
 /// Minimum RMS energy for a VAD-accepted frame to count as active speech rather
 /// than post-speech VAD hangover silence.
 const AUTO_SEND_SPEECH_RMS_FLOOR: f32 = 0.008;
@@ -81,7 +81,7 @@ pub type LevelCallback = Arc<dyn Fn(Vec<f32>) + Send + Sync + 'static>;
 /// order. Used to feed live streaming transcription as audio arrives.
 pub type AudioFrameCallback = Arc<dyn Fn(&[f32]) + Send + Sync + 'static>;
 
-/// Callbacks that enable post-speech silence auto-send inside `CaptureSink`.
+/// Callbacks and timing thresholds that enable post-speech silence auto-send inside `CaptureSink`.
 pub struct AutoSendHooks {
     /// Invoked once when post-speech silence crosses the active endpoint threshold.
     pub on_auto_send: Arc<dyn Fn() + Send + Sync + 'static>,
@@ -89,6 +89,10 @@ pub struct AutoSendHooks {
     pub is_semantic_turn_ended: Arc<dyn Fn() -> bool + Send + Sync + 'static>,
     /// Invoked when fresh active speech resumes so a stale semantic-turn flag is cleared.
     pub on_speech_resumed: Arc<dyn Fn() + Send + Sync + 'static>,
+    /// Silence confirmation window after `smart-turn-v3.2` confirms semantic completion.
+    pub semantic_silence: Duration,
+    /// Fallback silence confirmation window when no semantic turn signal is available.
+    pub fallback_silence: Duration,
 }
 
 /// Pure, deterministic post-speech silence tracker for automatic finalize & send.
@@ -96,14 +100,25 @@ pub(crate) struct AutoSendTracker {
     speech_samples: usize,
     last_speech_at: Option<Instant>,
     fired: bool,
+    semantic_silence: Duration,
+    fallback_silence: Duration,
 }
 
 impl AutoSendTracker {
     pub(crate) fn new() -> Self {
+        Self::with_windows(
+            DEFAULT_AUTO_SEND_SEMANTIC_SILENCE,
+            DEFAULT_AUTO_SEND_FALLBACK_SILENCE,
+        )
+    }
+
+    pub(crate) fn with_windows(semantic_silence: Duration, fallback_silence: Duration) -> Self {
         Self {
             speech_samples: 0,
             last_speech_at: None,
             fired: false,
+            semantic_silence,
+            fallback_silence,
         }
     }
 
@@ -131,9 +146,9 @@ impl AutoSendTracker {
             return (false, false);
         };
         let threshold = if semantic_turn_ended {
-            AUTO_SEND_SEMANTIC_SILENCE
+            self.semantic_silence
         } else {
-            AUTO_SEND_FALLBACK_SILENCE
+            self.fallback_silence
         };
         if now.saturating_duration_since(last_speech) >= threshold {
             self.fired = true;
@@ -206,6 +221,12 @@ impl CaptureSink {
             vad.detector.reset();
         }
         let frame_samples = vad.frame_samples();
+        let auto_send_tracker = match auto_send_hooks.as_ref() {
+            Some(hooks) => {
+                AutoSendTracker::with_windows(hooks.semantic_silence, hooks.fallback_silence)
+            }
+            None => AutoSendTracker::new(),
+        };
         Self {
             vad,
             policy,
@@ -214,7 +235,7 @@ impl CaptureSink {
             vad_pending: Vec::with_capacity(frame_samples * 2),
             vad_frame_buf: vec![0.0; frame_samples],
             auto_send_hooks,
-            auto_send_tracker: AutoSendTracker::new(),
+            auto_send_tracker,
             visualizer: AudioVisualiser::new(
                 constants::WHISPER_SAMPLE_RATE,
                 VISUALIZER_WINDOW,

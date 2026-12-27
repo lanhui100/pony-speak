@@ -22,11 +22,25 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use crate::settings::APPLE_INTELLIGENCE_DEFAULT_MODEL_ID;
 use crate::settings::{
-    self, get_settings, AutoSubmitKey, ChineseScript, ClipboardHandling, KeyboardImplementation,
-    LLMPrompt, LanguageDetectionMode, OverlayPosition, OverlayStyle, PasteMethod,
-    ShortcutActivation, ShortcutBinding, SoundTheme, Theme, TypingTool, VadBackend,
+    self, get_settings, AppSettings, AutoSendPace, AutoSubmitKey, ChineseScript, ClipboardHandling,
+    KeyboardImplementation, LLMPrompt, LanguageDetectionMode, OverlayPosition, OverlayStyle,
+    PasteMethod, ShortcutActivation, ShortcutBinding, SoundTheme, Theme, TypingTool, VadBackend,
     APPLE_INTELLIGENCE_PROVIDER_ID,
 };
+
+/// Returns whether a shortcut binding ID should be registered globally under
+/// the current settings. Hands-Free ON registers `transcribe` (unified toggle);
+/// Hands-Free OFF registers `push_to_talk` (direct hold-to-talk). The retired
+/// `hands_free_toggle` binding is never registered.
+pub fn should_register_binding(id: &str, settings: &AppSettings) -> bool {
+    match id {
+        "cancel" | "hands_free_toggle" => false,
+        "transcribe_with_post_process" => settings.post_process_enabled,
+        "transcribe" => settings.hands_free_mode,
+        "push_to_talk" => !settings.hands_free_mode,
+        _ => true,
+    }
+}
 use crate::tray;
 
 // Note: Commands are accessed via shortcut::hotkeys:: in lib.rs
@@ -221,17 +235,23 @@ pub fn change_binding(
         }
     }
 
-    // Unregister the existing binding
-    if let Err(e) = unregister_shortcut(&app, binding_to_modify.clone()) {
-        let error_msg = format!("Failed to unregister shortcut: {}", e);
-        error!("change_binding error: {}", error_msg);
+    let should_register = should_register_binding(&id, &settings);
+
+    // Unregister the existing binding if it is currently active
+    if should_register {
+        if let Err(e) = unregister_shortcut(&app, binding_to_modify.clone()) {
+            let error_msg = format!("Failed to unregister shortcut: {}", e);
+            error!("change_binding error: {}", error_msg);
+        }
     }
 
     // Validate the new shortcut for the current keyboard implementation
     if let Err(e) = validate_shortcut_for_implementation(&binding, settings.keyboard_implementation)
     {
         warn!("change_binding validation error: {}", e);
-        restore_registration(&app, &binding_to_modify);
+        if should_register {
+            restore_registration(&app, &binding_to_modify);
+        }
         return Err(e);
     }
 
@@ -239,19 +259,21 @@ pub fn change_binding(
     let mut updated_binding = binding_to_modify.clone();
     updated_binding.current_binding = binding;
 
-    // Register the new binding
-    if let Err(e) = register_shortcut(&app, updated_binding.clone()) {
-        let error_msg = format!("Failed to register shortcut: {}", e);
-        error!("change_binding error: {}", error_msg);
-        restore_registration(&app, &binding_to_modify);
-        return Ok(BindingResponse {
-            success: false,
-            binding: None,
-            error: Some(error_msg),
-        });
+    // Register the new binding only when it is active in the current mode
+    if should_register {
+        if let Err(e) = register_shortcut(&app, updated_binding.clone()) {
+            let error_msg = format!("Failed to register shortcut: {}", e);
+            error!("change_binding error: {}", error_msg);
+            restore_registration(&app, &binding_to_modify);
+            return Ok(BindingResponse {
+                success: false,
+                binding: None,
+                error: Some(error_msg),
+            });
+        }
     }
 
-    let is_hands_free_binding = id == "hands_free_toggle";
+    let is_hands_free_binding = id == "transcribe" || id == "hands_free_toggle";
 
     // Update the binding in the settings
     settings.bindings.insert(id, updated_binding.clone());
@@ -314,13 +336,7 @@ pub fn suspend_all_shortcuts(app: &AppHandle) {
 pub fn resume_all_shortcuts(app: &AppHandle) {
     let settings = get_settings(app);
     for (id, binding) in &settings.bindings {
-        if id == "cancel" {
-            continue;
-        }
-        if id == "transcribe_with_post_process" && !settings.post_process_enabled {
-            continue;
-        }
-        if id == "hands_free_toggle" && !settings.hands_free_mode {
+        if !should_register_binding(id, &settings) {
             continue;
         }
         if let Err(e) = register_shortcut(app, binding.clone()) {
@@ -510,18 +526,7 @@ fn register_all_shortcuts_for_implementation(
     let mut current_settings = settings::get_settings(app);
 
     for (id, default_binding) in &default_bindings {
-        // Skip cancel shortcut as it's dynamically registered
-        if id == "cancel" {
-            continue;
-        }
-
-        // Skip post-processing shortcut when the feature is disabled
-        if id == "transcribe_with_post_process" && !current_settings.post_process_enabled {
-            continue;
-        }
-
-        // Skip hands-free toggle shortcut when hands-free mode is disabled
-        if id == "hands_free_toggle" && !current_settings.hands_free_mode {
+        if !should_register_binding(id, &current_settings) {
             continue;
         }
 
@@ -1473,16 +1478,45 @@ pub fn change_auto_send_on_silence_setting(app: AppHandle, enabled: bool) -> Res
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_auto_send_pace_setting(app: AppHandle, pace: AutoSendPace) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.auto_send_pace = pace;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_hands_free_mode_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.hands_free_mode = enabled;
     settings::write_settings(&app, settings.clone());
 
-    if let Some(binding) = settings.bindings.get("hands_free_toggle").cloned() {
-        if enabled {
-            let _ = register_shortcut(&app, binding);
-        } else {
-            let _ = unregister_shortcut(&app, binding);
+    // Never keep the retired `hands_free_toggle` binding registered.
+    if let Some(legacy) = settings.bindings.get("hands_free_toggle").cloned() {
+        let _ = unregister_shortcut(&app, legacy);
+    }
+
+    // Mutually exclusive mode shortcuts:
+    // - Hands-Free ON: `transcribe` (unified toggle) active, `push_to_talk` inactive.
+    // - Hands-Free OFF: `push_to_talk` active, `transcribe` inactive.
+    if enabled {
+        if let Some(ptt) = settings.bindings.get("push_to_talk").cloned() {
+            let _ = unregister_shortcut(&app, ptt);
+        }
+        if let Some(transcribe) = settings.bindings.get("transcribe").cloned() {
+            if let Err(e) = register_shortcut(&app, transcribe) {
+                warn!("Failed to register transcribe shortcut for hands-free mode: {e}");
+            }
+        }
+    } else {
+        if let Some(transcribe) = settings.bindings.get("transcribe").cloned() {
+            let _ = unregister_shortcut(&app, transcribe);
+        }
+        if let Some(ptt) = settings.bindings.get("push_to_talk").cloned() {
+            if let Err(e) = register_shortcut(&app, ptt) {
+                warn!("Failed to register push_to_talk shortcut: {e}");
+            }
         }
     }
 

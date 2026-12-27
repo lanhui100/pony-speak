@@ -9,7 +9,7 @@ use tauri::{AppHandle, Manager};
 
 use crate::actions::ACTION_MAP;
 use crate::managers::audio::AudioRecordingManager;
-use crate::settings::get_settings;
+use crate::settings::{get_settings, ShortcutActivation};
 use crate::transcription_coordinator::is_transcribe_binding;
 use crate::TranscriptionCoordinator;
 
@@ -34,7 +34,34 @@ pub fn handle_shortcut_event(
 ) {
     let settings = get_settings(app);
 
-    // Transcribe bindings are handled by the coordinator.
+    // Unified shortcut routing:
+    // - Hands-Free ON: `transcribe` toggles Deactivated <-> Active on key press only.
+    // - Hands-Free OFF: `push_to_talk` (or `transcribe`) runs direct Push-to-Talk.
+    if binding_id == "transcribe" && settings.hands_free_mode {
+        if is_pressed {
+            if let Err(e) = crate::hands_free::toggle_active(app) {
+                warn!("Failed to toggle hands-free active state: {e}");
+            }
+        }
+        return;
+    }
+
+    if binding_id == "push_to_talk" || (binding_id == "transcribe" && !settings.hands_free_mode) {
+        if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+            coordinator.send_input(
+                "transcribe",
+                hotkey_string,
+                is_pressed,
+                ShortcutActivation::PushToTalk,
+                std::time::Duration::ZERO,
+            );
+        } else {
+            warn!("TranscriptionCoordinator is not initialized");
+        }
+        return;
+    }
+
+    // Remaining transcribe bindings (e.g. transcribe_with_post_process) use the coordinator.
     if is_transcribe_binding(binding_id) {
         if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
             coordinator.send_input(

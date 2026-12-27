@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings as Settings,
   AudioDevice,
+  AutoSendPace,
   PostProcessApiFormat,
   ChineseScript,
   TranscribeAcceleratorSetting,
@@ -200,6 +201,8 @@ const settingUpdaters: {
     commands.changeNoiseSuppressionSetting(value as boolean),
   auto_send_on_silence: (value) =>
     commands.changeAutoSendOnSilenceSetting(value as boolean),
+  auto_send_pace: (value) =>
+    commands.changeAutoSendPaceSetting(value as AutoSendPace),
   hands_free_mode: (value) =>
     commands.changeHandsFreeModeSetting(value as boolean),
   long_form_chunking: (value) =>

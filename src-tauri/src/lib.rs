@@ -746,6 +746,7 @@ pub fn run(cli_args: CliArgs) {
             shortcut::change_vad_enabled_setting,
             shortcut::change_noise_suppression_setting,
             shortcut::change_auto_send_on_silence_setting,
+            shortcut::change_auto_send_pace_setting,
             shortcut::change_hands_free_mode_setting,
             shortcut::toggle_hands_free_active,
             shortcut::change_long_form_chunking_setting,

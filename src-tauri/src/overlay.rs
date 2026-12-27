@@ -53,9 +53,9 @@ tauri_panel! {
 const OVERLAY_WIDTH: f64 = 266.0;
 const OVERLAY_HEIGHT: f64 = 50.0;
 
-// Circular Hands-Free deactivated capsule (40x40 circle + room for hover tooltip)
-const OVERLAY_DEACTIVATED_WIDTH: f64 = 340.0;
-const OVERLAY_DEACTIVATED_HEIGHT: f64 = 90.0;
+// Circular Hands-Free deactivated indicator (36x36 circle + subtle shadow slack, 100% click-through)
+const OVERLAY_DEACTIVATED_WIDTH: f64 = 56.0;
+const OVERLAY_DEACTIVATED_HEIGHT: f64 = 56.0;
 
 // Detached preview bubble (up to ~76px) + 8px gap + 26px pill + padding
 const OVERLAY_STREAM_WIDTH: f64 = 400.0;
@@ -181,16 +181,21 @@ fn init_gtk_layer_shell(overlay_window: &tauri::webview::WebviewWindow) -> bool 
     false
 }
 
-/// Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` on `hwnd` (must run on UI thread)
-/// and returns `true` if the extended style changed so callers can pass `SWP_FRAMECHANGED`.
+/// Applies `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT` on `hwnd`
+/// (must run on UI thread) so the overlay never steals focus and is 100% mouse click-through.
+/// Returns `true` if the extended style changed so callers can pass `SWP_FRAMECHANGED`.
 #[cfg(target_os = "windows")]
 unsafe fn ensure_windows_noactivate_hwnd(hwnd: windows::Win32::Foundation::HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowLongW, SetWindowLongW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TRANSPARENT,
     };
 
     let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-    let desired = ex_style | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+    let desired = ex_style
+        | (WS_EX_NOACTIVATE.0 as i32)
+        | (WS_EX_TOOLWINDOW.0 as i32)
+        | (WS_EX_TRANSPARENT.0 as i32);
     if desired != ex_style {
         let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, desired);
         true
@@ -524,6 +529,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     #[allow(unused_variables)]
     match builder.build() {
         Ok(window) => {
+            let _ = window.set_ignore_cursor_events(true);
             #[cfg(target_os = "windows")]
             {
                 apply_windows_noactivate(&window);
@@ -581,6 +587,9 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             .build()
         {
             Ok(panel) => {
+                if let Some(window) = app_handle.get_webview_window("recording_overlay") {
+                    let _ = window.set_ignore_cursor_events(true);
+                }
                 panel.hide();
             }
             Err(e) => {
@@ -618,6 +627,9 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
     // Size the overlay for this state (compact vs. streaming), then position it.
     let (width, height) = overlay_dimensions(state);
     if let Some(overlay_window) = app_handle.get_webview_window("recording_overlay") {
+        // Guarantee 100% mouse click-through across window re-shows and DPI transitions.
+        let _ = overlay_window.set_ignore_cursor_events(true);
+
         // Invalidate any delayed hide still in flight from a previous session
         // (see `hide_recording_overlay`).
         OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
