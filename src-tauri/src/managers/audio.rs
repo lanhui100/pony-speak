@@ -1364,7 +1364,32 @@ impl AudioRecordingManager {
         self.cancel_generation.load(Ordering::Acquire) != generation
     }
 
+    /// Pad very short non-empty clips (< 1.0 s) with trailing silence to 1.25 s
+    /// so Whisper/ASR engines have enough context.
+    pub fn pad_short_samples(samples: &mut Vec<f32>) {
+        let s_len = samples.len();
+        if s_len < WHISPER_SAMPLE_RATE && s_len > 0 {
+            samples.resize(WHISPER_SAMPLE_RATE * 5 / 4, 0.0);
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn stop_recording(&self, binding_id: &str, cancel_generation: u64) -> Option<Vec<f32>> {
+        self.stop_recording_inner(binding_id, cancel_generation, true)
+    }
+
+    /// Stop recording and return unpadded PCM samples (used by voiceprint gating
+    /// and enrollment so short-utterance thresholds operate on true audio length).
+    pub fn stop_recording_raw(&self, binding_id: &str, cancel_generation: u64) -> Option<Vec<f32>> {
+        self.stop_recording_inner(binding_id, cancel_generation, false)
+    }
+
+    fn stop_recording_inner(
+        &self,
+        binding_id: &str,
+        cancel_generation: u64,
+        pad_short: bool,
+    ) -> Option<Vec<f32>> {
         self.invalidate_recording_readiness();
         let mut state = self.state.lock().unwrap();
 
@@ -1423,16 +1448,11 @@ impl AudioRecordingManager {
                     return None;
                 }
 
-                // Pad if very short
-                let s_len = samples.len();
-                // debug!("Got {} samples", s_len);
-                if s_len < WHISPER_SAMPLE_RATE && s_len > 0 {
-                    let mut padded = samples;
-                    padded.resize(WHISPER_SAMPLE_RATE * 5 / 4, 0.0);
-                    Some(padded)
-                } else {
-                    Some(samples)
+                let mut samples = samples;
+                if pad_short {
+                    Self::pad_short_samples(&mut samples);
                 }
+                Some(samples)
             }
             _ => None,
         }
@@ -1477,6 +1497,41 @@ impl AudioRecordingManager {
             }
             RecordingState::Idle => {}
         }
+    }
+
+    /// Cancel an ongoing recording only if it belongs to `binding_id`.
+    /// Returns `true` if a matching recording was cancelled.
+    pub fn cancel_recording_for_binding(&self, binding_id: &str) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let matches_binding = matches!(
+            *state,
+            RecordingState::Recording {
+                binding_id: ref active
+            } if active == binding_id
+        );
+        if !matches_binding {
+            return false;
+        }
+
+        self.invalidate_recording_readiness();
+        self.cancel_generation.fetch_add(1, Ordering::AcqRel);
+        self.set_state(&mut state, RecordingState::Idle);
+        drop(state);
+
+        if let Some(microphone) = self.recorder.lock().unwrap().as_ref() {
+            let _ = self.collect_recording(microphone);
+        }
+
+        *self.is_recording.lock().unwrap() = false;
+
+        if matches!(*self.mode.lock().unwrap(), MicrophoneMode::OnDemand) {
+            if get_settings(&self.app_handle).lazy_stream_close {
+                self.schedule_lazy_close();
+            } else {
+                self.stop_microphone_stream();
+            }
+        }
+        true
     }
 }
 

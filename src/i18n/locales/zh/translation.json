@@ -957,6 +957,72 @@
           "relaunchFailed": "更新已安装，但自动重启失败，请手动重启应用。"
         }
       }
+    },
+    "voiceprint": {
+      "title": "增强声纹识别",
+      "enabled": {
+        "label": "启用声纹验证",
+        "description": "仅转写并输入与您本人声纹匹配的语音，自动过滤旁人说话和背景外放。"
+      },
+      "model": {
+        "title": "声纹模型",
+        "description": "本地 WeSpeaker ResNet34 ONNX 模型（约 {{sizeMb}} MB），纯离线 CPU 推理，不上传任何音频。",
+        "download": "下载模型",
+        "downloading": "正在下载 {{percent}}%",
+        "ready": "已就绪",
+        "delete": "删除声纹模型"
+      },
+      "enrollment": {
+        "title": "声纹注册",
+        "progress": "已录入 {{count}} / {{recommended}} 条推荐样本",
+        "recordSample": "录制样本",
+        "stopAndSave": "停止并保存",
+        "cancel": "取消",
+        "clear": "清除声纹",
+        "promptLabel": "请朗读：",
+        "prompts": {
+          "first": "小马语音只听从我本人的声音，自动忽略周围环境里的其他对话。",
+          "second": "今天天气很好，我正在安静的环境中录制我的个人声纹样本。",
+          "third": "即使旁边有人聊天或播放视频，也请准确识别并保留我自己的语音。"
+        },
+        "savedSummary": "已保存第 {{count}} 条样本（时长 {{durationMs}} ms，一致性 {{consistency}}%）。"
+      },
+      "test": {
+        "start": "实时测试声纹",
+        "stopAndCheck": "停止并检测",
+        "matched": "本人匹配（相似度 {{score}}%，耗时 {{inferMs}} ms）",
+        "rejected": "非本人语音（相似度 {{score}}%，耗时 {{inferMs}} ms）"
+      },
+      "scope": {
+        "title": "生效范围",
+        "description": "选择哪些听写模式启用声纹门控。",
+        "options": {
+          "handsFreeOnly": "仅 Hands-Free 模式",
+          "always": "全部模式（Hands-Free + 按键说话）"
+        },
+        "descriptions": {
+          "handsFreeOnly": "推荐。保护持续监听免受旁人干扰，同时不影响手动按键说话。",
+          "always": "对每次听写都执行声纹校验，包括手动按键说话。"
+        }
+      },
+      "sensitivity": {
+        "title": "匹配灵敏度",
+        "description": "控制双阈值声纹门控的严格程度。",
+        "options": {
+          "relaxed": "宽松",
+          "balanced": "平衡",
+          "strict": "严格"
+        },
+        "descriptions": {
+          "relaxed": "阈值较低，换耳机或轻声说话时更不容易误拒。",
+          "balanced": "推荐。在拦截旁人语音与保持本人流畅输入之间取得平衡。",
+          "strict": "阈值较高，适合嘈杂办公环境强力过滤旁人语音。"
+        }
+      },
+      "segmentFilter": {
+        "label": "长语音分段过滤",
+        "description": "对较长录音（>= 4.5 秒）按滑动窗口自动剔除非本人语音片段后再转写。"
+      }
     }
   },
   "footer": {

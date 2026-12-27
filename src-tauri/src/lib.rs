@@ -37,6 +37,7 @@ mod tray;
 mod tray_i18n;
 pub mod turn_detection;
 mod utils;
+pub mod voiceprint;
 pub mod webkit_renderer;
 
 pub use cli::CliArgs;
@@ -217,9 +218,15 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     );
     let history_manager =
         Arc::new(HistoryManager::new(app_handle).expect("Failed to initialize history manager"));
+    let voiceprint_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .expect("Failed to resolve app data dir for voiceprint manager");
+    let voiceprint_manager = Arc::new(voiceprint::VoiceprintManager::new(&voiceprint_data_dir));
 
     // Add managers to Tauri's managed state
     app_handle.manage(recording_manager.clone());
+    app_handle.manage(voiceprint_manager.clone());
     app_handle.manage(model_manager.clone());
     app_handle.manage(transcription_manager.clone());
     app_handle.manage(history_manager.clone());
@@ -834,6 +841,18 @@ pub fn run(cli_args: CliArgs) {
             notices::get_active_notices,
             notices::dismiss_notice,
             notices::dismiss_overlay_notice,
+            commands::voiceprint::get_voiceprint_status,
+            commands::voiceprint::download_voiceprint_model,
+            commands::voiceprint::delete_voiceprint_model,
+            commands::voiceprint::start_voiceprint_capture,
+            commands::voiceprint::cancel_voiceprint_capture,
+            commands::voiceprint::stop_and_enroll_voiceprint_sample,
+            commands::voiceprint::stop_and_verify_voiceprint_test,
+            commands::voiceprint::delete_voiceprint_profile,
+            commands::voiceprint::change_voiceprint_enabled_setting,
+            commands::voiceprint::change_voiceprint_scope_setting,
+            commands::voiceprint::change_voiceprint_sensitivity_setting,
+            commands::voiceprint::change_voiceprint_segment_filter_setting,
         ])
         .events(collect_events![
             managers::history::HistoryUpdatePayload,

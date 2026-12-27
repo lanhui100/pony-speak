@@ -1105,6 +1105,92 @@ async dismissNotice(source: NoticeSource, code: NoticeCode) : Promise<void> {
  */
 async dismissOverlayNotice() : Promise<void> {
     await TAURI_INVOKE("dismiss_overlay_notice");
+},
+async getVoiceprintStatus() : Promise<VoiceprintStatus> {
+    return await TAURI_INVOKE("get_voiceprint_status");
+},
+async downloadVoiceprintModel() : Promise<Result<VoiceprintStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("download_voiceprint_model") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteVoiceprintModel() : Promise<Result<VoiceprintStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_voiceprint_model") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async startVoiceprintCapture() : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("start_voiceprint_capture") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelVoiceprintCapture() : Promise<void> {
+    await TAURI_INVOKE("cancel_voiceprint_capture");
+},
+async stopAndEnrollVoiceprintSample() : Promise<Result<VoiceprintEnrollResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_and_enroll_voiceprint_sample") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async stopAndVerifyVoiceprintTest() : Promise<Result<VoiceprintTestResult, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("stop_and_verify_voiceprint_test") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async deleteVoiceprintProfile() : Promise<Result<VoiceprintStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_voiceprint_profile") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceprintEnabledSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voiceprint_enabled_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceprintScopeSetting(scope: VoiceprintScope) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voiceprint_scope_setting", { scope }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceprintSensitivitySetting(sensitivity: VoiceprintSensitivity) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voiceprint_sensitivity_setting", { sensitivity }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async changeVoiceprintSegmentFilterSetting(enabled: boolean) : Promise<Result<null, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("change_voiceprint_segment_filter_setting", { enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1229,8 +1315,16 @@ overlay_style?: OverlayStyle;
  * Hands-Free mode: shows a circular deactivated capsule when idle and lets
  * the user toggle dictation via hotkey or click without stealing focus.
  */
-hands_free_mode?: boolean; noise_suppression_enabled?: boolean; auto_send_on_silence?: boolean; auto_send_pace?: AutoSendPace }
+hands_free_mode?: boolean; noise_suppression_enabled?: boolean; voiceprint_enabled?: boolean; voiceprint_scope?: VoiceprintScope; voiceprint_sensitivity?: VoiceprintSensitivity; voiceprint_segment_filter?: boolean; auto_send_on_silence?: boolean; auto_send_pace?: AutoSendPace }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
+export type EnrollmentQuality = { duration_ms: number; rms: number; clipping_ratio: number }
+export type VoiceprintDecisionKind = "accept" | "accept_locked_short" | "accept_borderline_ptt" | "accept_filtered" | "reject" | "skipped"
+export type VoiceprintDownloadProgress = { downloaded: number; total: number; percentage: number }
+export type VoiceprintEnrollResult = { sample_count: number; recommended_samples: number; consistency: number; quality: EnrollmentQuality }
+export type VoiceprintScope = "hands_free_only" | "always"
+export type VoiceprintSensitivity = "relaxed" | "balanced" | "strict"
+export type VoiceprintStatus = { model_downloaded: boolean; model_downloading: boolean; model_size_mb: number; profile_enrolled: boolean; sample_count: number; recommended_samples: number; updated_at: number | null }
+export type VoiceprintTestResult = { score: number; decision: VoiceprintDecisionKind; high_threshold: number; low_threshold: number; audio_ms: number; infer_ms: number }
 export type AutoSendPace = "compact" | "natural" | "relaxed"
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"
 export type AutoUnavailableReason = 

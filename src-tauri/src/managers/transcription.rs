@@ -371,6 +371,13 @@ impl TranscriptionManager {
                             }
                         }
                     }
+
+                    // Also unload the voiceprint ONNX model when idle past the configured timeout.
+                    if let Some(vp) =
+                        app_handle_cloned.try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+                    {
+                        vp.maybe_unload_idle(timeout);
+                    }
                 }
                 debug!("Idle watcher thread shutting down gracefully");
             });

@@ -9,6 +9,7 @@ import { SettingContainer } from "./ui/SettingContainer";
 import { Dialog } from "./ui/Dialog";
 import { PreferredLanguages } from "./settings/PreferredLanguages";
 import { ChineseScriptSetting } from "./settings/ChineseScript";
+import { VoiceprintSettings } from "./settings/VoiceprintSettings";
 import { MicrophoneSelector } from "./settings/MicrophoneSelector";
 import { NoiseSuppression } from "./settings/NoiseSuppression";
 import { AudioFeedback } from "./settings/AudioFeedback";
@@ -264,6 +265,9 @@ export const MinimalPreferences: React.FC = () => {
           </div>
         </div>
       </SettingsGroup>
+
+      {/* Voiceprint Speaker Verification */}
+      <VoiceprintSettings />
 
       {/* 3. Microphone & Sound Feedback */}
       <SettingsGroup title={t("settings.sound.title")}>
