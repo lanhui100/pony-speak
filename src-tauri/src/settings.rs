@@ -170,6 +170,32 @@ pub enum PasteMethod {
     ExternalScript,
 }
 
+/// Silence confirmation pace for Hands-Free automatic finalize & send.
+/// Tuned to natural human inter-clause and inter-sentence pause timing.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoSendPace {
+    /// Snappier sending for short commands (900ms semantic / 2000ms fallback).
+    Compact,
+    /// Balanced natural conversation pace (1200ms semantic / 3000ms fallback).
+    #[default]
+    Natural,
+    /// Extra thinking-pause headroom for long dictation (1800ms semantic / 4000ms fallback).
+    Relaxed,
+}
+
+impl AutoSendPace {
+    /// Returns `(semantic_turn_silence, fallback_silence)` confirmation windows.
+    pub fn silence_windows(self) -> (std::time::Duration, std::time::Duration) {
+        use std::time::Duration;
+        match self {
+            Self::Compact => (Duration::from_millis(900), Duration::from_millis(2000)),
+            Self::Natural => (Duration::from_millis(1200), Duration::from_millis(3000)),
+            Self::Relaxed => (Duration::from_millis(1800), Duration::from_millis(4000)),
+        }
+    }
+}
+
 /// How the transcribe shortcut's key events drive a recording.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[serde(rename_all = "snake_case")]
@@ -582,9 +608,12 @@ pub struct AppSettings {
     #[serde(default = "default_noise_suppression_enabled")]
     pub noise_suppression_enabled: bool,
     /// Automatically finalize and paste when the speaker pauses in Toggle / locked mode.
-    /// (Hands-Free mode always auto-sends on post-speech silence.)
+    /// (Retained for backwards-compatible deserialization; Hands-Free always auto-sends.)
     #[serde(default)]
     pub auto_send_on_silence: bool,
+    /// Pause confirmation timing used by Hands-Free auto-send.
+    #[serde(default)]
+    pub auto_send_pace: AutoSendPace,
 }
 
 fn default_noise_suppression_enabled() -> bool {
@@ -1098,6 +1127,26 @@ pub fn get_default_settings() -> AppSettings {
             current_binding: default_hands_free_shortcut.to_string(),
         },
     );
+    #[cfg(target_os = "windows")]
+    let default_ptt_shortcut = "alt_right";
+    #[cfg(target_os = "macos")]
+    let default_ptt_shortcut = "option_right";
+    #[cfg(target_os = "linux")]
+    let default_ptt_shortcut = "ctrl+alt+space";
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let default_ptt_shortcut = "alt+space";
+
+    bindings.insert(
+        "push_to_talk".to_string(),
+        ShortcutBinding {
+            id: "push_to_talk".to_string(),
+            name: "Push to Talk".to_string(),
+            description: "Hold to dictate and release to transcribe when Hands-Free is off."
+                .to_string(),
+            default_binding: default_ptt_shortcut.to_string(),
+            current_binding: default_ptt_shortcut.to_string(),
+        },
+    );
 
     AppSettings {
         settings_schema_version: default_settings_schema_version(),
@@ -1171,6 +1220,7 @@ pub fn get_default_settings() -> AppSettings {
         hands_free_mode: false,
         noise_suppression_enabled: default_noise_suppression_enabled(),
         auto_send_on_silence: false,
+        auto_send_pace: AutoSendPace::default(),
     }
 }
 

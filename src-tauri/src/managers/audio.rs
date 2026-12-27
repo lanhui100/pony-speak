@@ -1168,8 +1168,9 @@ impl AudioRecordingManager {
             let current_settings = get_settings(&self.app_handle);
             let noise_suppression = current_settings.noise_suppression_enabled;
             crate::hands_free::clear_semantic_turn_ended();
-            let auto_send_enabled =
-                crate::hands_free::is_active() || current_settings.auto_send_on_silence;
+            let auto_send_enabled = crate::hands_free::is_active();
+            let (semantic_silence, fallback_silence) =
+                current_settings.auto_send_pace.silence_windows();
             let auto_send_hooks = auto_send_enabled.then(|| {
                 let app_for_send = self.app_handle.clone();
                 AutoSendHooks {
@@ -1178,6 +1179,8 @@ impl AudioRecordingManager {
                     }),
                     is_semantic_turn_ended: Arc::new(crate::hands_free::is_semantic_turn_ended),
                     on_speech_resumed: Arc::new(crate::hands_free::clear_semantic_turn_ended),
+                    semantic_silence,
+                    fallback_silence,
                 }
             });
             let sink = CaptureSink::new(

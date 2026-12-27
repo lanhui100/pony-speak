@@ -296,9 +296,15 @@ export const keycapLabels = (binding: string, osType: OSType): string[] =>
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part) => {
-      const key = part.replace(/_(left|right)$/, "");
+      const sideMatch = part.match(/^(.*)_(left|right)$/);
+      const key = sideMatch ? sideMatch[1] : part;
       const glyphs = osType === "macos" ? MAC_KEYCAPS : PC_KEYCAPS;
-      return glyphs[key] ?? capitalizeKey(key);
+      const label = glyphs[key] ?? capitalizeKey(key);
+      if (sideMatch) {
+        const side = sideMatch[2] === "left" ? "Left" : "Right";
+        return `${side} ${label}`;
+      }
+      return label;
     });
 
 /** "⌥ Space" on macOS, "Alt + Space" elsewhere. */

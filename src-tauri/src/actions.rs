@@ -78,8 +78,8 @@ fn emit_transcription_complete_with_delay(
     }
     let (should_resume, default_delay_ms) = match outcome {
         TranscriptionOutcome::Typed => (true, 250),
-        TranscriptionOutcome::Empty => (true, 600),
-        TranscriptionOutcome::Silent | TranscriptionOutcome::Failed => (false, 0),
+        TranscriptionOutcome::Empty | TranscriptionOutcome::Silent => (true, 600),
+        TranscriptionOutcome::Failed => (false, 0),
     };
     crate::hands_free::on_utterance_completed(
         app,
@@ -106,7 +106,7 @@ fn finish_without_text(
     sample_count: usize,
     stop_time: Instant,
 ) {
-    if input_silent {
+    if input_silent && !crate::hands_free::is_active() {
         warn!("The microphone sent only digital silence; nothing was transcribed");
         notices::raise(
             app,
