@@ -479,6 +479,92 @@ pub fn normalize_transcription_output(text: &str) -> String {
     normalized.trim().to_string()
 }
 
+/// Maximum clip duration (ms) eligible for standalone noise-filler suppression.
+/// Accounts for VAD pre-roll (450 ms) + streaming hangover (1650 ms) + brief
+/// transient noise bursts (~900 ms).
+const SHORT_NOISE_MAX_AUDIO_MS: i64 = 3_000;
+
+/// Maximum clip duration (ms) for short-clip ASR subtitle hallucination phrases.
+const SHORT_HALLUCINATION_MAX_AUDIO_MS: i64 = 2_500;
+
+/// CJK single-character vocalized filler/noise outputs commonly hallucinated by
+/// generative ASR models on keyboard clicks, breaths, or ambient noise.
+const CJK_NOISE_FILLER_CHARS: &[char] = &[
+    '嗯', '呃', '额', '啊', '哦', '噢', '唉', '哎', '哼', '唔', '嘶',
+];
+
+/// Latin-script vocalized filler tokens commonly hallucinated on short noise.
+const LATIN_NOISE_FILLER_TOKENS: &[&str] = &[
+    "uh", "uhm", "um", "umm", "uhh", "uhhh", "eh", "ehh", "ehm", "ah", "ahh", "ahm", "hm", "hmm",
+    "hmmm", "mm", "mmm", "mhm", "huh", "oh", "ooh", "er", "erm", "shh", "tsk",
+];
+
+/// Unmistakable short-clip silence/noise hallucinations from subtitle corpora
+/// (deliberately excludes real conversational replies like "thank you" or "ok").
+const SHORT_ASR_HALLUCINATIONS: &[&str] = &[
+    "thanks for watching",
+    "thank you for watching",
+    "subtitles by",
+    "amaraorg",
+    "谢谢观看",
+    "感谢观看",
+    "感谢收看",
+    "请不吝点赞",
+    "字幕由",
+    "优优独播剧场",
+];
+
+/// Returns `true` when a short clip's entire transcript consists solely of
+/// noise-induced filler interjections (e.g. "嗯。", "呃", "uhm") or known
+/// silence hallucinations, so it can be dropped before LLM post-processing and
+/// pasting without affecting real speech.
+pub fn is_short_noise_filler(text: &str, audio_duration_ms: i64) -> bool {
+    if audio_duration_ms > SHORT_NOISE_MAX_AUDIO_MS {
+        return false;
+    }
+
+    let cleaned: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // 1. Pure CJK filler/interjection sounds (1..=3 chars, e.g. "嗯", "嗯嗯", "呃", "啊")
+    let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact_chars = compact.chars().count();
+    if (1..=3).contains(&compact_chars)
+        && compact.chars().all(|c| CJK_NOISE_FILLER_CHARS.contains(&c))
+    {
+        return true;
+    }
+
+    // 2. Pure Latin vocalized filler tokens (1..=2 tokens, e.g. "uh", "hmm", "uh hm")
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    if (1..=2).contains(&tokens.len())
+        && tokens
+            .iter()
+            .all(|tok| LATIN_NOISE_FILLER_TOKENS.contains(tok))
+    {
+        return true;
+    }
+
+    // 3. Known short-clip ASR subtitle hallucinations
+    if audio_duration_ms <= SHORT_HALLUCINATION_MAX_AUDIO_MS {
+        let normalized = tokens.join(" ");
+        if SHORT_ASR_HALLUCINATIONS.contains(&normalized.as_str())
+            || SHORT_ASR_HALLUCINATIONS.contains(&compact.as_str())
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -883,5 +969,58 @@ mod tests {
         let custom_words = vec!["你号".to_string()];
         let result = apply_custom_words(text, &custom_words, 1.0);
         assert_eq!(result, text);
+    }
+
+    #[test]
+    fn test_is_short_noise_filler_drops_noise_interjections_and_hallucinations() {
+        for sample in [
+            "嗯",
+            "嗯。",
+            "嗯...",
+            "嗯嗯",
+            "呃",
+            "啊？",
+            "哦。",
+            "哼",
+            "唔",
+            "uh",
+            "Um.",
+            "hmm...",
+            "uh hm",
+            "谢谢观看。",
+            "Thanks for watching!",
+        ] {
+            assert!(
+                is_short_noise_filler(sample, 1_500),
+                "expected noise filler to be filtered: {sample}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_short_noise_filler_preserves_real_short_replies_and_long_clips() {
+        for sample in [
+            "好的",
+            "是的",
+            "收到",
+            "哈哈",
+            "嗯，好的",
+            "ok",
+            "yes",
+            "Thank you.",
+            "um hello",
+            "",
+            "...",
+        ] {
+            assert!(
+                !is_short_noise_filler(sample, 1_500),
+                "expected real utterance to be preserved: {sample}"
+            );
+        }
+
+        // Long clips (> 3s) are never dropped by the short-noise guard.
+        assert!(!is_short_noise_filler("嗯。", 3_500));
+        // Subtitle hallucinations above 2.5s are preserved.
+        assert!(!is_short_noise_filler("谢谢观看。", 2_800));
     }
 }

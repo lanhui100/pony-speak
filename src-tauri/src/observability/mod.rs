@@ -159,6 +159,29 @@ mod tests {
                 live_decode: false,
             });
         }
+        {
+            let mut preview_span = PreviewSpan::start(trace.context());
+            preview_span.record(&PreviewMetrics {
+                trigger: "first",
+                audio_ms: 1000,
+                rtf: 0.3,
+                rollback_chars: 0,
+                total_chars: 12,
+            });
+        }
+        {
+            let mut turn_span = TurnDetectSpan::start(trace.context());
+            turn_span.record(&TurnDetectMetrics {
+                silence_ms: 600,
+                window_ms: 4000,
+                complete_prob: 0.92,
+                complete: true,
+            });
+        }
+        {
+            let mut paste_span = PasteCommitSpan::start(trace.context());
+            paste_span.record(Some(true), false);
+        }
 
         let llm_fut = crate::llm_client::send_chat_completion(
             &test_provider,
@@ -204,6 +227,18 @@ mod tests {
         assert!(
             text_lossy.contains("transcription.local"),
             "missing transcription.local span"
+        );
+        assert!(
+            text_lossy.contains("transcription.preview"),
+            "missing transcription.preview span"
+        );
+        assert!(
+            text_lossy.contains("turn.detect"),
+            "missing turn.detect span"
+        );
+        assert!(
+            text_lossy.contains("paste.commit"),
+            "missing paste.commit span"
         );
         assert!(text_lossy.contains("llm.chat"), "missing llm.chat span");
         assert!(
