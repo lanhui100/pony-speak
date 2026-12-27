@@ -20,7 +20,9 @@ use super::chunked::{ChunkSetup, PendingSetup};
 use super::{emit_stream_text, join_chunks, PreviewScript, RunOutcome, TranscriptionManager};
 use crate::audio_toolkit::chunking::join_transcripts;
 use crate::engine_supervisor::{CancelMark, EngineError};
-use crate::observability::span::{ATTR_DICTATION_TTFP_MS, ATTR_DICTATION_UTTERANCE_COUNT};
+use crate::observability::span::{
+    ATTR_DICTATION_IDLE_WAIT_MS, ATTR_DICTATION_TTFP_MS, ATTR_DICTATION_UTTERANCE_COUNT,
+};
 use crate::observability::{PreviewMetrics, PreviewSpan};
 use crate::settings::{get_settings, AppSettings};
 use crate::turn_detection::should_insert_paragraph_break;
@@ -83,8 +85,10 @@ impl PreviewTrigger {
 /// without requiring a loaded ASR engine).
 #[derive(Debug)]
 struct AdaptivePreviewScheduler {
-    /// Worker-anchored start instant (measures decode-start to first preview).
+    /// Worker-anchored start instant (measures idle wait before speech onset).
     session_started: Instant,
+    /// First instant voiced speech was observed in this session (anchors TTFP).
+    first_speech_at: Option<Instant>,
     last_refresh_at: Option<Instant>,
     last_infer_duration: Duration,
     last_speech_at: Option<Instant>,
@@ -98,6 +102,7 @@ impl AdaptivePreviewScheduler {
     fn new(now: Instant) -> Self {
         Self {
             session_started: now,
+            first_speech_at: None,
             last_refresh_at: None,
             last_infer_duration: Duration::ZERO,
             last_speech_at: None,
@@ -123,12 +128,22 @@ impl AdaptivePreviewScheduler {
         }
     }
 
-    fn session_elapsed_ms(&self, now: Instant) -> i64 {
-        i64::try_from(
-            now.saturating_duration_since(self.session_started)
-                .as_millis(),
-        )
-        .unwrap_or(i64::MAX)
+    /// Time from first voiced speech (falling back to session start) to `now`.
+    fn speech_ttfp_ms(&self, now: Instant) -> i64 {
+        let anchor = self.first_speech_at.unwrap_or(self.session_started);
+        i64::try_from(now.saturating_duration_since(anchor).as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// Silence duration between session start and first voiced speech, if observed.
+    fn idle_wait_ms(&self) -> Option<i64> {
+        self.first_speech_at.map(|onset| {
+            i64::try_from(
+                onset
+                    .saturating_duration_since(self.session_started)
+                    .as_millis(),
+            )
+            .unwrap_or(i64::MAX)
+        })
     }
 
     fn has_speech_in_segment(&self) -> bool {
@@ -156,6 +171,7 @@ impl AdaptivePreviewScheduler {
         let chunk_has_speech = voiced_samples_in_chunk(pcm) > 0;
         let tail_has_speech = tail_is_speech(pcm);
         if chunk_has_speech {
+            self.first_speech_at.get_or_insert(now);
             self.new_speech_since_refresh = true;
             self.has_speech_in_segment = true;
             self.last_speech_at = Some(now);
@@ -632,10 +648,13 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 let produced_text = !hypothesis.is_empty();
                 if produced_text && !self.ttfp_recorded {
                     self.ttfp_recorded = true;
-                    let ttfp_ms = self.scheduler.session_elapsed_ms(completed_at);
+                    let ttfp_ms = self.scheduler.speech_ttfp_ms(completed_at);
                     if let Some(cx) = &self.parent_cx {
-                        cx.span()
-                            .set_attribute(KeyValue::new(ATTR_DICTATION_TTFP_MS, ttfp_ms));
+                        let span = cx.span();
+                        span.set_attribute(KeyValue::new(ATTR_DICTATION_TTFP_MS, ttfp_ms));
+                        if let Some(idle_ms) = self.scheduler.idle_wait_ms() {
+                            span.set_attribute(KeyValue::new(ATTR_DICTATION_IDLE_WAIT_MS, idle_ms));
+                        }
                     }
                 }
 
@@ -901,5 +920,30 @@ mod tests {
         assert!(!can_reuse_preview_cache(32_000, 40_000, 4_000));
         // Sanity check: cached_len > active_len never reuses
         assert!(!can_reuse_preview_cache(40_000, 32_000, 0));
+    }
+
+    #[test]
+    fn speech_ttfp_excludes_leading_idle_silence_and_reports_idle_wait() {
+        let t0 = Instant::now();
+        let mut sched = AdaptivePreviewScheduler::new(t0);
+        let silence = vec![0.0_f32; 4000];
+        let speech = vec![0.05_f32; 16_000];
+
+        // 45 seconds of idle silence (e.g. Hands-Free armed between utterances)
+        assert_eq!(
+            sched.observe_frame(&silence, 4000, t0 + Duration::from_secs(45)),
+            None
+        );
+        assert_eq!(sched.idle_wait_ms(), None);
+
+        // User begins speaking at t0 + 60s
+        let speech_onset = t0 + Duration::from_secs(60);
+        assert_eq!(
+            sched.observe_frame(&speech, 16_000, speech_onset),
+            Some(PreviewTrigger::First)
+        );
+        let completed = speech_onset + Duration::from_millis(850);
+        assert_eq!(sched.idle_wait_ms(), Some(60_000));
+        assert_eq!(sched.speech_ttfp_ms(completed), 850);
     }
 }
