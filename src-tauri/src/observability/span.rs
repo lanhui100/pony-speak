@@ -18,6 +18,7 @@ pub const SPAN_DICTATION: &str = "dictation";
 pub const SPAN_TRANSCRIPTION_LOCAL: &str = "transcription.local";
 pub const SPAN_TRANSCRIPTION_PREVIEW: &str = "transcription.preview";
 pub const SPAN_TURN_DETECT: &str = "turn.detect";
+pub const SPAN_VOICEPRINT_VERIFY: &str = "voiceprint.verify";
 pub const SPAN_LLM_CHAT: &str = "llm.chat";
 pub const SPAN_PASTE_COMMIT: &str = "paste.commit";
 
@@ -67,6 +68,17 @@ pub const ATTR_TURN_SILENCE_MS: &str = "pony.turn.silence_ms";
 pub const ATTR_TURN_WINDOW_MS: &str = "pony.turn.window_ms";
 pub const ATTR_TURN_COMPLETE_PROB: &str = "pony.turn.complete_prob";
 pub const ATTR_TURN_DECISION: &str = "pony.turn.decision";
+
+// Voiceprint verification span attributes
+pub const ATTR_VOICEPRINT_SCORE: &str = "pony.voiceprint.score";
+pub const ATTR_VOICEPRINT_HIGH_THRESHOLD: &str = "pony.voiceprint.high_threshold";
+pub const ATTR_VOICEPRINT_LOW_THRESHOLD: &str = "pony.voiceprint.low_threshold";
+pub const ATTR_VOICEPRINT_DECISION: &str = "pony.voiceprint.decision";
+pub const ATTR_VOICEPRINT_AUDIO_MS: &str = "pony.voiceprint.audio_ms";
+pub const ATTR_VOICEPRINT_INFER_MS: &str = "pony.voiceprint.infer_ms";
+pub const ATTR_VOICEPRINT_LOCKED_WINDOW: &str = "pony.voiceprint.locked_window";
+pub const ATTR_VOICEPRINT_SEGMENTS_KEPT: &str = "pony.voiceprint.segments_kept";
+pub const ATTR_VOICEPRINT_SEGMENTS_DROPPED: &str = "pony.voiceprint.segments_dropped";
 
 pub const ATTR_LLM_MODE: &str = "pony.llm.mode";
 pub const ATTR_LLM_ENDPOINT_SANITIZED: &str = "pony.llm.endpoint";
@@ -157,6 +169,20 @@ pub struct TurnDetectMetrics {
     pub window_ms: i64,
     pub complete_prob: f64,
     pub complete: bool,
+}
+
+/// Metrics recorded on a `voiceprint.verify` child span.
+#[derive(Debug, Clone)]
+pub struct VoiceprintMetrics {
+    pub score: f64,
+    pub high_threshold: f64,
+    pub low_threshold: f64,
+    pub decision: &'static str,
+    pub audio_ms: i64,
+    pub infer_ms: i64,
+    pub locked_window: bool,
+    pub segments_kept: i64,
+    pub segments_dropped: i64,
 }
 
 /// Root trace guard for one dictation session (`dictation`).
@@ -435,6 +461,65 @@ impl TurnDetectSpan {
 }
 
 impl Drop for TurnDetectSpan {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            span.end();
+        }
+    }
+}
+
+/// Child span for a voiceprint verification gate (`voiceprint.verify`).
+pub struct VoiceprintSpan {
+    span: Option<SdkSpan>,
+}
+
+impl VoiceprintSpan {
+    pub fn start(parent_cx: Option<&Context>) -> Self {
+        let span = with_tracer(|tracer| {
+            let builder = tracer
+                .span_builder(SPAN_VOICEPRINT_VERIFY)
+                .with_kind(SpanKind::Internal)
+                .with_attributes([KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "span")]);
+            match parent_cx {
+                Some(cx) => tracer.build_with_context(builder, cx),
+                None => tracer.build(builder),
+            }
+        });
+        Self { span }
+    }
+
+    pub fn record(&mut self, metrics: &VoiceprintMetrics) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(ATTR_VOICEPRINT_SCORE, metrics.score));
+        span.set_attribute(KeyValue::new(
+            ATTR_VOICEPRINT_HIGH_THRESHOLD,
+            metrics.high_threshold,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_VOICEPRINT_LOW_THRESHOLD,
+            metrics.low_threshold,
+        ));
+        span.set_attribute(KeyValue::new(ATTR_VOICEPRINT_DECISION, metrics.decision));
+        span.set_attribute(KeyValue::new(ATTR_VOICEPRINT_AUDIO_MS, metrics.audio_ms));
+        span.set_attribute(KeyValue::new(ATTR_VOICEPRINT_INFER_MS, metrics.infer_ms));
+        span.set_attribute(KeyValue::new(
+            ATTR_VOICEPRINT_LOCKED_WINDOW,
+            metrics.locked_window,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_VOICEPRINT_SEGMENTS_KEPT,
+            metrics.segments_kept,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_VOICEPRINT_SEGMENTS_DROPPED,
+            metrics.segments_dropped,
+        ));
+    }
+}
+
+impl Drop for VoiceprintSpan {
     fn drop(&mut self) {
         if let Some(mut span) = self.span.take() {
             span.end();

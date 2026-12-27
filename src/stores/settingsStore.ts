@@ -5,6 +5,8 @@ import type {
   AppSettings as Settings,
   AudioDevice,
   AutoSendPace,
+  VoiceprintScope,
+  VoiceprintSensitivity,
   PostProcessApiFormat,
   ChineseScript,
   TranscribeAcceleratorSetting,
@@ -199,6 +201,14 @@ const settingUpdaters: {
   vad_enabled: (value) => commands.changeVadEnabledSetting(value as boolean),
   noise_suppression_enabled: (value) =>
     commands.changeNoiseSuppressionSetting(value as boolean),
+  voiceprint_enabled: (value) =>
+    commands.changeVoiceprintEnabledSetting(value as boolean),
+  voiceprint_scope: (value) =>
+    commands.changeVoiceprintScopeSetting(value as VoiceprintScope),
+  voiceprint_sensitivity: (value) =>
+    commands.changeVoiceprintSensitivitySetting(value as VoiceprintSensitivity),
+  voiceprint_segment_filter: (value) =>
+    commands.changeVoiceprintSegmentFilterSetting(value as boolean),
   auto_send_on_silence: (value) =>
     commands.changeAutoSendOnSilenceSetting(value as boolean),
   auto_send_pace: (value) =>

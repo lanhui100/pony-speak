@@ -957,6 +957,72 @@
           "relaunchFailed": "更新已安裝，但自動重啟失敗，請手動重啟應用程式。"
         }
       }
+    },
+    "voiceprint": {
+      "title": "增強聲紋辨識",
+      "enabled": {
+        "label": "啟用聲紋驗證",
+        "description": "僅轉寫並輸入與您本人聲紋相符的語音，自動過濾旁人說話與背景外放。"
+      },
+      "model": {
+        "title": "聲紋模型",
+        "description": "本地 WeSpeaker ResNet34 ONNX 模型（約 {{sizeMb}} MB），純離線 CPU 推理，不上傳任何音訊。",
+        "download": "下載模型",
+        "downloading": "正在下載 {{percent}}%",
+        "ready": "已就緒",
+        "delete": "刪除聲紋模型"
+      },
+      "enrollment": {
+        "title": "聲紋註冊",
+        "progress": "已錄入 {{count}} / {{recommended}} 筆建議樣本",
+        "recordSample": "錄製樣本",
+        "stopAndSave": "停止並儲存",
+        "cancel": "取消",
+        "clear": "清除聲紋",
+        "promptLabel": "請朗讀：",
+        "prompts": {
+          "first": "小馬語音只聽從我本人的聲音，自動忽略周圍環境中的其他對話。",
+          "second": "今天天氣很好，我正在安靜的環境中錄製我的個人聲紋樣本。",
+          "third": "即使旁邊有人聊天或播放影片，也請準確辨識並保留我自己的語音。"
+        },
+        "savedSummary": "已儲存第 {{count}} 筆樣本（時長 {{durationMs}} ms，一致性 {{consistency}}%）。"
+      },
+      "test": {
+        "start": "即時測試聲紋",
+        "stopAndCheck": "停止並檢測",
+        "matched": "本人相符（相似度 {{score}}%，耗時 {{inferMs}} ms）",
+        "rejected": "非本人語音（相似度 {{score}}%，耗時 {{inferMs}} ms）"
+      },
+      "scope": {
+        "title": "生效範圍",
+        "description": "選擇哪些聽寫模式啟用聲紋門控。",
+        "options": {
+          "handsFreeOnly": "僅 Hands-Free 模式",
+          "always": "全部模式（Hands-Free + 按鍵說話）"
+        },
+        "descriptions": {
+          "handsFreeOnly": "建議。保護持續監聽免受旁人干擾，同時不影響手動按鍵說話。",
+          "always": "對每次聽寫都執行聲紋驗證，包含手動按鍵說話。"
+        }
+      },
+      "sensitivity": {
+        "title": "比對靈敏度",
+        "description": "控制雙閾值聲紋門控的嚴格程度。",
+        "options": {
+          "relaxed": "寬鬆",
+          "balanced": "平衡",
+          "strict": "嚴格"
+        },
+        "descriptions": {
+          "relaxed": "閾值較低，更換耳機或輕聲說話時較不容易誤拒。",
+          "balanced": "建議。在攔截旁人語音與保持本人流暢輸入之間取得平衡。",
+          "strict": "閾值較高，適合吵雜辦公環境強力過濾旁人語音。"
+        }
+      },
+      "segmentFilter": {
+        "label": "長語音分段過濾",
+        "description": "對較長錄音（>= 4.5 秒）以滑動視窗自動剔除非本人語音片段後再轉寫。"
+      }
     }
   },
   "footer": {

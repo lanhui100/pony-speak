@@ -1,4 +1,5 @@
 use crate::utils;
+pub use crate::voiceprint::{VoiceprintScope, VoiceprintSensitivity};
 use log::{debug, warn};
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -607,6 +608,18 @@ pub struct AppSettings {
     /// Real-time RNNoise background noise suppression before VAD and ASR.
     #[serde(default = "default_noise_suppression_enabled")]
     pub noise_suppression_enabled: bool,
+    /// Enable enhanced voiceprint recognition (speaker verification gating).
+    #[serde(default)]
+    pub voiceprint_enabled: bool,
+    /// Scope where voiceprint gating applies (Hands-Free only or all modes).
+    #[serde(default)]
+    pub voiceprint_scope: VoiceprintScope,
+    /// Sensitivity preset controlling dual-threshold voiceprint gating.
+    #[serde(default)]
+    pub voiceprint_sensitivity: VoiceprintSensitivity,
+    /// Enable sliding-window segment filtering on longer recordings (>= 4.5s).
+    #[serde(default = "default_voiceprint_segment_filter")]
+    pub voiceprint_segment_filter: bool,
     /// Automatically finalize and paste when the speaker pauses in Toggle / locked mode.
     /// (Retained for backwards-compatible deserialization; Hands-Free always auto-sends.)
     #[serde(default)]
@@ -617,6 +630,10 @@ pub struct AppSettings {
 }
 
 fn default_noise_suppression_enabled() -> bool {
+    true
+}
+
+fn default_voiceprint_segment_filter() -> bool {
     true
 }
 
@@ -1219,6 +1236,10 @@ pub fn get_default_settings() -> AppSettings {
         overlay_style: default_overlay_style(),
         hands_free_mode: false,
         noise_suppression_enabled: default_noise_suppression_enabled(),
+        voiceprint_enabled: false,
+        voiceprint_scope: VoiceprintScope::default(),
+        voiceprint_sensitivity: VoiceprintSensitivity::default(),
+        voiceprint_segment_filter: default_voiceprint_segment_filter(),
         auto_send_on_silence: false,
         auto_send_pace: AutoSendPace::default(),
     }

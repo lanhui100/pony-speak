@@ -12,7 +12,7 @@ pub use provider::{init, is_enabled, set_enabled, shutdown};
 pub use span::{
     gen_ai_system_for_provider, DictationTrace, LlmChatSpan, LlmUsage, PasteCommitSpan,
     PreviewMetrics, PreviewSpan, TranscriptionMetadata, TranscriptionSpan, TriggerMode,
-    TurnDetectMetrics, TurnDetectSpan,
+    TurnDetectMetrics, TurnDetectSpan, VoiceprintMetrics, VoiceprintSpan,
 };
 
 #[cfg(test)]

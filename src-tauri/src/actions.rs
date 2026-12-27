@@ -1300,7 +1300,7 @@ impl ShortcutAction for TranscribeAction {
             );
 
             let stop_recording_time = Instant::now();
-            if let Some(samples) = rm.stop_recording(&binding_id, cancel_generation) {
+            if let Some(samples) = rm.stop_recording_raw(&binding_id, cancel_generation) {
                 // Read now: by the time transcribing ends, another take may
                 // have replaced it.
                 let input_silent = rm.last_input_silent();
@@ -1335,6 +1335,111 @@ impl ShortcutAction for TranscribeAction {
                     tm.cancel_stream();
                     finish_without_text(&ah, input_silent, 0, stop_time);
                 } else {
+                    let dictation_trace = captured_trace.unwrap_or_else(|| {
+                        crate::observability::DictationTrace::start_with_metadata(
+                            &captured_trace_session_id,
+                            captured_trigger_mode,
+                            captured_app_category,
+                        )
+                    });
+
+                    // Enhanced voiceprint gate (speaker verification + optional segment filter).
+                    let mut samples = samples;
+                    if let Some(vp_state) =
+                        ah.try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+                    {
+                        let vp_settings = get_settings(&ah);
+                        let is_hands_free = crate::hands_free::is_active();
+                        if vp_settings.voiceprint_enabled {
+                            let vp = Arc::clone(&vp_state);
+                            let pcm_for_vp = samples.clone();
+                            let vp_settings_clone = vp_settings.clone();
+                            let mut vp_span = crate::observability::VoiceprintSpan::start(
+                                dictation_trace.context(),
+                            );
+                            let vp_outcome = tauri::async_runtime::spawn_blocking(move || {
+                                vp.verify_and_filter(&pcm_for_vp, &vp_settings_clone, is_hands_free)
+                            })
+                            .await
+                            .unwrap_or_else(|e| {
+                                error!("Voiceprint verification task panicked: {}", e);
+                                crate::voiceprint::VoiceprintOutcome::skipped(samples.len())
+                            });
+
+                            let decision_label = match vp_outcome.decision {
+                                crate::voiceprint::VoiceprintDecisionKind::Accept => "accept",
+                                crate::voiceprint::VoiceprintDecisionKind::AcceptLockedShort => {
+                                    "accept_locked_short"
+                                }
+                                crate::voiceprint::VoiceprintDecisionKind::AcceptBorderlinePtt => {
+                                    "accept_borderline_ptt"
+                                }
+                                crate::voiceprint::VoiceprintDecisionKind::AcceptFiltered => {
+                                    "accept_filtered"
+                                }
+                                crate::voiceprint::VoiceprintDecisionKind::Reject => "reject",
+                                crate::voiceprint::VoiceprintDecisionKind::Skipped => "skipped",
+                            };
+                            if vp_outcome.decision
+                                != crate::voiceprint::VoiceprintDecisionKind::Skipped
+                            {
+                                vp_span.record(&crate::observability::VoiceprintMetrics {
+                                    score: vp_outcome.score as f64,
+                                    high_threshold: vp_outcome.high_threshold as f64,
+                                    low_threshold: vp_outcome.low_threshold as f64,
+                                    decision: decision_label,
+                                    audio_ms: vp_outcome.audio_ms as i64,
+                                    infer_ms: vp_outcome.infer_ms as i64,
+                                    locked_window: vp_outcome.locked_window_used,
+                                    segments_kept: vp_outcome.segments_kept as i64,
+                                    segments_dropped: vp_outcome.segments_dropped as i64,
+                                });
+                            }
+                            drop(vp_span);
+
+                            if !vp_outcome.is_accepted() {
+                                info!(
+                                    "Voiceprint gate rejected non-target speaker (score={:.3}, high={:.2}, low={:.2}, infer={}ms)",
+                                    vp_outcome.score,
+                                    vp_outcome.high_threshold,
+                                    vp_outcome.low_threshold,
+                                    vp_outcome.infer_ms
+                                );
+                                dictation_trace.record_outcome(
+                                    "voiceprint_rejected",
+                                    post_process,
+                                    false,
+                                );
+                                dictation_trace.finish();
+                                tm.cancel_stream();
+                                finish_without_text(&ah, false, 0, stop_time);
+                                return;
+                            }
+
+                            if let Some(filtered) = vp_outcome.filtered_pcm {
+                                info!(
+                                    "Voiceprint segment filter kept {} windows, dropped {} windows ({} -> {} samples)",
+                                    vp_outcome.segments_kept,
+                                    vp_outcome.segments_dropped,
+                                    samples.len(),
+                                    filtered.len()
+                                );
+                                tm.cancel_stream();
+                                samples = filtered;
+                            }
+
+                            if vp_settings.model_unload_timeout
+                                == crate::settings::ModelUnloadTimeout::Immediately
+                            {
+                                vp_state.unload_model();
+                            }
+                        }
+                    }
+
+                    // Apply Whisper short-clip padding after voiceprint gating so
+                    // short-utterance verification sees the true unpadded duration.
+                    crate::managers::audio::AudioRecordingManager::pad_short_samples(&mut samples);
+
                     // Save WAV concurrently with transcription
                     let sample_count = samples.len();
                     let file_name = format!("pony-speak-{}.wav", chrono::Utc::now().timestamp());
@@ -1343,14 +1448,6 @@ impl ShortcutAction for TranscribeAction {
                     let samples_for_wav = samples.clone();
                     let wav_handle = tauri::async_runtime::spawn_blocking(move || {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
-                    });
-
-                    let dictation_trace = captured_trace.unwrap_or_else(|| {
-                        crate::observability::DictationTrace::start_with_metadata(
-                            &captured_trace_session_id,
-                            captured_trigger_mode,
-                            captured_app_category,
-                        )
                     });
 
                     // Transcribe concurrently with WAV save: the live decode's
