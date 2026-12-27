@@ -4,7 +4,7 @@ use crate::shortcut;
 use crate::TranscriptionCoordinator;
 use log::info;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 // Re-export all utility modules for easy access
 // pub use crate::audio_feedback::*;
@@ -247,6 +247,9 @@ pub fn cancel_current_operation_with_outcome(app: &AppHandle, outcome: &str) {
     // Update tray icon and hide overlay
     set_tray_state(app, crate::tray::TrayIconState::Idle);
     hide_recording_overlay(app);
+    if crate::settings::get_settings(app).hands_free_mode {
+        let _ = app.emit_to("recording_overlay", "hands-free-state", "deactivated");
+    }
 
     // Unload model if immediate unload is enabled. Done before notifying the
     // coordinator, so a recording started next always loads afresh; it

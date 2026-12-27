@@ -1052,9 +1052,31 @@ pub fn run(cli_args: CliArgs) {
                     .title("Pony Speak")
                     .inner_size(utils::MAIN_WINDOW_SIZE.0, utils::MAIN_WINDOW_SIZE.1)
                     .min_inner_size(utils::MAIN_WINDOW_SIZE.0, utils::MAIN_WINDOW_SIZE.1)
+                    .decorations(false)
+                    .shadow(false)
                     .resizable(true)
-                    .maximizable(true)
+                    .maximizable(false)
                     .visible(false);
+
+            #[cfg(target_os = "windows")]
+            {
+                win_builder = win_builder.transparent(true).effects(
+                    tauri::window::EffectsBuilder::new()
+                        .effect(tauri::window::Effect::Acrylic)
+                        .color(tauri::window::Color(15, 15, 19, 196))
+                        .build(),
+                );
+            }
+
+            #[cfg(target_os = "macos")]
+            {
+                win_builder = win_builder.transparent(true).effects(
+                    tauri::window::EffectsBuilder::new()
+                        .effect(tauri::window::Effect::HudWindow)
+                        .radius(12.0)
+                        .build(),
+                );
+            }
 
             if let Some(data_dir) = portable::data_dir() {
                 win_builder = win_builder.data_directory(data_dir.join("webview"));
@@ -1068,18 +1090,7 @@ pub fn run(cli_args: CliArgs) {
             )]
             let main_window = win_builder.build()?;
 
-            // macOS draws the title bar inside the inner size; grow the window to fit it.
-            #[cfg(target_os = "macos")]
-            {
-                let bar = utils::measure_title_bar(&main_window);
-                if bar > 0.0 {
-                    let (width, height) = utils::MAIN_WINDOW_SIZE;
-                    let size = tauri::LogicalSize::new(width, height + bar);
-                    let _ = main_window.set_min_size(Some(size));
-                    let _ = main_window.set_size(size);
-                    let _ = main_window.center();
-                }
-            }
+            // Frameless frosted panel has no native title bar to measure.
 
             // Disable WebView2 browser accelerators (F5, F6, Ctrl+F, F12, ...).
             // A settings window has no use for them, and pressing F6 while

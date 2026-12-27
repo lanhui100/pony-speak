@@ -343,7 +343,7 @@
           },
           "cancel": {
             "name": "取消快捷鍵",
-            "description": "用於取消目前錄製的鍵盤快捷鍵"
+            "description": "聽寫過程中立刻停止並丟棄已聽寫內容的快速鍵（設為 Escape 時雙擊 Esc 觸發）。"
           },
           "transcribe_with_post_process": {
             "name": "後處理快捷鍵",
@@ -1128,7 +1128,10 @@
     "tabs": {
       "dictate": "聽寫",
       "preferences": "偏好",
-      "navLabel": "主導覽"
+      "navLabel": "主導覽",
+      "voice": "語音",
+      "polish": "潤飾",
+      "system": "系統"
     },
     "home": {
       "noModelSelected": "尚未選擇模型",
@@ -1141,7 +1144,8 @@
       "allHistory": "全部歷史",
       "noTranscriptYet": "最近一次聽寫的內容會顯示在這裡，方便隨時複製。",
       "noModelHint": "請在「偏好」中選擇或下載一個語音模型以開始聽寫。",
-      "emptyTranscript": "該筆紀錄暫無轉寫文字。"
+      "emptyTranscript": "該筆紀錄暫無轉寫文字。",
+      "switchModel": "切換模型"
     },
     "prefs": {
       "modelTitle": "語音模型",
@@ -1162,6 +1166,10 @@
       "configurePolish": "設定",
       "noBPlusModels": "目前所選語言暫無 B 級以上推薦模型，請展開下方「全部模型」進行瀏覽與下載。",
       "customModelActive": "目前已啟用：{{name}}"
+    },
+    "window": {
+      "minimize": "最小化視窗",
+      "close": "關閉視窗"
     }
   }
 }

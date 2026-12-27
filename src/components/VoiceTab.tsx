@@ -1,31 +1,13 @@
 import React, { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, SlidersHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
 import { isChinese } from "@/lib/utils/languageSuggestions";
 import { SettingsGroup } from "./ui/SettingsGroup";
-import { SettingContainer } from "./ui/SettingContainer";
-import { Dialog } from "./ui/Dialog";
 import { PreferredLanguages } from "./settings/PreferredLanguages";
 import { ChineseScriptSetting } from "./settings/ChineseScript";
 import { VoiceprintSettings } from "./settings/VoiceprintSettings";
-import { MicrophoneSelector } from "./settings/MicrophoneSelector";
-import { NoiseSuppression } from "./settings/NoiseSuppression";
-import { AudioFeedback } from "./settings/AudioFeedback";
-import { OutputDeviceSelector } from "./settings/OutputDeviceSelector";
-import { VolumeSlider } from "./settings/VolumeSlider";
-import { PostProcessingToggle } from "./settings/PostProcessingToggle";
-import { CustomWords } from "./settings/CustomWords";
-import { ClipboardHandlingSetting } from "./settings/ClipboardHandling";
-import { AutoSubmit } from "./settings/AutoSubmit";
-import { AutostartToggle } from "./settings/AutostartToggle";
-import { AppLanguageSelector } from "./settings/AppLanguageSelector";
-import { SoftwareUpdateCard } from "./settings/about/SoftwareUpdateCard";
-import {
-  PostProcessingSettingsApi,
-  PostProcessingSettingsPrompts,
-} from "./settings/post-processing/PostProcessingSettings";
 import { ModelsSettings } from "./settings/models/ModelsSettings";
 import {
   cancelDownload,
@@ -74,19 +56,19 @@ const ModelPresetButton: React.FC<{
     <button
       type="button"
       onClick={handleClick}
-      className={`flex-1 min-w-[200px] text-start p-3.5 rounded-xl border cursor-pointer transition-all ${
+      className={`flex-1 min-w-[200px] text-start p-3 rounded-lg border cursor-pointer transition-colors ${
         isActive
-          ? "bg-surface-elevated border-logo-primary/60 text-text"
-          : "bg-surface-control hover:bg-surface-control-hover border-line text-ink-2 hover:text-text"
+          ? "bg-logo-primary/[0.08] border-logo-primary/70 text-text"
+          : "bg-transparent hover:bg-surface-control border-line text-ink-2 hover:text-text"
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-text">{label}</span>
+        <span className="text-xs font-medium text-text">{label}</span>
         {gradeLetter !== "none" && (
           <GradeChip letter={gradeLetter} label={gradeLabel} dense />
         )}
       </div>
-      <div className="mt-1.5 text-sm font-medium text-text truncate">
+      <div className="mt-1 text-sm font-medium text-text truncate">
         {entry.name}
       </div>
       <div
@@ -104,14 +86,13 @@ const ModelPresetButton: React.FC<{
   );
 };
 
-export const MinimalPreferences: React.FC = () => {
+export const VoiceTab: React.FC = () => {
   const { t } = useTranslation();
-  const { audioFeedbackEnabled, getSetting } = useSettings();
+  const { getSetting } = useSettings();
   const currentModelId = useModelStore((s) => s.currentModel);
   const { facts, lists } = useModelEntries();
 
   const [showAllModels, setShowAllModels] = useState(false);
-  const [polishModalOpen, setPolishModalOpen] = useState(false);
   const languagesRef = useRef<HTMLDivElement>(null);
 
   const speaksChinese =
@@ -131,21 +112,17 @@ export const MinimalPreferences: React.FC = () => {
     const gradeRank = (entry: Entry) =>
       facts.overall(entry.model).letter === "A" ? 0 : 1;
 
-    // Pick fastest B+ model first (lowest wait, tie-break by higher grade).
     const bySpeed = [...bPlus].sort((a, b) => {
       const dw = waitScore(a) - waitScore(b);
       if (dw !== 0) return dw;
       return gradeRank(a) - gradeRank(b);
     });
 
-    // Pick balanced B+ model (prefer A over B, preserving catalog/installed priority).
     const byQuality = [...bPlus].sort((a, b) => gradeRank(a) - gradeRank(b));
 
     const balanced = byQuality[0] ?? null;
     const fastCandidate = bySpeed.find((e) => e.id !== balanced?.id) ?? null;
 
-    // If the currently active model is outside the two B+ presets (e.g., user picked a C-grade model
-    // from "全部模型"), surface it explicitly so the active choice is never hidden.
     const activeEntry =
       lists.yours.find((e) => e.id === currentModelId) ?? null;
     const activeOutside =
@@ -162,14 +139,8 @@ export const MinimalPreferences: React.FC = () => {
     };
   }, [facts, lists, currentModelId]);
 
-  const handleOpenPolishModal = () => {
-    // Collapse ModelTable before opening modal so capture-phase Escape handlers never compete.
-    setShowAllModels(false);
-    setPolishModalOpen(true);
-  };
-
   return (
-    <div className="max-w-2xl w-full mx-auto space-y-5 py-2">
+    <div className="max-w-2xl w-full mx-auto space-y-6 py-2">
       {/* 1. Spoken Languages */}
       <div ref={languagesRef}>
         <SettingsGroup title={t("settings.languages.title")}>
@@ -180,15 +151,20 @@ export const MinimalPreferences: React.FC = () => {
         </SettingsGroup>
       </div>
 
-      {/* 2. Model Tier (B+ only by default) + collapsible "全部模型" */}
-      <SettingsGroup title={t("minimal.prefs.modelTitle")}>
-        <div className="p-4 space-y-3">
+      {/* 2. Speech Model (B+ only by default) + collapsible "全部模型" */}
+      <section className="space-y-2.5">
+        <div className="px-0.5 space-y-0.5">
+          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.07em]">
+            {t("minimal.prefs.modelTitle")}
+          </h2>
           <p className="text-xs text-ink-3">
             {t("minimal.prefs.modelSubtitle")}
           </p>
+        </div>
 
+        <div className="space-y-2.5">
           {balancedPreset || fastPreset ? (
-            <div className="flex flex-wrap gap-3">
+            <div className="flex flex-wrap gap-2.5">
               {balancedPreset && (
                 <ModelPresetButton
                   label={t("minimal.prefs.tierBalanced")}
@@ -213,7 +189,7 @@ export const MinimalPreferences: React.FC = () => {
           )}
 
           {activeOtherEntry && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-elevated border border-line text-xs">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-line text-xs">
               <span className="text-ink-2 truncate">
                 {t("minimal.prefs.customModelActive", {
                   name: activeOtherEntry.name,
@@ -230,12 +206,12 @@ export const MinimalPreferences: React.FC = () => {
           )}
 
           {/* Collapsible "全部模型" advanced entry */}
-          <div className="pt-1">
+          <div>
             <button
               type="button"
               onClick={() => setShowAllModels((open) => !open)}
               aria-expanded={showAllModels}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-surface-control hover:bg-surface-control-hover border border-line text-xs font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
+              className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-line hover:bg-surface-control text-xs font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
             >
               <span className="flex items-center gap-1.5">
                 {showAllModels ? (
@@ -251,7 +227,7 @@ export const MinimalPreferences: React.FC = () => {
             </button>
 
             {showAllModels && (
-              <div className="mt-3 pt-3 border-t border-line flex flex-col h-[480px] min-h-0">
+              <div className="mt-3 pt-3 border-t border-line flex flex-col h-[460px] min-h-0">
                 <ModelsSettings
                   onChangeLanguages={() =>
                     languagesRef.current?.scrollIntoView({
@@ -264,76 +240,10 @@ export const MinimalPreferences: React.FC = () => {
             )}
           </div>
         </div>
-      </SettingsGroup>
+      </section>
 
-      {/* Voiceprint Speaker Verification */}
+      {/* 3. Voiceprint Speaker Verification */}
       <VoiceprintSettings />
-
-      {/* 3. Microphone & Sound Feedback */}
-      <SettingsGroup title={t("settings.sound.title")}>
-        <MicrophoneSelector descriptionMode="tooltip" grouped={true} />
-        <NoiseSuppression descriptionMode="tooltip" grouped={true} />
-        <AudioFeedback descriptionMode="tooltip" grouped={true} />
-        {audioFeedbackEnabled && (
-          <>
-            <OutputDeviceSelector descriptionMode="tooltip" grouped={true} />
-            <VolumeSlider />
-          </>
-        )}
-      </SettingsGroup>
-
-      {/* 4. Text Polish & Custom Words */}
-      <SettingsGroup title={t("minimal.prefs.polishTitle")}>
-        <PostProcessingToggle descriptionMode="tooltip" grouped={true} />
-        <SettingContainer
-          title={t("minimal.prefs.polishApiTitle")}
-          description={t("minimal.prefs.polishApiDescription")}
-          descriptionMode="tooltip"
-          grouped={true}
-        >
-          <button
-            type="button"
-            onClick={handleOpenPolishModal}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-control hover:bg-surface-control-hover border border-line text-xs font-medium text-text cursor-pointer transition-colors"
-          >
-            <SlidersHorizontal size={13} aria-hidden="true" />
-            <span>{t("minimal.prefs.configurePolish")}</span>
-          </button>
-        </SettingContainer>
-        <CustomWords descriptionMode="tooltip" grouped={true} />
-      </SettingsGroup>
-
-      {/* 5. Output */}
-      <SettingsGroup title={t("settings.advanced.groups.output")}>
-        <ClipboardHandlingSetting descriptionMode="tooltip" grouped={true} />
-        <AutoSubmit descriptionMode="tooltip" grouped={true} />
-      </SettingsGroup>
-
-      {/* 6. App & Updates */}
-      <SettingsGroup title={t("settings.advanced.groups.app")}>
-        <AutostartToggle descriptionMode="tooltip" grouped={true} />
-        <AppLanguageSelector descriptionMode="tooltip" grouped={true} />
-      </SettingsGroup>
-
-      <SoftwareUpdateCard />
-
-      {/* Modal for LLM Post-Processing API & Prompts */}
-      <Dialog
-        open={polishModalOpen}
-        onOpenChange={setPolishModalOpen}
-        title={t("minimal.prefs.polishApiTitle")}
-        closeLabel={t("common.close")}
-        className="max-w-2xl"
-      >
-        <div className="space-y-5">
-          <SettingsGroup title={t("settings.postProcessing.api.title")}>
-            <PostProcessingSettingsApi />
-          </SettingsGroup>
-          <SettingsGroup title={t("settings.postProcessing.prompts.title")}>
-            <PostProcessingSettingsPrompts />
-          </SettingsGroup>
-        </div>
-      </Dialog>
     </div>
   );
 };
