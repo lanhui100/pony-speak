@@ -1054,6 +1054,14 @@ async fn post_process_transcription_with_telemetry(
             .map(|v| v.terms.as_slice())
             .unwrap_or(&[])
     };
+    // L3 multimodal screenshot is cloud-only; Apple Intelligence never receives screenshots.
+    let mut screenshot_jpeg_b64: Option<&str> = if is_apple_intelligence {
+        None
+    } else {
+        desktop_context
+            .and_then(|d| d.screenshot_jpeg_b64.as_deref())
+            .filter(|s| !s.is_empty())
+    };
     let empty_slice: &[String] = &[];
     let recent_utterances = session_recall
         .map(|r| r.recent_utterances.as_slice())
@@ -1162,7 +1170,7 @@ async fn post_process_transcription_with_telemetry(
             "additionalProperties": false
         });
 
-        match crate::llm_client::send_chat_completion_with_schema_and_telemetry(
+        match crate::llm_client::send_chat_completion_with_schema_image_and_telemetry(
             &provider,
             api_key.clone(),
             &model,
@@ -1170,6 +1178,7 @@ async fn post_process_transcription_with_telemetry(
             (!system_prompt.trim().is_empty()).then(|| system_prompt.clone()),
             Some(json_schema),
             disable_reasoning,
+            screenshot_jpeg_b64,
             telemetry,
         )
         .await
@@ -1212,7 +1221,9 @@ async fn post_process_transcription_with_telemetry(
                     "Structured output failed for provider '{}': {}. Falling back to split chat mode.",
                     provider.id, e
                 );
-                // Fall through to legacy mode below
+                // Strip L3 screenshot on fall-through so the fallback request is text-only.
+                screenshot_jpeg_b64 = None;
+                // Fall through to split chat mode below
             }
         }
     }
@@ -1225,13 +1236,14 @@ async fn post_process_transcription_with_telemetry(
         user_content.len()
     );
 
-    match crate::llm_client::send_chat_completion_with_system_and_telemetry(
+    match crate::llm_client::send_chat_completion_with_system_image_and_telemetry(
         &provider,
         api_key,
         &model,
         user_content,
         (!system_prompt.trim().is_empty()).then_some(system_prompt),
         disable_reasoning,
+        screenshot_jpeg_b64,
         telemetry,
     )
     .await

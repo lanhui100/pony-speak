@@ -7,10 +7,14 @@ use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use windows::core::Interface;
-use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+use windows::core::{Interface, HSTRING};
+use windows::Foundation::{PropertyType, PropertyValue};
+use windows::Graphics::Imaging::{
+    BitmapAlphaMode, BitmapEncoder, BitmapPixelFormat, BitmapPropertySet, BitmapTypedValue,
+    SoftwareBitmap,
+};
 use windows::Media::Ocr::OcrEngine;
-use windows::Storage::Streams::DataWriter;
+use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetWindowDC,
@@ -33,8 +37,8 @@ use super::budget::{
 };
 use super::memory::WindowSessionMemory;
 use super::ocr::{
-    compute_dhash_64, downscale_4bpp_max_edge, extract_ocr_vocabulary_terms, hamming_distance_64,
-    PHASH_SIMILARITY_THRESHOLD,
+    compute_dhash_64, downscale_4bpp_max_edge, encode_base64, extract_ocr_vocabulary_terms,
+    hamming_distance_64, PHASH_SIMILARITY_THRESHOLD,
 };
 use super::sanitizer::{
     is_masked_password_value, sanitize_secret_text, truncate_chars_head, truncate_chars_tail,
@@ -45,6 +49,8 @@ use super::{DesktopContextSnapshot, EditorContext, OcrSource, ScreenVocabulary};
 
 const UIA_TIMEOUT_MS: u32 = 200;
 const OCR_MAX_EDGE: usize = 1280;
+const MULTIMODAL_MAX_EDGE: usize = 1024;
+const MULTIMODAL_MAX_BYTES: usize = 250 * 1024;
 const MAX_CAPTURE_DIM: i32 = 8192;
 const MAX_CAPTURE_PIXELS: usize = 33_554_432; // 32M pixels (~128 MiB BGRA cap)
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x0000_0002;
@@ -172,17 +178,45 @@ pub fn collect_on_worker(
         return None;
     }
 
+    let captured_frame = if req.ocr_enabled || req.multimodal_enabled {
+        req.window.window_handle.and_then(capture_window_bgra)
+    } else {
+        None
+    };
+
+    if req.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+
     let screen_vocab = if req.ocr_enabled {
-        match collect_window_ocr_l2(req, memory) {
-            OcrProbeOutcome::Vocab(v) => Some(v),
-            OcrProbeOutcome::Empty => None,
-            OcrProbeOutcome::SensitiveAbort => return None,
+        if let Some((raw_bgra, width, height)) = captured_frame.as_ref() {
+            match collect_window_ocr_l2_from_frame(raw_bgra, *width, *height, req, memory) {
+                OcrProbeOutcome::Vocab(v) => Some(v),
+                OcrProbeOutcome::Empty => None,
+                OcrProbeOutcome::SensitiveAbort => return None,
+            }
+        } else {
+            None
         }
     } else {
         None
     };
 
-    if editor.is_none() && screen_vocab.is_none() {
+    if req.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+
+    let screenshot_jpeg_b64 = if req.multimodal_enabled {
+        captured_frame
+            .as_ref()
+            .and_then(|(raw_bgra, width, height)| {
+                collect_window_screenshot_l3_from_frame(raw_bgra, *width, *height, req)
+            })
+    } else {
+        None
+    };
+
+    if editor.is_none() && screen_vocab.is_none() && screenshot_jpeg_b64.is_none() {
         return None;
     }
 
@@ -192,7 +226,7 @@ pub fn collect_on_worker(
         conversation_hash: None,
         editor,
         screen_vocab,
-        screenshot_jpeg_b64: None,
+        screenshot_jpeg_b64,
     })
 }
 
@@ -520,21 +554,18 @@ pub(crate) fn capture_window_bgra(raw_hwnd: isize) -> Option<(Vec<u8>, usize, us
     }
 }
 
-fn collect_window_ocr_l2(
+fn collect_window_ocr_l2_from_frame(
+    raw_bgra: &[u8],
+    width: usize,
+    height: usize,
     req: &ContextRequest,
     memory: &Mutex<WindowSessionMemory>,
 ) -> OcrProbeOutcome {
-    let Some(raw_hwnd) = req.window.window_handle else {
-        return OcrProbeOutcome::Empty;
-    };
-    let Some((raw_bgra, width, height)) = capture_window_bgra(raw_hwnd) else {
-        return OcrProbeOutcome::Empty;
-    };
     if req.cancel.load(Ordering::Acquire) {
         return OcrProbeOutcome::Empty;
     }
 
-    let Some((scaled, sw, sh)) = downscale_4bpp_max_edge(&raw_bgra, width, height, OCR_MAX_EDGE)
+    let Some((scaled, sw, sh)) = downscale_4bpp_max_edge(raw_bgra, width, height, OCR_MAX_EDGE)
     else {
         return OcrProbeOutcome::Empty;
     };
@@ -602,4 +633,81 @@ fn run_winrt_ocr(bgra: &[u8], width: usize, height: usize) -> Option<Vec<String>
         }
     }
     Some(out)
+}
+
+fn collect_window_screenshot_l3_from_frame(
+    raw_bgra: &[u8],
+    width: usize,
+    height: usize,
+    req: &ContextRequest,
+) -> Option<String> {
+    if req.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let (scaled, sw, sh) = downscale_4bpp_max_edge(raw_bgra, width, height, MULTIMODAL_MAX_EDGE)?;
+    if req.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    let jpeg = encode_bgra_to_jpeg_bounded(&scaled, sw, sh, MULTIMODAL_MAX_BYTES)?;
+    if req.cancel.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(encode_base64(&jpeg))
+}
+
+fn encode_bgra_to_jpeg_bounded(
+    bgra: &[u8],
+    width: usize,
+    height: usize,
+    max_bytes: usize,
+) -> Option<Vec<u8>> {
+    let writer = DataWriter::new().ok()?;
+    writer.WriteBytes(bgra).ok()?;
+    let buffer = writer.DetachBuffer().ok()?;
+
+    // PrintWindow GDI 32bpp DIBs often leave the 4th byte as 0x00; pass
+    // `BitmapAlphaMode::Ignore` so WIC treats the buffer as opaque BGRX.
+    let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        width as i32,
+        height as i32,
+        BitmapAlphaMode::Ignore,
+    )
+    .ok()?;
+
+    let encoder_id = BitmapEncoder::JpegEncoderId().ok()?;
+    let quality_key = HSTRING::from("ImageQuality");
+
+    for quality in [0.70_f32, 0.55_f32, 0.40_f32] {
+        let stream = InMemoryRandomAccessStream::new().ok()?;
+        let props = BitmapPropertySet::new().ok()?;
+        let val = PropertyValue::CreateSingle(quality).ok()?;
+        let typed = BitmapTypedValue::Create(&val, PropertyType::Single).ok()?;
+        props.Insert(&quality_key, &typed).ok()?;
+
+        let encoder = BitmapEncoder::CreateWithEncodingOptionsAsync(encoder_id, &stream, &props)
+            .ok()?
+            .get()
+            .ok()?;
+        encoder.SetSoftwareBitmap(&bitmap).ok()?;
+        encoder.FlushAsync().ok()?.get().ok()?;
+
+        let size = stream.Size().ok()?;
+        if size == 0 || size as usize > max_bytes {
+            continue;
+        }
+        let len = u32::try_from(size).ok()?;
+        let input = stream.GetInputStreamAt(0).ok()?;
+        let reader = DataReader::CreateDataReader(&input).ok()?;
+        let loaded = reader.LoadAsync(len).ok()?.get().ok()?;
+        if loaded == 0 || loaded as usize > max_bytes {
+            continue;
+        }
+        let mut out = vec![0u8; loaded as usize];
+        reader.ReadBytes(&mut out).ok()?;
+        return Some(out);
+    }
+
+    None
 }

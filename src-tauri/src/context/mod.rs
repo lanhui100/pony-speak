@@ -202,9 +202,12 @@ impl ContextCollector {
             let _ = tx.send(None);
             return rx;
         }
+        let is_apple_intelligence =
+            settings.post_process_provider_id == crate::settings::APPLE_INTELLIGENCE_PROVIDER_ID;
         let editor_enabled = settings.context_editor_enabled;
-        let ocr_enabled = settings.context_screen_ocr_enabled;
-        let multimodal_enabled = settings.context_multimodal_screenshot_enabled;
+        let ocr_enabled = settings.context_screen_ocr_enabled && !is_apple_intelligence;
+        let multimodal_enabled =
+            settings.context_multimodal_screenshot_enabled && !is_apple_intelligence;
 
         self.worker.request_async(
             session_id,

@@ -20,7 +20,7 @@ use super::budget::{
     MAX_SELECTED_TEXT_CHARS, MAX_TEXT_AFTER_CURSOR_CHARS, MAX_TEXT_BEFORE_CURSOR_CHARS,
 };
 use super::memory::WindowSessionMemory;
-use super::ocr::extract_ocr_vocabulary_terms;
+use super::ocr::{encode_base64, extract_ocr_vocabulary_terms};
 use super::sanitizer::{
     is_masked_password_value, sanitize_secret_text, truncate_chars_head, truncate_chars_tail,
     SanitizedText,
@@ -46,6 +46,8 @@ const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
 const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
 const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
 const OCR_MAX_EDGE: i32 = 1280;
+const MULTIMODAL_MAX_EDGE: i32 = 1024;
+const MULTIMODAL_MAX_BYTES: i32 = 250 * 1024;
 
 #[repr(C)]
 #[derive(Default, Copy, Clone)]
@@ -96,7 +98,6 @@ extern "C" {
 // Weak-linked Swift bridge compiled by `build.rs` (`libscreen_context.a`).
 extern "C" {
     fn ps_free_c_string(ptr: *mut c_char);
-    #[allow(dead_code)]
     pub(crate) fn ps_free_bytes(ptr: *mut u8);
     pub(crate) fn ps_has_screen_capture_access() -> bool;
     fn ps_capture_window_ocr_v1(
@@ -107,7 +108,6 @@ extern "C" {
         out_phash: *mut u64,
         out_text: *mut *mut c_char,
     ) -> i32;
-    #[allow(dead_code)]
     pub(crate) fn ps_capture_window_jpeg_v1(
         window_id: u32,
         max_edge: i32,
@@ -131,6 +131,15 @@ impl Drop for SwiftCStringGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { ps_free_c_string(self.0) };
+        }
+    }
+}
+
+struct SwiftBytesGuard(*mut u8);
+impl Drop for SwiftBytesGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { ps_free_bytes(self.0) };
         }
     }
 }
@@ -468,8 +477,19 @@ pub fn collect_on_worker(
         None
     };
 
+    if req.cancel.load(Ordering::Acquire) || crate::secure_input::is_enabled_now() {
+        return None;
+    }
+
+    let screenshot_jpeg_b64 = if req.multimodal_enabled {
+        collect_window_screenshot_l3(&window, req)
+    } else {
+        None
+    };
+
     if editor.is_none()
         && screen_vocab.is_none()
+        && screenshot_jpeg_b64.is_none()
         && window.window_handle.is_none()
         && window.window_title.is_none()
     {
@@ -482,7 +502,7 @@ pub fn collect_on_worker(
         conversation_hash: None,
         editor,
         screen_vocab,
-        screenshot_jpeg_b64: None,
+        screenshot_jpeg_b64,
     })
 }
 
@@ -566,6 +586,45 @@ fn collect_window_ocr_l2(
         }
         _ => OcrProbeOutcome::Empty,
     }
+}
+
+fn collect_window_screenshot_l3(
+    window: &crate::active_app::ActiveWindowContext,
+    req: &ContextRequest,
+) -> Option<String> {
+    let wid = window.window_handle?;
+    if wid <= 0 || wid > u32::MAX as isize {
+        return None;
+    }
+    if req.cancel.load(Ordering::Acquire) || crate::secure_input::is_enabled_now() {
+        return None;
+    }
+    // Strictly read-only permission preflight: never triggers macOS prompt.
+    if !unsafe { ps_has_screen_capture_access() } {
+        return None;
+    }
+
+    let mut out_bytes: *mut u8 = ptr::null_mut();
+    let mut out_len: i32 = 0;
+    let rc = unsafe {
+        ps_capture_window_jpeg_v1(
+            wid as u32,
+            MULTIMODAL_MAX_EDGE,
+            MULTIMODAL_MAX_BYTES,
+            &mut out_bytes,
+            &mut out_len,
+        )
+    };
+    let _bytes_guard = SwiftBytesGuard(out_bytes);
+
+    if req.cancel.load(Ordering::Acquire) || crate::secure_input::is_enabled_now() {
+        return None;
+    }
+    if rc != 0 || out_bytes.is_null() || out_len <= 0 || out_len > MULTIMODAL_MAX_BYTES {
+        return None;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(out_bytes, out_len as usize) };
+    Some(encode_base64(slice))
 }
 
 fn collect_ax_editor_and_title() -> (Option<String>, AxEditorOutcome) {
