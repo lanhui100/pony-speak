@@ -17,28 +17,41 @@ pub enum SanitizedText {
 }
 
 static PEM_HEADER_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").unwrap());
+    Lazy::new(|| Regex::new(r"(?i)-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY(?:\s+BLOCK)?-----").unwrap());
 
 static ENV_SECRET_LINE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?im)^[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|CREDENTIAL|AUTH)[A-Z0-9_]*\s*=\s*\S+").unwrap()
+    Regex::new(r"(?im)^\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|CREDENTIAL|AUTH)[A-Z0-9_]*\s*=\s*\S+").unwrap()
+});
+
+static ENV_SINGLE_REDACT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?im)(^\s*(?:export\s+)?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|PWD|CREDENTIAL|AUTH)[A-Z0-9_]*\s*=\s*)\S+").unwrap()
+});
+
+static INLINE_SECRET_KV_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)(["']?(?:password|passwd|api[_-]?key|secret|token|access[_-]?token)["']?\s*[:=]\s*["']?)([^\s"',;}\]]+)"#).unwrap()
 });
 
 static KNOWN_SECRET_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(concat!(
         r"(?:",
-        r"sk-[A-Za-z0-9_-]{16,}",
+        r"sk-(?:proj-|ant-|live-)?[A-Za-z0-9_-]{16,}",
+        r"|(?:sk|rk)_live_[A-Za-z0-9]{16,}",
+        r"|whsec_[A-Za-z0-9]{16,}",
+        r"|glpat-[A-Za-z0-9_-]{16,}",
+        r"|npm_[A-Za-z0-9]{20,}",
+        r"|hf_[A-Za-z0-9]{20,}",
         r"|gh[pousr]_[A-Za-z0-9]{20,}",
         r"|github_pat_[A-Za-z0-9_]{20,}",
-        r"|AKIA[0-9A-Z]{16}",
+        r"|(?:AKIA|ASIA)[0-9A-Z]{16}",
         r"|AIza[0-9A-Za-z_-]{20,}",
         r"|xox[baprs]-[0-9A-Za-z-]{10,}",
-        r"|(?i:Bearer)\s+[A-Za-z0-9._~+/=-]{20,}",
+        r"|(?i:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{16,}",
         r")"
     ))
     .unwrap()
 });
 
-static CARD_NUMBER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b(?:\d[ -]?){15,18}\d\b").unwrap());
+static CARD_NUMBER_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\b(?:\d[ -]?){12,18}\d\b").unwrap());
 
 static CANDIDATE_TOKEN_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b[A-Za-z0-9_/+=-]{24,}\b").unwrap());
@@ -73,8 +86,21 @@ fn shannon_entropy(s: &str) -> f64 {
 /// Returns true if `token` looks like a high-entropy secret/API token rather
 /// than a long CamelCase/snake_case identifier (e.g.
 /// `postProcessTranscriptionWithTelemetry`).
+fn is_uuid_like(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('-').collect();
+    parts.len() == 5
+        && parts[0].len() == 8
+        && parts[1].len() == 4
+        && parts[2].len() == 4
+        && parts[3].len() == 4
+        && parts[4].len() == 12
+        && parts
+            .iter()
+            .all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 fn is_high_entropy_secret_token(token: &str) -> bool {
-    if token.len() < 24 {
+    if token.len() < 24 || is_uuid_like(token) {
         return false;
     }
     let has_digit = token.bytes().any(|b| b.is_ascii_digit());
@@ -99,7 +125,7 @@ fn is_high_entropy_secret_token(token: &str) -> bool {
 /// long numeric IDs.
 fn looks_like_card_number(raw: &str) -> bool {
     let digits: Vec<u32> = raw.chars().filter_map(|c| c.to_digit(10)).collect();
-    if !(16..=19).contains(&digits.len()) {
+    if !(13..=19).contains(&digits.len()) {
         return false;
     }
     let mut sum = 0u32;
@@ -121,11 +147,30 @@ pub fn sanitize_secret_text(input: &str) -> SanitizedText {
     if PEM_HEADER_RE.is_match(input) {
         return SanitizedText::DropAll;
     }
-    if ENV_SECRET_LINE_RE.find_iter(input).count() >= 2 {
+    let env_matches = ENV_SECRET_LINE_RE.find_iter(input).count();
+    if env_matches >= 2 {
         return SanitizedText::DropAll;
     }
 
-    let step1 = KNOWN_SECRET_RE.replace_all(input, "[REDACTED]");
+    let step0 = if env_matches == 1 {
+        ENV_SINGLE_REDACT_RE
+            .replace_all(input, "${1}[REDACTED]")
+            .into_owned()
+    } else {
+        input.to_string()
+    };
+    let step0b = INLINE_SECRET_KV_RE
+        .replace_all(&step0, |caps: &regex::Captures<'_>| {
+            let prefix = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let val = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+            if val.starts_with("[REDACTED") {
+                caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
+            } else {
+                format!("{prefix}[REDACTED]")
+            }
+        })
+        .into_owned();
+    let step1 = KNOWN_SECRET_RE.replace_all(&step0b, "[REDACTED]");
     let step2 = CARD_NUMBER_RE.replace_all(&step1, |caps: &regex::Captures<'_>| {
         let m = caps.get(0).map(|m| m.as_str()).unwrap_or("");
         if looks_like_card_number(m) {
@@ -295,5 +340,36 @@ mod tests {
         ];
         let clean = sanitize_vocabulary_terms(&terms, 10);
         assert_eq!(clean, vec!["PonySpeak", "ScreenCaptureKit"]);
+    }
+
+    #[test]
+    fn redacts_single_line_env_export_inline_kv_amex_and_pgp() {
+        let single_env = "  export DATABASE_PASSWORD=myStrongPass123!";
+        assert_eq!(
+            sanitize_secret_text(single_env),
+            SanitizedText::Clean("  export DATABASE_PASSWORD=[REDACTED]".to_string())
+        );
+
+        let indented_bulk = "  export API_KEY=abc\n  export DB_SECRET=xyz";
+        assert_eq!(sanitize_secret_text(indented_bulk), SanitizedText::DropAll);
+
+        let pgp = "-----begin pgp private key block-----\nbody";
+        assert_eq!(sanitize_secret_text(pgp), SanitizedText::DropAll);
+
+        let amex_and_basic = "Card 3782 822463 10005 and Basic dXNlcjpwYXNzMTIzNDU2Nzg=";
+        match sanitize_secret_text(amex_and_basic) {
+            SanitizedText::Clean(c) => {
+                assert!(!c.contains("3782"));
+                assert!(!c.contains("dXNlcj"));
+                assert!(c.contains("[REDACTED]"));
+            }
+            SanitizedText::DropAll => panic!("should redact inline"),
+        }
+
+        let uuid_text = "trace_id = 550e8400-e29b-41d4-a716-446655440000";
+        assert_eq!(
+            sanitize_secret_text(uuid_text),
+            SanitizedText::Clean(uuid_text.to_string())
+        );
     }
 }

@@ -209,6 +209,7 @@ impl ContextCollector {
             editor_enabled,
             ocr_enabled,
             multimodal_enabled,
+            settings.context_excluded_apps.clone(),
             cancel,
         )
     }

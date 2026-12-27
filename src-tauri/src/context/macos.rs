@@ -82,6 +82,7 @@ extern "C" {
     fn CFNumberGetValue(number: CFNumberRef, the_type: i32, value_ptr: *mut c_void) -> bool;
     fn CFGetTypeID(cf: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
 }
 
 struct CfGuard(CFTypeRef);
@@ -169,44 +170,13 @@ pub fn lookup_frontmost_window_by_pid(owner_pid: i32) -> (Option<isize>, Option<
             if dict.is_null() {
                 continue;
             }
-            let pid_ref = CFDictionaryGetValue(dict, k_pid.0);
-            if pid_ref.is_null() {
+            if cf_number_i32(CFDictionaryGetValue(dict, k_pid.0)) != Some(owner_pid) {
                 continue;
             }
-            let mut pid: i32 = 0;
-            if !CFNumberGetValue(
-                pid_ref,
-                K_CF_NUMBER_SINT32_TYPE,
-                &mut pid as *mut _ as *mut c_void,
-            ) || pid != owner_pid
-            {
+            if cf_number_i32(CFDictionaryGetValue(dict, k_layer.0)) != Some(0) {
                 continue;
             }
-            let layer_ref = CFDictionaryGetValue(dict, k_layer.0);
-            let mut layer: i32 = -1;
-            if layer_ref.is_null()
-                || !CFNumberGetValue(
-                    layer_ref,
-                    K_CF_NUMBER_SINT32_TYPE,
-                    &mut layer as *mut _ as *mut c_void,
-                )
-                || layer != 0
-            {
-                continue;
-            }
-
-            let win_num_ref = CFDictionaryGetValue(dict, k_num.0);
-            let mut win_num: i64 = 0;
-            let win_id = if !win_num_ref.is_null()
-                && CFNumberGetValue(
-                    win_num_ref,
-                    K_CF_NUMBER_SINT64_TYPE,
-                    &mut win_num as *mut _ as *mut c_void,
-                ) {
-                Some(win_num as isize)
-            } else {
-                None
-            };
+            let win_id = cf_number_i64(CFDictionaryGetValue(dict, k_num.0)).map(|v| v as isize);
 
             let name_ref = CFDictionaryGetValue(dict, k_name.0);
             let title = cf_string_to_rust(name_ref)
@@ -217,6 +187,116 @@ pub fn lookup_frontmost_window_by_pid(owner_pid: i32) -> (Option<isize>, Option<
         }
 
         (None, None)
+    }
+}
+
+unsafe fn cf_number_i32(cf: CFTypeRef) -> Option<i32> {
+    if cf.is_null() || CFGetTypeID(cf) != CFNumberGetTypeID() {
+        return None;
+    }
+    let mut val: i32 = 0;
+    if CFNumberGetValue(
+        cf,
+        K_CF_NUMBER_SINT32_TYPE,
+        &mut val as *mut _ as *mut c_void,
+    ) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+unsafe fn cf_number_i64(cf: CFTypeRef) -> Option<i64> {
+    if cf.is_null() || CFGetTypeID(cf) != CFNumberGetTypeID() {
+        return None;
+    }
+    let mut val: i64 = 0;
+    if CFNumberGetValue(
+        cf,
+        K_CF_NUMBER_SINT64_TYPE,
+        &mut val as *mut _ as *mut c_void,
+    ) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Off-main-thread lookup of the frontmost standard (`kCGWindowLayer == 0`)
+/// window's `(owner_pid, window_handle, window_title)` via public
+/// `CGWindowListCopyWindowInfo`.
+pub fn detect_frontmost_window_off_main() -> Option<(i32, isize, Option<String>)> {
+    let my_pid = std::process::id() as i32;
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(
+            K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
+            0,
+        );
+        if list.is_null() {
+            return None;
+        }
+        let _list_guard = CfGuard(list);
+
+        let k_pid = cf_string("kCGWindowOwnerPID")?;
+        let k_layer = cf_string("kCGWindowLayer")?;
+        let k_num = cf_string("kCGWindowNumber")?;
+        let k_name = cf_string("kCGWindowName")?;
+
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let dict = CFArrayGetValueAtIndex(list, i);
+            if dict.is_null() {
+                continue;
+            }
+            let Some(pid) = cf_number_i32(CFDictionaryGetValue(dict, k_pid.0)) else {
+                continue;
+            };
+            if pid == my_pid {
+                continue;
+            }
+            if cf_number_i32(CFDictionaryGetValue(dict, k_layer.0)) != Some(0) {
+                continue;
+            }
+            let Some(win_num) = cf_number_i64(CFDictionaryGetValue(dict, k_num.0)) else {
+                continue;
+            };
+            let title = cf_string_to_rust(CFDictionaryGetValue(dict, k_name.0))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            return Some((pid, win_num as isize, title));
+        }
+        None
+    }
+}
+
+/// Read only the focused AX window title (without touching AXValue or
+/// AXSelectedText) so `should_skip_context` can abort before reading any editor
+/// content on incognito/login/password/checkout windows.
+fn collect_ax_focused_window_title() -> Option<String> {
+    unsafe {
+        if !AXIsProcessTrusted() {
+            return None;
+        }
+        let system_wide = AXUIElementCreateSystemWide();
+        if system_wide.is_null() {
+            return None;
+        }
+        let _sys_guard = CfGuard(system_wide);
+        AXUIElementSetMessagingTimeout(system_wide, AX_MESSAGING_TIMEOUT_SECS);
+
+        let app_ref = copy_ax_attr(system_wide, "AXFocusedApplication")?;
+        let _app_guard = CfGuard(app_ref);
+        AXUIElementSetMessagingTimeout(app_ref, AX_MESSAGING_TIMEOUT_SECS);
+
+        let win_ref = copy_ax_attr(app_ref, "AXFocusedWindow")?;
+        let _win_guard = CfGuard(win_ref);
+        AXUIElementSetMessagingTimeout(win_ref, AX_MESSAGING_TIMEOUT_SECS);
+
+        let title_ref = copy_ax_attr(win_ref, "AXTitle")?;
+        let _title_guard = CfGuard(title_ref);
+        cf_string_to_rust(title_ref)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -243,16 +323,28 @@ pub fn collect_on_worker(req: &ContextRequest) -> Option<DesktopContextSnapshot>
         }
     }
 
+    // Resolve AX window title BEFORE reading AXValue/AXSelectedText so
+    // sensitive windows (Incognito/Private/Login/Password/Checkout) are skipped
+    // prior to any editor text access even when Screen Recording is off.
+    if window.window_title.is_none() && req.editor_enabled {
+        window.window_title = collect_ax_focused_window_title();
+    }
+
+    if super::should_skip_context(&window, &req.excluded_apps) {
+        return None;
+    }
+
     let (ax_title, editor) = if req.editor_enabled {
         collect_ax_editor_and_title()
     } else {
         (None, None)
     };
 
-    // Without Screen Recording permission, CGWindowList omits kCGWindowName;
-    // fall back to AX focused window title (Accessibility permission only).
     if window.window_title.is_none() {
         window.window_title = ax_title;
+        if super::should_skip_context(&window, &req.excluded_apps) {
+            return None;
+        }
     }
 
     if editor.is_none() && window.window_handle.is_none() && window.window_title.is_none() {

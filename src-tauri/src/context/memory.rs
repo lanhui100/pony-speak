@@ -44,10 +44,13 @@ pub fn session_boundary_trust(app_name: Option<&str>) -> SessionBoundaryTrust {
     let Some(name) = app_name else {
         return SessionBoundaryTrust::Low;
     };
-    match name.trim().to_ascii_lowercase().as_str() {
-        "wechat" | "weixin" | "qq" | "tim" | "feishu" | "lark" | "dingtalk" | "slack"
-        | "discord" | "telegram" | "teams" | "ms-teams" | "whatsapp" | "messages" | "wecom"
-        | "wxwork" => SessionBoundaryTrust::Low,
+    let lower = name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "wechat" | "weixin" | "微信" | "qq" | "tim" | "feishu" | "飞书" | "lark" | "dingtalk"
+        | "钉钉" | "slack" | "discord" | "telegram" | "teams" | "ms-teams" | "microsoft teams"
+        | "whatsapp" | "messages" | "wecom" | "wxwork" | "企业微信" | "line" | "chrome"
+        | "google chrome" | "msedge" | "edge" | "microsoft edge" | "firefox" | "safari" | "arc"
+        | "brave" | "opera" | "vivaldi" => SessionBoundaryTrust::Low,
         _ => SessionBoundaryTrust::High,
     }
 }
@@ -202,6 +205,7 @@ impl WindowSessionMemory {
         for slot in &mut self.slots {
             if slot.trust == SessionBoundaryTrust::Low && slot.key.conversation_hash.is_none() {
                 slot.recent_utterances.clear();
+                slot.session_terms.clear();
             }
         }
         self.last_active_key = current_key.cloned();
@@ -252,7 +256,11 @@ impl WindowSessionMemory {
         };
         let session_terms: Vec<String> = slot.session_terms.iter().cloned().collect();
 
-        slot.last_active_at = now;
+        // Do not turn Low-trust 90s TTL into an indefinite sliding window on recall();
+        // only High-trust windows refresh last_active_at on read.
+        if slot.trust == SessionBoundaryTrust::High {
+            slot.last_active_at = now;
+        }
         self.slots.push_front(slot);
 
         SessionRecall {

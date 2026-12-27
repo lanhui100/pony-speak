@@ -285,29 +285,69 @@ pub fn assemble_context_xml(
         None
     };
 
-    // Emit blocks in canonical XML order.
-    let mut sections = Vec::new();
-    if let Some(b) = app_block {
-        sections.push(b);
-    }
-    if let Some(b) = recent_block {
-        sections.push(b);
-    }
-    if let Some(b) = cursor_block {
-        sections.push(b);
-    }
-    if let Some(b) = selected_block {
-        sections.push(b);
-    }
-    if let Some(b) = vocab_block {
-        sections.push(b);
+    // Hard safety clamp: guarantee `estimate_tokens(&xml_prefix) <= token_budget`
+    // even when inter-block `\n\n` separators push the sum over the ceiling.
+    let mut app_block = app_block;
+    let mut recent_block = recent_block;
+    let mut cursor_block = cursor_block;
+    let mut selected_block = selected_block;
+    let mut vocab_block = vocab_block;
+
+    let build_prefix = |app: &Option<String>,
+                        recent: &Option<String>,
+                        cursor: &Option<String>,
+                        selected: &Option<String>,
+                        vocab: &Option<String>|
+     -> String {
+        let mut sections = Vec::with_capacity(5);
+        if let Some(b) = app {
+            sections.push(b.as_str());
+        }
+        if let Some(b) = recent {
+            sections.push(b.as_str());
+        }
+        if let Some(b) = cursor {
+            sections.push(b.as_str());
+        }
+        if let Some(b) = selected {
+            sections.push(b.as_str());
+        }
+        if let Some(b) = vocab {
+            sections.push(b.as_str());
+        }
+        sections.join("\n\n")
+    };
+
+    let mut xml_prefix = build_prefix(
+        &app_block,
+        &recent_block,
+        &cursor_block,
+        &selected_block,
+        &vocab_block,
+    );
+    while !xml_prefix.is_empty() && estimate_tokens(&xml_prefix) > token_budget {
+        if vocab_block.take().is_some()
+            || recent_block.take().is_some()
+            || selected_block.take().is_some()
+            || cursor_block.take().is_some()
+            || app_block.take().is_some()
+        {
+            xml_prefix = build_prefix(
+                &app_block,
+                &recent_block,
+                &cursor_block,
+                &selected_block,
+                &vocab_block,
+            );
+        } else {
+            break;
+        }
     }
 
-    if sections.is_empty() {
+    if xml_prefix.is_empty() {
         return AssembledContext::default();
     }
 
-    let xml_prefix = sections.join("\n\n");
     let final_est = estimate_tokens(&xml_prefix);
     AssembledContext {
         xml_prefix,

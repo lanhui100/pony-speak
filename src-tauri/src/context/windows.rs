@@ -4,14 +4,30 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use windows::core::Interface;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
-    UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationTextPattern,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+    TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
 };
+
+const UIA_TIMEOUT_MS: u32 = 200;
+
+unsafe fn create_bounded_uia() -> Option<IUIAutomation> {
+    if let Ok(uia2) =
+        CoCreateInstance::<_, IUIAutomation2>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+    {
+        let _ = uia2.SetConnectionTimeout(UIA_TIMEOUT_MS);
+        let _ = uia2.SetTransactionTimeout(UIA_TIMEOUT_MS);
+        if let Ok(uia) = uia2.cast::<IUIAutomation>() {
+            return Some(uia);
+        }
+    }
+    create_bounded_uia()
+}
 
 use super::budget::{
     MAX_SELECTED_TEXT_CHARS, MAX_TEXT_AFTER_CURSOR_CHARS, MAX_TEXT_BEFORE_CURSOR_CHARS,
@@ -36,7 +52,7 @@ impl WindowsWorkerState {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let com_initialized = hr.is_ok();
             let automation = if com_initialized {
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+                create_bounded_uia()
             } else {
                 None
             };
@@ -49,8 +65,7 @@ impl WindowsWorkerState {
 
     fn automation(&mut self) -> Option<&IUIAutomation> {
         if self.automation.is_none() && self.com_initialized {
-            self.automation =
-                unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
+            self.automation = unsafe { create_bounded_uia() };
         }
         self.automation.as_ref()
     }
@@ -101,22 +116,20 @@ fn collect_editor_l1(state: &mut WindowsWorkerState) -> Option<EditorContext> {
     unsafe {
         let element = automation.GetFocusedElement().ok()?;
 
-        // Guard 1: explicit UIA password control flag.
-        if element
-            .CurrentIsPassword()
-            .map(|b| b.as_bool())
-            .unwrap_or(false)
-        {
-            return None;
+        // Guard 1: explicit UIA password control flag (fail closed on COM error).
+        match element.CurrentIsPassword() {
+            Ok(b) if !b.as_bool() => {}
+            _ => return None,
         }
 
-        // Guard 2: read-only ValuePattern check (never treat read-only displays as active editor).
+        // Guard 2: read-only ValuePattern check (fail closed on COM error).
         let value_pattern = element
             .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
             .ok();
         if let Some(ref vp) = value_pattern {
-            if vp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false) {
-                return None;
+            match vp.CurrentIsReadOnly() {
+                Ok(b) if !b.as_bool() => {}
+                _ => return None,
             }
         }
 

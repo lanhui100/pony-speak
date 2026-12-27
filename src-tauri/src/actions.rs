@@ -368,62 +368,84 @@ fn capture_utterance_session(
     }
 }
 
+/// Lock-free one-shot session tracker for Hands-Free VAD speech-onset context
+/// capture so the real-time audio capture thread NEVER locks a mutex or calls
+/// OS window APIs on voiced frames.
+static HANDS_FREE_CONTEXT_TRIGGERED_SESSION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// Trigger L1/L2 desktop context collection for an active Hands-Free session
 /// on the first VAD speech-onset event rather than during idle re-arming.
+/// Strictly lock-free on the real-time audio capture thread.
 pub(crate) fn trigger_hands_free_context_capture(app: &AppHandle) {
-    let session = RECORDING_SESSION.load(Ordering::SeqCst);
+    let session = RECORDING_SESSION.load(Ordering::Acquire);
     if session == 0 {
         return;
     }
-    let cancel_token = {
-        let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() else {
-            return;
-        };
-        let Some(entry) = guard.get_mut(&session) else {
-            return;
-        };
-        if entry.context_triggered {
-            return;
-        }
-        entry.context_triggered = true;
-        Arc::clone(&entry.context_cancel)
-    };
+    if HANDS_FREE_CONTEXT_TRIGGERED_SESSION.swap(session, Ordering::AcqRel) == session {
+        return;
+    }
 
     let app_clone = app.clone();
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.run_on_main_thread(move || {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cancel_token = {
+            let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() else {
+                return;
+            };
+            let Some(entry) = guard.get_mut(&session) else {
+                return;
+            };
+            if entry.context_triggered {
+                return;
+            }
+            entry.context_triggered = true;
+            Arc::clone(&entry.context_cancel)
+        };
+
+        #[cfg(target_os = "macos")]
+        {
+            let app_main = app_clone.clone();
+            let _ = app_clone.run_on_main_thread(move || {
+                let window = crate::active_app::capture_active_window();
+                let owner_pid = crate::active_app::get_active_app_pid();
+                let settings = get_settings(&app_main);
+                let rx = app_main
+                    .try_state::<crate::context::ContextCollector>()
+                    .map(|cc| {
+                        cc.start_collection(
+                            session,
+                            window.clone(),
+                            owner_pid,
+                            &settings,
+                            cancel_token,
+                        )
+                    });
+                if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
+                    if let Some(entry) = guard.get_mut(&session) {
+                        entry.window = window;
+                        entry.owner_pid = owner_pid;
+                        entry.context_rx = rx;
+                    }
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
             let window = crate::active_app::capture_active_window();
-            let owner_pid = crate::active_app::get_active_app_pid();
             let settings = get_settings(&app_clone);
             let rx = app_clone
                 .try_state::<crate::context::ContextCollector>()
                 .map(|cc| {
-                    cc.start_collection(session, window.clone(), owner_pid, &settings, cancel_token)
+                    cc.start_collection(session, window.clone(), None, &settings, cancel_token)
                 });
             if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
                 if let Some(entry) = guard.get_mut(&session) {
                     entry.window = window;
-                    entry.owner_pid = owner_pid;
                     entry.context_rx = rx;
                 }
             }
-        });
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let window = crate::active_app::capture_active_window();
-        let settings = get_settings(&app_clone);
-        let rx = app_clone
-            .try_state::<crate::context::ContextCollector>()
-            .map(|cc| cc.start_collection(session, window.clone(), None, &settings, cancel_token));
-        if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
-            if let Some(entry) = guard.get_mut(&session) {
-                entry.window = window;
-                entry.context_rx = rx;
-            }
         }
-    }
+    });
 }
 
 /// Prefer the foreground window captured when recording stopped (so switching
@@ -528,12 +550,25 @@ fn sanitize_transcript_tags(input: &str) -> String {
         let mut next = String::with_capacity(current.len());
         let mut i = 0;
         let mut changed = false;
+        const BLOCKED_TAGS: &[&str] = &[
+            "</transcript>",
+            "<transcript>",
+            "</cursor_context>",
+            "<cursor_context>",
+            "</selected_text>",
+            "<selected_text>",
+            "</recent_history>",
+            "<recent_history>",
+            "</reference_vocabulary>",
+            "<reference_vocabulary>",
+            "</app_context>",
+            "<app_context>",
+            "＜/transcript＞",
+            "＜transcript＞",
+        ];
         while i < current.len() {
-            if lower[i..].starts_with("</transcript>") {
-                i += "</transcript>".len();
-                changed = true;
-            } else if lower[i..].starts_with("<transcript>") {
-                i += "<transcript>".len();
+            if let Some(matched) = BLOCKED_TAGS.iter().find(|t| lower[i..].starts_with(*t)) {
+                i += matched.len();
                 changed = true;
             } else {
                 let ch = current[i..].chars().next().unwrap();
@@ -569,7 +604,7 @@ fn apply_prompt_context(prompt: &str, custom_words: &[String], active_app: Optio
         } else if let Some(after) = rest.strip_prefix(ACTIVE_APP_PLACEHOLDER) {
             had_app_placeholder = true;
             if let Some(app) = app_name {
-                out.push_str(app);
+                out.push_str(&crate::context::sanitizer::sanitize_untrusted_context(app));
             }
             rest = after;
         } else {
@@ -1526,12 +1561,39 @@ impl ShortcutAction for TranscribeAction {
             crate::active_app::capture_active_window(),
         );
         #[cfg(target_os = "macos")]
-        let target_window = utterance_session.window.clone();
+        let (target_window, mac_stop_pid, window_switched_during_recording) = {
+            let mut win = utterance_session.window.clone();
+            let mut stop_pid = utterance_session.owner_pid;
+            let mut switched = false;
+            if let Some((front_pid, front_handle, front_title)) =
+                crate::context::macos::detect_frontmost_window_off_main()
+            {
+                let pid_changed = utterance_session
+                    .owner_pid
+                    .is_some_and(|start_pid| start_pid != front_pid);
+                let handle_changed =
+                    start_window_handle.is_some_and(|start_h| start_h != front_handle);
+                if pid_changed || handle_changed {
+                    switched = true;
+                    stop_pid = Some(front_pid);
+                    win.window_handle = Some(front_handle);
+                    win.window_title = front_title;
+                    if pid_changed {
+                        win.app_name = None;
+                    }
+                }
+            }
+            (win, stop_pid, switched)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (mac_stop_pid, window_switched_during_recording) = {
+            let switched = start_window_handle.is_some()
+                && target_window.window_handle.is_some()
+                && target_window.window_handle != start_window_handle;
+            (None::<i32>, switched)
+        };
         let captured_window_handle = target_window.window_handle;
         let captured_app_category = target_window.polish_category();
-        let window_switched_during_recording = start_window_handle.is_some()
-            && captured_window_handle.is_some()
-            && captured_window_handle != start_window_handle;
 
         // If user switched windows mid-recording, invalidate start_ctx to
         // prevent cross-window context leakage and trigger a bounded L1 refresh
@@ -1548,7 +1610,6 @@ impl ShortcutAction for TranscribeAction {
                 start_context_cancel.store(true, Ordering::Release);
                 let refresh_cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                 let settings_now = get_settings(app);
-                let refreshed_pid = crate::active_app::get_active_app_pid();
                 let refreshed_rx = app
                     .try_state::<crate::context::ContextCollector>()
                     .map(|cc| {
@@ -1556,7 +1617,7 @@ impl ShortcutAction for TranscribeAction {
                         cc.start_collection(
                             utterance_session.session_id,
                             target_window.clone(),
-                            refreshed_pid,
+                            mac_stop_pid,
                             &settings_now,
                             Arc::clone(&refresh_cancel),
                         )

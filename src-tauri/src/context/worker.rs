@@ -28,6 +28,7 @@ pub struct ContextRequest {
     pub editor_enabled: bool,
     pub ocr_enabled: bool,
     pub multimodal_enabled: bool,
+    pub excluded_apps: Vec<String>,
     pub cancel: Arc<AtomicBool>,
     pub reply: oneshot::Sender<Option<DesktopContextSnapshot>>,
 }
@@ -45,7 +46,7 @@ struct Mailbox {
 /// Resident single-thread context collector worker.
 pub struct ContextWorker {
     mailbox: Arc<Mailbox>,
-    generation: AtomicU64,
+    generation: Arc<AtomicU64>,
     circuit: Arc<Mutex<HashMap<isize, CircuitState>>>,
 }
 
@@ -64,18 +65,20 @@ impl ContextWorker {
         let circuit: Arc<Mutex<HashMap<isize, CircuitState>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
+        let generation = Arc::new(AtomicU64::new(0));
         let mb_clone = Arc::clone(&mailbox);
         let cb_clone = Arc::clone(&circuit);
+        let gen_clone = Arc::clone(&generation);
 
         let _ = std::thread::Builder::new()
             .name("context-collector-worker".into())
             .spawn(move || {
-                worker_loop(mb_clone, cb_clone);
+                worker_loop(mb_clone, cb_clone, gen_clone);
             });
 
         Self {
             mailbox,
-            generation: AtomicU64::new(0),
+            generation,
             circuit,
         }
     }
@@ -92,6 +95,7 @@ impl ContextWorker {
         editor_enabled: bool,
         ocr_enabled: bool,
         multimodal_enabled: bool,
+        excluded_apps: Vec<String>,
         cancel: Arc<AtomicBool>,
     ) -> oneshot::Receiver<Option<DesktopContextSnapshot>> {
         let (tx, rx) = oneshot::channel();
@@ -115,6 +119,7 @@ impl ContextWorker {
             editor_enabled,
             ocr_enabled,
             multimodal_enabled,
+            excluded_apps,
             cancel,
             reply: tx,
         };
@@ -181,7 +186,11 @@ fn record_probe_duration(
     }
 }
 
-fn worker_loop(mailbox: Arc<Mailbox>, circuit: Arc<Mutex<HashMap<isize, CircuitState>>>) {
+fn worker_loop(
+    mailbox: Arc<Mailbox>,
+    circuit: Arc<Mutex<HashMap<isize, CircuitState>>>,
+    latest_generation: Arc<AtomicU64>,
+) {
     #[cfg(target_os = "windows")]
     let mut platform_state = super::windows::WindowsWorkerState::init();
 
@@ -199,7 +208,10 @@ fn worker_loop(mailbox: Arc<Mailbox>, circuit: Arc<Mutex<HashMap<isize, CircuitS
             guard.take().unwrap()
         };
 
-        if req.cancel.load(Ordering::Acquire) || req.reply.is_closed() {
+        if req.cancel.load(Ordering::Acquire)
+            || req.reply.is_closed()
+            || req.generation < latest_generation.load(Ordering::Acquire)
+        {
             continue;
         }
 
@@ -222,7 +234,10 @@ fn worker_loop(mailbox: Arc<Mailbox>, circuit: Arc<Mutex<HashMap<isize, CircuitS
         record_probe_duration(&circuit, target_key, elapsed, Instant::now());
 
         // Drop stale or cancelled results without delivering them.
-        if req.cancel.load(Ordering::Acquire) || req.reply.is_closed() {
+        if req.cancel.load(Ordering::Acquire)
+            || req.reply.is_closed()
+            || req.generation < latest_generation.load(Ordering::Acquire)
+        {
             continue;
         }
         let _ = req.reply.send(snapshot);
