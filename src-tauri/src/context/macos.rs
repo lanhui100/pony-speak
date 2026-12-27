@@ -1,26 +1,32 @@
-//! macOS L1 editor context collection via public Accessibility (`AXUIElement`)
-//! and CoreGraphics (`CGWindowListCopyWindowInfo`) APIs.
+//! macOS L1 editor context (`AXUIElement`), public-API window metadata
+//! (`CGWindowListCopyWindowInfo`), and L2 single-window incremental OCR
+//! (`ScreenCaptureKit` + `Vision` via weak-linked Swift bridge).
 //!
 //! - Never links private `_AXUIElementGetWindow`.
 //! - Always sets `AXUIElementSetMessagingTimeout(el, 0.2)` to prevent
 //!   unresponsive target apps from hanging Mach IPC indefinitely.
 //! - Skips immediately when `secure_input::is_enabled_now()` is true or
 //!   focused element is `AXSecureTextField`.
+//! - Uses read-only `CGPreflightScreenCaptureAccess()` on the dictation hot
+//!   path and never triggers OS Screen Recording permission dialogs.
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use super::budget::{
     MAX_SELECTED_TEXT_CHARS, MAX_TEXT_AFTER_CURSOR_CHARS, MAX_TEXT_BEFORE_CURSOR_CHARS,
 };
+use super::memory::WindowSessionMemory;
+use super::ocr::extract_ocr_vocabulary_terms;
 use super::sanitizer::{
     is_masked_password_value, sanitize_secret_text, truncate_chars_head, truncate_chars_tail,
     SanitizedText,
 };
-use super::worker::ContextRequest;
-use super::{DesktopContextSnapshot, EditorContext};
+use super::worker::{lookup_resolved_ocr_cache, ContextRequest};
+use super::{DesktopContextSnapshot, EditorContext, OcrSource, ScreenVocabulary};
 
 type CFTypeRef = *const c_void;
 type CFStringRef = *const c_void;
@@ -38,6 +44,8 @@ const K_CF_NUMBER_SINT32_TYPE: i32 = 3;
 const K_CF_NUMBER_SINT64_TYPE: i32 = 4;
 const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1 << 0;
 const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: u32 = 1 << 4;
+const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
+const OCR_MAX_EDGE: i32 = 1280;
 
 #[repr(C)]
 #[derive(Default, Copy, Clone)]
@@ -85,11 +93,44 @@ extern "C" {
     fn CFNumberGetTypeID() -> usize;
 }
 
+// Weak-linked Swift bridge compiled by `build.rs` (`libscreen_context.a`).
+extern "C" {
+    fn ps_free_c_string(ptr: *mut c_char);
+    #[allow(dead_code)]
+    pub(crate) fn ps_free_bytes(ptr: *mut u8);
+    pub(crate) fn ps_has_screen_capture_access() -> bool;
+    fn ps_capture_window_ocr_v1(
+        window_id: u32,
+        max_edge: i32,
+        has_cached_phash: i32,
+        cached_phash: u64,
+        out_phash: *mut u64,
+        out_text: *mut *mut c_char,
+    ) -> i32;
+    #[allow(dead_code)]
+    pub(crate) fn ps_capture_window_jpeg_v1(
+        window_id: u32,
+        max_edge: i32,
+        max_bytes: i32,
+        out_bytes: *mut *mut u8,
+        out_len: *mut i32,
+    ) -> i32;
+}
+
 struct CfGuard(CFTypeRef);
 impl Drop for CfGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
             unsafe { CFRelease(self.0) };
+        }
+    }
+}
+
+struct SwiftCStringGuard(*mut c_char);
+impl Drop for SwiftCStringGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { ps_free_c_string(self.0) };
         }
     }
 }
@@ -271,9 +312,8 @@ pub fn detect_frontmost_window_off_main() -> Option<(i32, isize, Option<String>)
 
 /// Read only the focused AX window title (without touching AXValue or
 /// AXSelectedText) so `should_skip_context` can abort before reading any editor
-/// content on incognito/login/password/checkout windows.
-const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
-
+/// content or capturing any screen pixels on incognito/login/password/checkout
+/// windows.
 fn collect_ax_focused_window_title() -> Option<String> {
     unsafe {
         if !AXIsProcessTrusted() {
@@ -299,9 +339,20 @@ fn collect_ax_focused_window_title() -> Option<String> {
     }
 }
 
-/// Collect L1 editor context and public-API window metadata on the resident
-/// background worker thread.
-pub fn collect_on_worker(req: &ContextRequest) -> Option<DesktopContextSnapshot> {
+enum AxEditorOutcome {
+    Context(EditorContext),
+    Empty,
+    /// `AXSecureTextField`, masked password value, or secret `DropAll`
+    /// detected — abort all capture (L1, L2 OCR, L3 screenshot).
+    SensitiveAbort,
+}
+
+/// Collect L1 editor context, public-API window metadata, and optional L2
+/// single-window Vision OCR on the resident background worker thread.
+pub fn collect_on_worker(
+    req: &ContextRequest,
+    memory: &Mutex<WindowSessionMemory>,
+) -> Option<DesktopContextSnapshot> {
     if req.cancel.load(Ordering::Acquire) {
         return None;
     }
@@ -322,10 +373,12 @@ pub fn collect_on_worker(req: &ContextRequest) -> Option<DesktopContextSnapshot>
         }
     }
 
-    // Resolve AX window title BEFORE reading AXValue/AXSelectedText so
-    // sensitive windows (Incognito/Private/Login/Password/Checkout) are skipped
-    // prior to any editor text access even when Screen Recording is off.
-    if window.window_title.is_none() && req.editor_enabled {
+    // Resolve AX window title BEFORE reading AXValue/AXSelectedText or
+    // capturing screen pixels so sensitive windows (Incognito/Private/Login/
+    // Password/Checkout) are skipped even when Screen Recording is off.
+    if window.window_title.is_none()
+        && (req.editor_enabled || req.ocr_enabled || req.multimodal_enabled)
+    {
         window.window_title = collect_ax_focused_window_title();
     }
 
@@ -334,7 +387,12 @@ pub fn collect_on_worker(req: &ContextRequest) -> Option<DesktopContextSnapshot>
     }
 
     let (ax_title, editor) = if req.editor_enabled {
-        collect_ax_editor_and_title()
+        let (title, outcome) = collect_ax_editor_and_title();
+        match outcome {
+            AxEditorOutcome::Context(ctx) => (title, Some(ctx)),
+            AxEditorOutcome::Empty => (title, None),
+            AxEditorOutcome::SensitiveAbort => return None,
+        }
     } else {
         (None, None)
     };
@@ -346,7 +404,25 @@ pub fn collect_on_worker(req: &ContextRequest) -> Option<DesktopContextSnapshot>
         }
     }
 
-    if editor.is_none() && window.window_handle.is_none() && window.window_title.is_none() {
+    if req.cancel.load(Ordering::Acquire) || crate::secure_input::is_enabled_now() {
+        return None;
+    }
+
+    let screen_vocab = if req.ocr_enabled {
+        match collect_window_ocr_l2(&window, req, memory) {
+            OcrProbeOutcome::Vocab(v) => Some(v),
+            OcrProbeOutcome::Empty => None,
+            OcrProbeOutcome::SensitiveAbort => return None,
+        }
+    } else {
+        None
+    };
+
+    if editor.is_none()
+        && screen_vocab.is_none()
+        && window.window_handle.is_none()
+        && window.window_title.is_none()
+    {
         return None;
     }
 
@@ -355,29 +431,112 @@ pub fn collect_on_worker(req: &ContextRequest) -> Option<DesktopContextSnapshot>
         window,
         conversation_hash: None,
         editor,
-        screen_vocab: None,
+        screen_vocab,
         screenshot_jpeg_b64: None,
     })
 }
 
-fn collect_ax_editor_and_title() -> (Option<String>, Option<EditorContext>) {
+enum OcrProbeOutcome {
+    Vocab(ScreenVocabulary),
+    Empty,
+    SensitiveAbort,
+}
+
+fn collect_window_ocr_l2(
+    window: &crate::active_app::ActiveWindowContext,
+    req: &ContextRequest,
+    memory: &Mutex<WindowSessionMemory>,
+) -> OcrProbeOutcome {
+    let Some(wid) = window.window_handle else {
+        return OcrProbeOutcome::Empty;
+    };
+    if wid <= 0 || wid > u32::MAX as isize {
+        return OcrProbeOutcome::Empty;
+    }
+    // Strictly read-only permission preflight: never triggers macOS prompt.
+    if !unsafe { ps_has_screen_capture_access() } {
+        return OcrProbeOutcome::Empty;
+    }
+
+    let cached = lookup_resolved_ocr_cache(memory, window).or_else(|| req.cached_ocr.clone());
+    let (has_cached, cached_phash, cached_terms) = match cached {
+        Some((h, terms)) if !terms.is_empty() => (1i32, h, Some(terms)),
+        _ => (0i32, 0u64, None),
+    };
+
+    let mut out_phash: u64 = 0;
+    let mut out_text: *mut c_char = ptr::null_mut();
+    let rc = unsafe {
+        ps_capture_window_ocr_v1(
+            wid as u32,
+            OCR_MAX_EDGE,
+            has_cached,
+            cached_phash,
+            &mut out_phash,
+            &mut out_text,
+        )
+    };
+    let _text_guard = SwiftCStringGuard(out_text);
+
+    if req.cancel.load(Ordering::Acquire) {
+        return OcrProbeOutcome::Empty;
+    }
+
+    match rc {
+        1 => {
+            if let Some(terms) = cached_terms {
+                OcrProbeOutcome::Vocab(ScreenVocabulary {
+                    source: Some(OcrSource::Cached),
+                    phash: Some(out_phash),
+                    terms,
+                })
+            } else {
+                OcrProbeOutcome::Empty
+            }
+        }
+        0 if !out_text.is_null() => {
+            let Ok(text) = unsafe { CStr::from_ptr(out_text) }.to_str() else {
+                return OcrProbeOutcome::Empty;
+            };
+            let raw_lines: Vec<String> = text
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            let Some(terms) = extract_ocr_vocabulary_terms(&raw_lines) else {
+                return OcrProbeOutcome::SensitiveAbort;
+            };
+            if terms.is_empty() {
+                return OcrProbeOutcome::Empty;
+            }
+            OcrProbeOutcome::Vocab(ScreenVocabulary {
+                source: Some(OcrSource::Fresh),
+                phash: Some(out_phash),
+                terms,
+            })
+        }
+        _ => OcrProbeOutcome::Empty,
+    }
+}
+
+fn collect_ax_editor_and_title() -> (Option<String>, AxEditorOutcome) {
     unsafe {
         if !AXIsProcessTrusted() {
-            return (None, None);
+            return (None, AxEditorOutcome::Empty);
         }
 
         let sys_wide = AXUIElementCreateSystemWide();
         if sys_wide.is_null() {
-            return (None, None);
+            return (None, AxEditorOutcome::Empty);
         }
         let _sys_guard = CfGuard(sys_wide);
-        AXUIElementSetMessagingTimeout(sys_wide, 0.2);
+        AXUIElementSetMessagingTimeout(sys_wide, AX_MESSAGING_TIMEOUT_SECS);
 
         // Fallback focused window title via AXFocusedApplication -> AXFocusedWindow -> AXTitle.
         let ax_title = copy_ax_attr(sys_wide, "AXFocusedApplication").and_then(|app_el| {
-            AXUIElementSetMessagingTimeout(app_el.0, 0.2);
+            AXUIElementSetMessagingTimeout(app_el.0, AX_MESSAGING_TIMEOUT_SECS);
             copy_ax_attr(app_el.0, "AXFocusedWindow").and_then(|win_el| {
-                AXUIElementSetMessagingTimeout(win_el.0, 0.2);
+                AXUIElementSetMessagingTimeout(win_el.0, AX_MESSAGING_TIMEOUT_SECS);
                 copy_ax_attr(win_el.0, "AXTitle")
                     .and_then(|t| cf_string_to_rust(t.0))
                     .map(|s| s.trim().to_string())
@@ -386,21 +545,21 @@ fn collect_ax_editor_and_title() -> (Option<String>, Option<EditorContext>) {
         });
 
         let Some(focused) = copy_ax_attr(sys_wide, "AXFocusedUIElement") else {
-            return (ax_title, None);
+            return (ax_title, AxEditorOutcome::Empty);
         };
-        AXUIElementSetMessagingTimeout(focused.0, 0.2);
+        AXUIElementSetMessagingTimeout(focused.0, AX_MESSAGING_TIMEOUT_SECS);
 
-        // Guard: skip secure password text fields.
+        // Guard: skip secure password text fields and abort L2/L3 capture.
         if let Some(role) = copy_ax_attr(focused.0, "AXRole").and_then(|v| cf_string_to_rust(v.0)) {
             if role == "AXSecureTextField" {
-                return (ax_title, None);
+                return (ax_title, AxEditorOutcome::SensitiveAbort);
             }
         }
         if let Some(subrole) =
             copy_ax_attr(focused.0, "AXSubrole").and_then(|v| cf_string_to_rust(v.0))
         {
             if subrole == "AXSecureTextField" {
-                return (ax_title, None);
+                return (ax_title, AxEditorOutcome::SensitiveAbort);
             }
         }
 
@@ -408,14 +567,14 @@ fn collect_ax_editor_and_title() -> (Option<String>, Option<EditorContext>) {
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
         if is_masked_password_value(&selected_raw) {
-            return (ax_title, None);
+            return (ax_title, AxEditorOutcome::SensitiveAbort);
         }
 
         let full_value = copy_ax_attr(focused.0, "AXValue")
             .and_then(|v| cf_string_to_rust(v.0))
             .unwrap_or_default();
         if is_masked_password_value(&full_value) {
-            return (ax_title, None);
+            return (ax_title, AxEditorOutcome::SensitiveAbort);
         }
 
         let range = copy_ax_attr(focused.0, "AXSelectedTextRange").and_then(|v| {
@@ -445,16 +604,16 @@ fn collect_ax_editor_and_title() -> (Option<String>, Option<EditorContext>) {
         };
 
         let before = match sanitize_secret_text(&before_raw) {
-            SanitizedText::DropAll => return (ax_title, None),
+            SanitizedText::DropAll => return (ax_title, AxEditorOutcome::SensitiveAbort),
             SanitizedText::Clean(s) => s,
         };
         let after = match sanitize_secret_text(&after_raw) {
-            SanitizedText::DropAll => return (ax_title, None),
+            SanitizedText::DropAll => return (ax_title, AxEditorOutcome::SensitiveAbort),
             SanitizedText::Clean(s) => s,
         };
         let selected = if !selected_raw.trim().is_empty() {
             match sanitize_secret_text(&selected_raw) {
-                SanitizedText::DropAll => return (ax_title, None),
+                SanitizedText::DropAll => return (ax_title, AxEditorOutcome::SensitiveAbort),
                 SanitizedText::Clean(s) => {
                     let clipped = truncate_chars_head(&s, MAX_SELECTED_TEXT_CHARS);
                     (!clipped.trim().is_empty()).then_some(clipped)
@@ -465,12 +624,12 @@ fn collect_ax_editor_and_title() -> (Option<String>, Option<EditorContext>) {
         };
 
         if before.trim().is_empty() && after.trim().is_empty() && selected.is_none() {
-            return (ax_title, None);
+            return (ax_title, AxEditorOutcome::Empty);
         }
 
         (
             ax_title,
-            Some(EditorContext {
+            AxEditorOutcome::Context(EditorContext {
                 text_before_cursor: truncate_chars_tail(&before, MAX_TEXT_BEFORE_CURSOR_CHARS),
                 text_after_cursor: truncate_chars_head(&after, MAX_TEXT_AFTER_CURSOR_CHARS),
                 selected_text: selected,

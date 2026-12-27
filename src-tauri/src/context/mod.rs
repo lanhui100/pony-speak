@@ -4,6 +4,7 @@
 
 pub mod budget;
 pub mod memory;
+pub mod ocr;
 pub mod sanitizer;
 pub mod worker;
 
@@ -73,6 +74,7 @@ impl fmt::Debug for EditorContext {
 #[allow(dead_code)]
 pub struct ScreenVocabulary {
     pub source: Option<OcrSource>,
+    pub phash: Option<u64>,
     pub terms: Vec<String>,
 }
 
@@ -80,6 +82,7 @@ impl fmt::Debug for ScreenVocabulary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ScreenVocabulary")
             .field("source", &self.source)
+            .field("has_phash", &self.phash.is_some())
             .field("term_count", &self.terms.len())
             .finish()
     }
@@ -166,7 +169,7 @@ fn is_incognito_or_sensitive_title(lower_title: &str) -> bool {
 /// in-memory two-tier session recall.
 pub struct ContextCollector {
     worker: ContextWorker,
-    memory: Mutex<WindowSessionMemory>,
+    memory: Arc<Mutex<WindowSessionMemory>>,
 }
 
 impl Default for ContextCollector {
@@ -177,9 +180,10 @@ impl Default for ContextCollector {
 
 impl ContextCollector {
     pub fn new() -> Self {
+        let memory = Arc::new(Mutex::new(WindowSessionMemory::new()));
         Self {
-            worker: ContextWorker::new(),
-            memory: Mutex::new(WindowSessionMemory::new()),
+            worker: ContextWorker::new(Arc::clone(&memory)),
+            memory,
         }
     }
 
@@ -202,6 +206,16 @@ impl ContextCollector {
         let ocr_enabled = settings.context_screen_ocr_enabled;
         let multimodal_enabled = settings.context_multimodal_screenshot_enabled;
 
+        let cached_ocr = if ocr_enabled {
+            let key = SessionKey::from_window(&window, None);
+            self.memory
+                .lock()
+                .ok()
+                .and_then(|m| m.lookup_ocr_cache(&key, Instant::now()))
+        } else {
+            None
+        };
+
         self.worker.request_async(
             session_id,
             window,
@@ -210,8 +224,30 @@ impl ContextCollector {
             ocr_enabled,
             multimodal_enabled,
             settings.context_excluded_apps.clone(),
+            cached_ocr,
             cancel,
         )
+    }
+
+    /// Update the per-window incremental OCR pHash & vocabulary cache.
+    pub fn update_ocr_cache(
+        &self,
+        window: &ActiveWindowContext,
+        conversation_hash: Option<u64>,
+        phash: u64,
+        terms: Vec<String>,
+        settings: &AppSettings,
+    ) {
+        if !settings.context_screen_ocr_enabled
+            || should_skip_context(window, &settings.context_excluded_apps)
+        {
+            return;
+        }
+        let key = SessionKey::from_window(window, conversation_hash);
+        let trust = session_boundary_trust(window.app_name.as_deref());
+        if let Ok(mut guard) = self.memory.lock() {
+            guard.update_ocr_cache(key, trust, phash, terms, Instant::now());
+        }
     }
 
     /// Recall bounded session history and glossary for `window` if enabled and
@@ -329,6 +365,7 @@ mod tests {
             }),
             screen_vocab: Some(ScreenVocabulary {
                 source: Some(OcrSource::Fresh),
+                phash: Some(0x1234_5678),
                 terms: vec!["SECRET_TERM".to_string()],
             }),
             screenshot_jpeg_b64: Some("BASE64_SECRET_PAYLOAD".to_string()),

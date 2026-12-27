@@ -8,12 +8,15 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
+use super::memory::{SessionKey, WindowSessionMemory};
 use super::DesktopContextSnapshot;
 use crate::active_app::ActiveWindowContext;
 
 /// Per-call timeout threshold after which a probe counts toward the circuit
 /// breaker.
 pub const WORKER_SLOW_THRESHOLD: Duration = Duration::from_millis(250);
+/// Relaxed threshold when L2 on-device OCR or L3 screenshot capture is active.
+pub const WORKER_OCR_SLOW_THRESHOLD: Duration = Duration::from_millis(1800);
 /// Consecutive slow/timeout probes before tripping the circuit breaker.
 pub const CIRCUIT_BREAKER_THRESHOLD: u32 = 2;
 /// Cooldown duration while the circuit breaker is open for a misbehaving HWND.
@@ -29,6 +32,7 @@ pub struct ContextRequest {
     pub ocr_enabled: bool,
     pub multimodal_enabled: bool,
     pub excluded_apps: Vec<String>,
+    pub cached_ocr: Option<(u64, Vec<String>)>,
     pub cancel: Arc<AtomicBool>,
     pub reply: oneshot::Sender<Option<DesktopContextSnapshot>>,
 }
@@ -52,12 +56,12 @@ pub struct ContextWorker {
 
 impl Default for ContextWorker {
     fn default() -> Self {
-        Self::new()
+        Self::new(Arc::new(Mutex::new(WindowSessionMemory::new())))
     }
 }
 
 impl ContextWorker {
-    pub fn new() -> Self {
+    pub fn new(memory: Arc<Mutex<WindowSessionMemory>>) -> Self {
         let mailbox = Arc::new(Mailbox {
             slot: Mutex::new(None),
             notify: Condvar::new(),
@@ -73,7 +77,7 @@ impl ContextWorker {
         let _ = std::thread::Builder::new()
             .name("context-collector-worker".into())
             .spawn(move || {
-                worker_loop(mb_clone, cb_clone, gen_clone);
+                worker_loop(mb_clone, cb_clone, gen_clone, memory);
             });
 
         Self {
@@ -96,6 +100,7 @@ impl ContextWorker {
         ocr_enabled: bool,
         multimodal_enabled: bool,
         excluded_apps: Vec<String>,
+        cached_ocr: Option<(u64, Vec<String>)>,
         cancel: Arc<AtomicBool>,
     ) -> oneshot::Receiver<Option<DesktopContextSnapshot>> {
         let (tx, rx) = oneshot::channel();
@@ -120,6 +125,7 @@ impl ContextWorker {
             ocr_enabled,
             multimodal_enabled,
             excluded_apps,
+            cached_ocr,
             cancel,
             reply: tx,
         };
@@ -155,6 +161,7 @@ fn record_probe_duration(
     circuit: &Mutex<HashMap<isize, CircuitState>>,
     target_key: Option<isize>,
     elapsed: Duration,
+    threshold: Duration,
     now: Instant,
 ) {
     let Some(key) = target_key else {
@@ -170,7 +177,7 @@ fn record_probe_duration(
         consecutive_slow: 0,
         open_until: None,
     });
-    if elapsed >= WORKER_SLOW_THRESHOLD {
+    if elapsed >= threshold {
         entry.consecutive_slow += 1;
         if entry.consecutive_slow >= CIRCUIT_BREAKER_THRESHOLD {
             entry.open_until = Some(now + CIRCUIT_BREAKER_COOLDOWN);
@@ -186,10 +193,26 @@ fn record_probe_duration(
     }
 }
 
+/// Look up cached `(phash, terms)` for a resolved window directly from the
+/// shared `WindowSessionMemory` (used on macOS after resolving `window_handle`
+/// and `window_title` on the worker thread).
+#[allow(dead_code)]
+pub fn lookup_resolved_ocr_cache(
+    memory: &Mutex<WindowSessionMemory>,
+    window: &ActiveWindowContext,
+) -> Option<(u64, Vec<String>)> {
+    let key = SessionKey::from_window(window, None);
+    memory
+        .lock()
+        .ok()
+        .and_then(|m| m.lookup_ocr_cache(&key, Instant::now()))
+}
+
 fn worker_loop(
     mailbox: Arc<Mailbox>,
     circuit: Arc<Mutex<HashMap<isize, CircuitState>>>,
     latest_generation: Arc<AtomicU64>,
+    memory: Arc<Mutex<WindowSessionMemory>>,
 ) {
     #[cfg(target_os = "windows")]
     let mut platform_state = super::windows::WindowsWorkerState::init();
@@ -221,17 +244,32 @@ fn worker_loop(
             .window_handle
             .or(req.owner_pid.map(|p| p as isize));
 
+        let slow_threshold = if req.ocr_enabled || req.multimodal_enabled {
+            WORKER_OCR_SLOW_THRESHOLD
+        } else {
+            WORKER_SLOW_THRESHOLD
+        };
+
         #[cfg(target_os = "windows")]
-        let snapshot = super::windows::collect_on_worker(&mut platform_state, &req);
+        let snapshot = super::windows::collect_on_worker(&mut platform_state, &req, &memory);
 
         #[cfg(target_os = "macos")]
-        let snapshot = super::macos::collect_on_worker(&req);
+        let snapshot = super::macos::collect_on_worker(&req, &memory);
 
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let snapshot: Option<DesktopContextSnapshot> = None;
+        let snapshot: Option<DesktopContextSnapshot> = {
+            let _ = &memory;
+            None
+        };
 
         let elapsed = started.elapsed();
-        record_probe_duration(&circuit, target_key, elapsed, Instant::now());
+        record_probe_duration(
+            &circuit,
+            target_key,
+            elapsed,
+            slow_threshold,
+            Instant::now(),
+        );
 
         // Drop stale or cancelled results without delivering them.
         if req.cancel.load(Ordering::Acquire)
@@ -252,7 +290,13 @@ mod tests {
     fn circuit_breaker_trips_after_two_slow_probes_and_resets_after_cooldown() {
         let circuit = Mutex::new(HashMap::new());
         let t0 = Instant::now();
-        record_probe_duration(&circuit, Some(42), Duration::from_millis(260), t0);
+        record_probe_duration(
+            &circuit,
+            Some(42),
+            Duration::from_millis(260),
+            WORKER_SLOW_THRESHOLD,
+            t0,
+        );
         {
             let guard = circuit.lock().unwrap();
             assert!(guard.get(&42).unwrap().open_until.is_none());
@@ -261,6 +305,7 @@ mod tests {
             &circuit,
             Some(42),
             Duration::from_millis(300),
+            WORKER_SLOW_THRESHOLD,
             t0 + Duration::from_secs(1),
         );
         {

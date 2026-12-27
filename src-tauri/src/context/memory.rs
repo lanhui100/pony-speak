@@ -114,6 +114,7 @@ struct SessionSlot {
     session_terms: VecDeque<String>,
     last_ocr_phash: Option<u64>,
     last_ocr_terms: Vec<String>,
+    last_ocr_at: Option<Instant>,
     last_active_at: Instant,
 }
 
@@ -206,6 +207,9 @@ impl WindowSessionMemory {
             if slot.trust == SessionBoundaryTrust::Low && slot.key.conversation_hash.is_none() {
                 slot.recent_utterances.clear();
                 slot.session_terms.clear();
+                slot.last_ocr_phash = None;
+                slot.last_ocr_terms.clear();
+                slot.last_ocr_at = None;
             }
         }
         self.last_active_key = current_key.cloned();
@@ -301,6 +305,7 @@ impl WindowSessionMemory {
                 session_terms: VecDeque::with_capacity(MAX_COMBINED_VOCAB_TERMS),
                 last_ocr_phash: None,
                 last_ocr_terms: Vec::new(),
+                last_ocr_at: None,
                 last_active_at: now,
             }
         };
@@ -345,27 +350,25 @@ impl WindowSessionMemory {
         self.slots.push_front(slot);
     }
 
-    /// Look up cached L2 OCR vocabulary if pHash Hamming distance <= 3.
-    #[allow(dead_code)]
-    pub fn lookup_ocr_cache(
-        &mut self,
-        key: &SessionKey,
-        phash: u64,
-        now: Instant,
-    ) -> Option<Vec<String>> {
-        self.evict_expired(now);
-        let slot = self.slots.iter_mut().find(|s| &s.key == key)?;
-        let prev = slot.last_ocr_phash?;
-        if (prev ^ phash).count_ones() <= 3 && !slot.last_ocr_terms.is_empty() {
-            slot.last_active_at = now;
-            return Some(slot.last_ocr_terms.clone());
+    /// Look up cached `(phash, terms)` for `key` if captured within the 60s
+    /// OCR cache TTL and the slot has not expired.
+    pub fn lookup_ocr_cache(&self, key: &SessionKey, now: Instant) -> Option<(u64, Vec<String>)> {
+        let slot = self.slots.iter().find(|s| &s.key == key)?;
+        if slot.is_expired(now) {
+            return None;
         }
-        None
+        let phash = slot.last_ocr_phash?;
+        let ocr_at = slot.last_ocr_at?;
+        if now.saturating_duration_since(ocr_at) > super::ocr::OCR_CACHE_TTL
+            || slot.last_ocr_terms.is_empty()
+        {
+            return None;
+        }
+        Some((phash, slot.last_ocr_terms.clone()))
     }
 
-    /// Store fresh L2 OCR vocabulary for `key`.
-    #[allow(dead_code)]
-    pub fn store_ocr_cache(
+    /// Update per-window cached `(phash, terms)` after a fresh L2 OCR pass.
+    pub fn update_ocr_cache(
         &mut self,
         key: SessionKey,
         trust: SessionBoundaryTrust,
@@ -374,6 +377,7 @@ impl WindowSessionMemory {
         now: Instant,
     ) {
         self.evict_expired(now);
+        let clean_terms = sanitize_vocabulary_terms(&terms, super::ocr::MAX_OCR_TERMS);
         let mut slot = if let Some(pos) = self.slots.iter().position(|s| s.key == key) {
             self.slots.remove(pos).unwrap()
         } else {
@@ -387,11 +391,14 @@ impl WindowSessionMemory {
                 session_terms: VecDeque::with_capacity(MAX_COMBINED_VOCAB_TERMS),
                 last_ocr_phash: None,
                 last_ocr_terms: Vec::new(),
+                last_ocr_at: None,
                 last_active_at: now,
             }
         };
+        slot.trust = trust;
         slot.last_ocr_phash = Some(phash);
-        slot.last_ocr_terms = sanitize_vocabulary_terms(&terms, MAX_COMBINED_VOCAB_TERMS);
+        slot.last_ocr_terms = clean_terms;
+        slot.last_ocr_at = Some(now);
         slot.last_active_at = now;
         self.slots.push_front(slot);
     }
@@ -572,6 +579,45 @@ mod tests {
         let cursor = "前文内容。我们下周把Redis迁移到Valkey！另外";
         let deduped = dedup_recent_against_cursor(&recent, Some(cursor));
         assert!(deduped.is_empty());
+    }
+
+    #[test]
+    fn ocr_cache_respects_60s_ttl_and_clears_on_low_trust_focus_switch() {
+        let mut mem = WindowSessionMemory::new();
+        let t0 = Instant::now();
+
+        let code_key = SessionKey::from_window(&win("Code", "ocr.rs", 100), None);
+        mem.update_ocr_cache(
+            code_key.clone(),
+            SessionBoundaryTrust::High,
+            0xABCD_1234,
+            vec!["ScreenCaptureKit".to_string()],
+            t0,
+        );
+        assert_eq!(
+            mem.lookup_ocr_cache(&code_key, t0 + Duration::from_secs(30)),
+            Some((0xABCD_1234, vec!["ScreenCaptureKit".to_string()]))
+        );
+        assert_eq!(
+            mem.lookup_ocr_cache(&code_key, t0 + Duration::from_secs(61)),
+            None
+        );
+
+        let im_key = SessionKey::from_window(&win("WeChat", "WeChat", 200), None);
+        mem.update_ocr_cache(
+            im_key.clone(),
+            SessionBoundaryTrust::Low,
+            0x9999,
+            vec!["InternalProjectX".to_string()],
+            t0,
+        );
+        assert!(mem
+            .lookup_ocr_cache(&im_key, t0 + Duration::from_secs(5))
+            .is_some());
+        mem.on_focus_changed(Some(&code_key));
+        assert!(mem
+            .lookup_ocr_cache(&im_key, t0 + Duration::from_secs(6))
+            .is_none());
     }
 
     #[test]
