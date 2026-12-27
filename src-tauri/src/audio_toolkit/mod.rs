@@ -2,6 +2,7 @@ pub mod audio;
 pub mod chunking;
 pub mod constants;
 pub(crate) mod cpu_engine;
+pub mod fbank;
 pub mod lang_id;
 pub mod text;
 pub mod utils;

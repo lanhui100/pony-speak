@@ -957,6 +957,72 @@
           "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
         }
       }
+    },
+    "voiceprint": {
+      "title": "Voiceprint Recognition",
+      "enabled": {
+        "label": "Enable Voiceprint Verification",
+        "description": "Only transcribe and paste speech that matches your enrolled voiceprint, filtering out nearby speakers and background playback."
+      },
+      "model": {
+        "title": "Voiceprint Model",
+        "description": "Local WeSpeaker ResNet34 ONNX model (~{{sizeMb}} MB), runs offline on CPU with zero external services.",
+        "download": "Download Model",
+        "downloading": "Downloading {{percent}}%",
+        "ready": "Ready",
+        "delete": "Delete voiceprint model"
+      },
+      "enrollment": {
+        "title": "Speaker Enrollment",
+        "progress": "{{count}} / {{recommended}} recommended samples enrolled",
+        "recordSample": "Record Sample",
+        "stopAndSave": "Stop & Save",
+        "cancel": "Cancel",
+        "clear": "Clear Profile",
+        "promptLabel": "Read aloud:",
+        "prompts": {
+          "first": "Pony Speak only listens to my voice and filters out background conversations.",
+          "second": "Today is a clear day and I am recording my personal voiceprint sample.",
+          "third": "Please verify my speaker profile accurately even when other people are talking nearby."
+        },
+        "savedSummary": "Saved sample #{{count}} ({{durationMs}} ms, consistency {{consistency}}%)."
+      },
+      "test": {
+        "start": "Test Voiceprint",
+        "stopAndCheck": "Stop & Check",
+        "matched": "Matched ({{score}}%, {{inferMs}} ms)",
+        "rejected": "Not matched ({{score}}%, {{inferMs}} ms)"
+      },
+      "scope": {
+        "title": "Verification Scope",
+        "description": "Choose which dictation modes enforce voiceprint verification.",
+        "options": {
+          "handsFreeOnly": "Hands-Free only",
+          "always": "All modes (Hands-Free + Push-to-Talk)"
+        },
+        "descriptions": {
+          "handsFreeOnly": "Recommended. Protects continuous listening without adding friction to manual Push-to-Talk.",
+          "always": "Verify every dictation take, including manual Push-to-Talk."
+        }
+      },
+      "sensitivity": {
+        "title": "Matching Sensitivity",
+        "description": "Controls the dual-threshold similarity gate used to accept or reject speech.",
+        "options": {
+          "relaxed": "Relaxed",
+          "balanced": "Balanced",
+          "strict": "Strict"
+        },
+        "descriptions": {
+          "relaxed": "Lower threshold; fewer false rejections across different microphones or quiet speech.",
+          "balanced": "Recommended balance between rejecting background speakers and keeping your voice smooth.",
+          "strict": "Higher threshold; aggressively blocks nearby voices in noisy offices."
+        }
+      },
+      "segmentFilter": {
+        "label": "Multi-Speaker Segment Filtering",
+        "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
+      }
     }
   },
   "footer": {
