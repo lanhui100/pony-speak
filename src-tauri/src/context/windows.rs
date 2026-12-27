@@ -45,6 +45,8 @@ use super::{DesktopContextSnapshot, EditorContext, OcrSource, ScreenVocabulary};
 
 const UIA_TIMEOUT_MS: u32 = 200;
 const OCR_MAX_EDGE: usize = 1280;
+const MAX_CAPTURE_DIM: i32 = 8192;
+const MAX_CAPTURE_PIXELS: usize = 33_554_432; // 32M pixels (~128 MiB BGRA cap)
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x0000_0002;
 
 unsafe fn create_bounded_uia() -> Option<IUIAutomation> {
@@ -111,6 +113,33 @@ enum EditorProbeOutcome {
     SensitiveAbort,
 }
 
+/// Lightweight focused-element password/mask guard run BEFORE any L2/L3 pixel
+/// capture when L1 editor collection is disabled. Fails closed if
+/// `CurrentIsPassword()` returns true or errors on a focused element.
+fn is_focused_element_sensitive(state: &mut WindowsWorkerState) -> bool {
+    let Some(automation) = state.automation() else {
+        return false;
+    };
+    unsafe {
+        let Ok(element) = automation.GetFocusedElement() else {
+            return false;
+        };
+        match element.CurrentIsPassword() {
+            Ok(b) if !b.as_bool() => {}
+            _ => return true,
+        }
+        if let Ok(vp) = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        {
+            if let Ok(val) = vp.CurrentValue() {
+                if is_masked_password_value(&val.to_string()) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 /// Collect L1 editor context and optional L2 single-window OCR vocabulary on
 /// the resident MTA worker thread.
 pub fn collect_on_worker(
@@ -133,6 +162,9 @@ pub fn collect_on_worker(
             EditorProbeOutcome::SensitiveAbort => return None,
         }
     } else {
+        if (req.ocr_enabled || req.multimodal_enabled) && is_focused_element_sensitive(state) {
+            return None;
+        }
         None
     };
 
@@ -176,8 +208,7 @@ fn collect_editor_l1(state: &mut WindowsWorkerState) -> EditorProbeOutcome {
         // Guard 1: explicit UIA password control flag (fail closed on COM error).
         match element.CurrentIsPassword() {
             Ok(b) if !b.as_bool() => {}
-            Ok(_) => return EditorProbeOutcome::SensitiveAbort,
-            Err(_) => return EditorProbeOutcome::Empty,
+            _ => return EditorProbeOutcome::SensitiveAbort,
         }
 
         // Guard 2: read-only ValuePattern check (fail closed on COM error).
@@ -295,6 +326,10 @@ unsafe fn extract_from_text_pattern(text_pattern: &IUIAutomationTextPattern) -> 
         String::new()
     };
 
+    if is_masked_password_value(&after_text) {
+        return EditorProbeOutcome::SensitiveAbort;
+    }
+
     if before_text.trim().is_empty() && after_text.trim().is_empty() && selected_text.is_none() {
         return EditorProbeOutcome::Empty;
     }
@@ -374,13 +409,21 @@ struct BitmapGuard {
     old_obj: HGDIOBJ,
     bmp: HBITMAP,
 }
-impl Drop for BitmapGuard {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.old_obj.is_invalid() {
+impl BitmapGuard {
+    fn deselect(&mut self) {
+        if !self.old_obj.is_invalid() {
+            unsafe {
                 let _ = SelectObject(self.mem_dc, self.old_obj);
             }
-            if !self.bmp.is_invalid() {
+            self.old_obj = HGDIOBJ::default();
+        }
+    }
+}
+impl Drop for BitmapGuard {
+    fn drop(&mut self) {
+        self.deselect();
+        if !self.bmp.is_invalid() {
+            unsafe {
                 let _ = DeleteObject(HGDIOBJ(self.bmp.0));
             }
         }
@@ -389,7 +432,7 @@ impl Drop for BitmapGuard {
 
 /// Capture a single foreground window's top-down 32bpp BGRA pixel buffer using
 /// `PrintWindow(PW_RENDERFULLCONTENT)`. All GDI handles are strictly released
-/// via RAII guards.
+/// via RAII guards, and the bitmap is deselected before `GetDIBits`.
 pub(crate) fn capture_window_bgra(raw_hwnd: isize) -> Option<(Vec<u8>, usize, usize)> {
     if raw_hwnd == 0 {
         return None;
@@ -403,9 +446,16 @@ pub(crate) fn capture_window_bgra(raw_hwnd: isize) -> Option<(Vec<u8>, usize, us
         GetWindowRect(hwnd, &mut rect).ok()?;
         let width = rect.right.saturating_sub(rect.left);
         let height = rect.bottom.saturating_sub(rect.top);
-        if width <= 16 || height <= 16 || width > 16384 || height > 16384 {
+        if width <= 16 || height <= 16 || width > MAX_CAPTURE_DIM || height > MAX_CAPTURE_DIM {
             return None;
         }
+        let w = width as usize;
+        let h = height as usize;
+        let pixels = w.checked_mul(h)?;
+        if pixels > MAX_CAPTURE_PIXELS {
+            return None;
+        }
+        let byte_len = pixels.checked_mul(4)?;
 
         let win_dc = GetWindowDC(Some(hwnd));
         if win_dc.is_invalid() {
@@ -424,7 +474,7 @@ pub(crate) fn capture_window_bgra(raw_hwnd: isize) -> Option<(Vec<u8>, usize, us
             return None;
         }
         let old_obj = SelectObject(mem_dc, HGDIOBJ(bmp.0));
-        let _bmp_guard = BitmapGuard {
+        let mut bmp_guard = BitmapGuard {
             mem_dc,
             old_obj,
             bmp,
@@ -433,13 +483,12 @@ pub(crate) fn capture_window_bgra(raw_hwnd: isize) -> Option<(Vec<u8>, usize, us
         let printed = PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT_FLAG))
             .as_bool()
             || PrintWindow(hwnd, mem_dc, PRINT_WINDOW_FLAGS(0)).as_bool();
+        // Win32 requires the bitmap to be deselected from the DC before GetDIBits.
+        bmp_guard.deselect();
         if !printed {
             return None;
         }
 
-        let w = width as usize;
-        let h = height as usize;
-        let byte_len = w.checked_mul(h)?.checked_mul(4)?;
         let mut buf = vec![0u8; byte_len];
 
         let mut bmi = BITMAPINFO::default();
@@ -491,11 +540,7 @@ fn collect_window_ocr_l2(
     };
 
     let phash = compute_dhash_64(&scaled, sw, sh, true);
-    let cached = req
-        .cached_ocr
-        .clone()
-        .or_else(|| lookup_resolved_ocr_cache(memory, &req.window));
-    if let Some((cached_phash, cached_terms)) = cached {
+    if let Some((cached_phash, cached_terms)) = lookup_resolved_ocr_cache(memory, &req.window) {
         if phash != 0
             && hamming_distance_64(phash, cached_phash) <= PHASH_SIMILARITY_THRESHOLD
             && !cached_terms.is_empty()

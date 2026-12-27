@@ -292,6 +292,9 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
             }
 
             let is_ascii_tech = token.is_ascii()
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 && token.chars().any(|c| c.is_ascii_alphabetic())
                 && (token.contains('_')
                     || token.contains('-')
@@ -393,6 +396,7 @@ mod tests {
             "https://example.com/secret/path".to_string(),
             "ContextCollector and ScreenCaptureKit in 飞书文档".to_string(),
             "token sk-1234567890abcdefghijklmnop".to_string(),
+            "user@Example.com foo=BarBaz api.internal.corp".to_string(),
         ];
         let terms = extract_ocr_vocabulary_terms(&lines).expect("should not drop all");
         assert!(terms.contains(&"ContextCollector".to_string()));
@@ -401,7 +405,9 @@ mod tests {
         assert!(!terms
             .iter()
             .any(|t| t == "File" || t == "12:34" || t == "98%"));
-        assert!(!terms.iter().any(|t| t.contains("sk-")));
+        assert!(!terms
+            .iter()
+            .any(|t| t.contains("sk-") || t.contains('@') || t.contains('=') || t.contains('.')));
     }
 
     #[test]

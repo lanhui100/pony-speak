@@ -206,16 +206,6 @@ impl ContextCollector {
         let ocr_enabled = settings.context_screen_ocr_enabled;
         let multimodal_enabled = settings.context_multimodal_screenshot_enabled;
 
-        let cached_ocr = if ocr_enabled {
-            let key = SessionKey::from_window(&window, None);
-            self.memory
-                .lock()
-                .ok()
-                .and_then(|m| m.lookup_ocr_cache(&key, Instant::now()))
-        } else {
-            None
-        };
-
         self.worker.request_async(
             session_id,
             window,
@@ -224,7 +214,6 @@ impl ContextCollector {
             ocr_enabled,
             multimodal_enabled,
             settings.context_excluded_apps.clone(),
-            cached_ocr,
             cancel,
         )
     }

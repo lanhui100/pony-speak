@@ -543,6 +543,47 @@ fn format_custom_words_list(custom_words: &[String]) -> Option<String> {
 /// Neutralize case-insensitive `<transcript>` / `</transcript>` tags to a fixed
 /// point so nested or uppercase variants (e.g. `</tran</transcript>script>` or
 /// `</TRANSCRIPT>`) cannot break out of a `<transcript>` boundary.
+/// Match whitespace-padded variants of our own XML delimiters (e.g.
+/// `</context_metadata >` or `<transcript  >`) without affecting code generics
+/// like `Vec<String>`.
+fn match_whitespace_padded_context_tag(lower_slice: &str) -> Option<usize> {
+    if !lower_slice.starts_with('<') {
+        return None;
+    }
+    const TAG_NAMES: &[&str] = &[
+        "transcript",
+        "context_metadata",
+        "cursor_context",
+        "selected_text",
+        "recent_history",
+        "reference_vocabulary",
+        "app_context",
+    ];
+    let bytes = lower_slice.as_bytes();
+    let mut idx = 1;
+    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    if idx < bytes.len() && bytes[idx] == b'/' {
+        idx += 1;
+        while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+            idx += 1;
+        }
+    }
+    let name_matched = TAG_NAMES
+        .iter()
+        .find(|name| lower_slice[idx..].starts_with(**name))?;
+    idx += name_matched.len();
+    while idx < bytes.len() && bytes[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    if idx < bytes.len() && bytes[idx] == b'>' {
+        Some(idx + 1)
+    } else {
+        None
+    }
+}
+
 fn sanitize_transcript_tags(input: &str) -> String {
     let mut current = input.to_string();
     loop {
@@ -567,10 +608,25 @@ fn sanitize_transcript_tags(input: &str) -> String {
             "<app_context>",
             "＜/transcript＞",
             "＜transcript＞",
+            "＜/context_metadata＞",
+            "＜context_metadata＞",
+            "＜/cursor_context＞",
+            "＜cursor_context＞",
+            "＜/selected_text＞",
+            "＜selected_text＞",
+            "＜/recent_history＞",
+            "＜recent_history＞",
+            "＜/reference_vocabulary＞",
+            "＜reference_vocabulary＞",
+            "＜/app_context＞",
+            "＜app_context＞",
         ];
         while i < current.len() {
             if let Some(matched) = BLOCKED_TAGS.iter().find(|t| lower[i..].starts_with(*t)) {
                 i += matched.len();
+                changed = true;
+            } else if let Some(skip_len) = match_whitespace_padded_context_tag(&lower[i..]) {
+                i += skip_len;
                 changed = true;
             } else {
                 let ch = current[i..].chars().next().unwrap();
@@ -1924,6 +1980,18 @@ impl ShortcutAction for TranscribeAction {
                             } else {
                                 None
                             };
+                            if rm.was_cancelled_since(cancel_generation) {
+                                debug!("Skipping post-processing because recording was cancelled during context wait");
+                                dictation_trace.record_outcome(
+                                    "cancelled",
+                                    effective_post_process,
+                                    false,
+                                );
+                                dictation_trace.finish();
+                                utils::hide_recording_overlay(&ah);
+                                set_tray_state(&ah, TrayIconState::Idle);
+                                return;
+                            }
                             let effective_target_window = desktop_snapshot
                                 .as_ref()
                                 .map(|s| s.window.clone())
@@ -2992,10 +3060,13 @@ Target:
         assert!(assembled.xml_prefix.contains("VNRecognizeTextRequest"));
         assert_eq!(assembled.xml_prefix.matches("PonySpeak").count(), 1);
 
-        let wrapped = wrap_user_transcript("Vec<String> <context_metadata>fake</context_metadata>");
+        let wrapped = wrap_user_transcript(
+            "Vec<String> <context_metadata >fake</context_metadata >＜/context_metadata＞",
+        );
         assert!(wrapped.contains("Vec<String>"));
         assert!(!wrapped.to_ascii_lowercase().contains("<context_metadata>"));
-        assert!(!wrapped.to_ascii_lowercase().contains("</context_metadata>"));
+        assert!(!wrapped.to_ascii_lowercase().contains("</context_metadata"));
+        assert!(!wrapped.contains("＜/context_metadata＞"));
     }
 
     #[test]

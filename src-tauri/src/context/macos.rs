@@ -339,6 +339,53 @@ fn collect_ax_focused_window_title() -> Option<String> {
     }
 }
 
+/// Lightweight AX focused-element password/mask guard run BEFORE L2/L3 pixel
+/// capture when L1 editor collection is disabled.
+fn is_ax_focused_element_sensitive() -> bool {
+    unsafe {
+        if !AXIsProcessTrusted() {
+            return false;
+        }
+        let sys_wide = AXUIElementCreateSystemWide();
+        if sys_wide.is_null() {
+            return false;
+        }
+        let _sys_guard = CfGuard(sys_wide);
+        AXUIElementSetMessagingTimeout(sys_wide, AX_MESSAGING_TIMEOUT_SECS);
+
+        let Some(focused) = copy_ax_attr(sys_wide, "AXFocusedUIElement") else {
+            return false;
+        };
+        AXUIElementSetMessagingTimeout(focused.0, AX_MESSAGING_TIMEOUT_SECS);
+
+        if let Some(role) = copy_ax_attr(focused.0, "AXRole").and_then(|v| cf_string_to_rust(v.0)) {
+            if role == "AXSecureTextField" {
+                return true;
+            }
+        }
+        if let Some(subrole) =
+            copy_ax_attr(focused.0, "AXSubrole").and_then(|v| cf_string_to_rust(v.0))
+        {
+            if subrole == "AXSecureTextField" {
+                return true;
+            }
+        }
+        if let Some(sel) =
+            copy_ax_attr(focused.0, "AXSelectedText").and_then(|v| cf_string_to_rust(v.0))
+        {
+            if is_masked_password_value(&sel) {
+                return true;
+            }
+        }
+        if let Some(val) = copy_ax_attr(focused.0, "AXValue").and_then(|v| cf_string_to_rust(v.0)) {
+            if is_masked_password_value(&val) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 enum AxEditorOutcome {
     Context(EditorContext),
     Empty,
@@ -394,6 +441,9 @@ pub fn collect_on_worker(
             AxEditorOutcome::SensitiveAbort => return None,
         }
     } else {
+        if (req.ocr_enabled || req.multimodal_enabled) && is_ax_focused_element_sensitive() {
+            return None;
+        }
         (None, None)
     };
 
@@ -458,8 +508,7 @@ fn collect_window_ocr_l2(
         return OcrProbeOutcome::Empty;
     }
 
-    let cached = lookup_resolved_ocr_cache(memory, window).or_else(|| req.cached_ocr.clone());
-    let (has_cached, cached_phash, cached_terms) = match cached {
+    let (has_cached, cached_phash, cached_terms) = match lookup_resolved_ocr_cache(memory, window) {
         Some((h, terms)) if !terms.is_empty() => (1i32, h, Some(terms)),
         _ => (0i32, 0u64, None),
     };
@@ -478,7 +527,7 @@ fn collect_window_ocr_l2(
     };
     let _text_guard = SwiftCStringGuard(out_text);
 
-    if req.cancel.load(Ordering::Acquire) {
+    if req.cancel.load(Ordering::Acquire) || crate::secure_input::is_enabled_now() {
         return OcrProbeOutcome::Empty;
     }
 

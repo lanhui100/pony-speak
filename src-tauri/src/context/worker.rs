@@ -16,7 +16,7 @@ use crate::active_app::ActiveWindowContext;
 /// breaker.
 pub const WORKER_SLOW_THRESHOLD: Duration = Duration::from_millis(250);
 /// Relaxed threshold when L2 on-device OCR or L3 screenshot capture is active.
-pub const WORKER_OCR_SLOW_THRESHOLD: Duration = Duration::from_millis(1800);
+pub const WORKER_OCR_SLOW_THRESHOLD: Duration = Duration::from_millis(2500);
 /// Consecutive slow/timeout probes before tripping the circuit breaker.
 pub const CIRCUIT_BREAKER_THRESHOLD: u32 = 2;
 /// Cooldown duration while the circuit breaker is open for a misbehaving HWND.
@@ -32,9 +32,25 @@ pub struct ContextRequest {
     pub ocr_enabled: bool,
     pub multimodal_enabled: bool,
     pub excluded_apps: Vec<String>,
-    pub cached_ocr: Option<(u64, Vec<String>)>,
     pub cancel: Arc<AtomicBool>,
     pub reply: oneshot::Sender<Option<DesktopContextSnapshot>>,
+}
+
+/// Disambiguated circuit-breaker key so window handles and macOS owner PIDs
+/// never collide in the same keyspace and both `request_async` and
+/// `worker_loop` check/record under the exact same key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum TargetKey {
+    Window(isize),
+    Pid(i32),
+}
+
+impl TargetKey {
+    fn from_request(window_handle: Option<isize>, owner_pid: Option<i32>) -> Option<Self> {
+        window_handle
+            .map(TargetKey::Window)
+            .or_else(|| owner_pid.map(TargetKey::Pid))
+    }
 }
 
 struct CircuitState {
@@ -51,7 +67,7 @@ struct Mailbox {
 pub struct ContextWorker {
     mailbox: Arc<Mailbox>,
     generation: Arc<AtomicU64>,
-    circuit: Arc<Mutex<HashMap<isize, CircuitState>>>,
+    circuit: Arc<Mutex<HashMap<TargetKey, CircuitState>>>,
 }
 
 impl Default for ContextWorker {
@@ -66,7 +82,7 @@ impl ContextWorker {
             slot: Mutex::new(None),
             notify: Condvar::new(),
         });
-        let circuit: Arc<Mutex<HashMap<isize, CircuitState>>> =
+        let circuit: Arc<Mutex<HashMap<TargetKey, CircuitState>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
         let generation = Arc::new(AtomicU64::new(0));
@@ -100,7 +116,6 @@ impl ContextWorker {
         ocr_enabled: bool,
         multimodal_enabled: bool,
         excluded_apps: Vec<String>,
-        cached_ocr: Option<(u64, Vec<String>)>,
         cancel: Arc<AtomicBool>,
     ) -> oneshot::Receiver<Option<DesktopContextSnapshot>> {
         let (tx, rx) = oneshot::channel();
@@ -108,8 +123,8 @@ impl ContextWorker {
             let _ = tx.send(None);
             return rx;
         }
-        if let Some(hwnd) = window.window_handle {
-            if self.is_circuit_open(hwnd, Instant::now()) {
+        if let Some(target_key) = TargetKey::from_request(window.window_handle, owner_pid) {
+            if self.is_circuit_open(target_key, Instant::now()) {
                 let _ = tx.send(None);
                 return rx;
             }
@@ -125,7 +140,6 @@ impl ContextWorker {
             ocr_enabled,
             multimodal_enabled,
             excluded_apps,
-            cached_ocr,
             cancel,
             reply: tx,
         };
@@ -140,7 +154,7 @@ impl ContextWorker {
     }
 
     /// Check whether the circuit breaker is open for `target_key`.
-    fn is_circuit_open(&self, target_key: isize, now: Instant) -> bool {
+    fn is_circuit_open(&self, target_key: TargetKey, now: Instant) -> bool {
         let Ok(mut guard) = self.circuit.lock() else {
             return false;
         };
@@ -158,8 +172,8 @@ impl ContextWorker {
 }
 
 fn record_probe_duration(
-    circuit: &Mutex<HashMap<isize, CircuitState>>,
-    target_key: Option<isize>,
+    circuit: &Mutex<HashMap<TargetKey, CircuitState>>,
+    target_key: Option<TargetKey>,
     elapsed: Duration,
     threshold: Duration,
     now: Instant,
@@ -182,7 +196,7 @@ fn record_probe_duration(
         if entry.consecutive_slow >= CIRCUIT_BREAKER_THRESHOLD {
             entry.open_until = Some(now + CIRCUIT_BREAKER_COOLDOWN);
             log::warn!(
-                "Context collector circuit breaker tripped for target {} ({:?})",
+                "Context collector circuit breaker tripped for target {:?} ({:?})",
                 key,
                 elapsed
             );
@@ -210,7 +224,7 @@ pub fn lookup_resolved_ocr_cache(
 
 fn worker_loop(
     mailbox: Arc<Mailbox>,
-    circuit: Arc<Mutex<HashMap<isize, CircuitState>>>,
+    circuit: Arc<Mutex<HashMap<TargetKey, CircuitState>>>,
     latest_generation: Arc<AtomicU64>,
     memory: Arc<Mutex<WindowSessionMemory>>,
 ) {
@@ -239,10 +253,7 @@ fn worker_loop(
         }
 
         let started = Instant::now();
-        let target_key = req
-            .window
-            .window_handle
-            .or(req.owner_pid.map(|p| p as isize));
+        let target_key = TargetKey::from_request(req.window.window_handle, req.owner_pid);
 
         let slow_threshold = if req.ocr_enabled || req.multimodal_enabled {
             WORKER_OCR_SLOW_THRESHOLD
@@ -292,25 +303,33 @@ mod tests {
         let t0 = Instant::now();
         record_probe_duration(
             &circuit,
-            Some(42),
+            Some(TargetKey::Window(42)),
             Duration::from_millis(260),
             WORKER_SLOW_THRESHOLD,
             t0,
         );
         {
             let guard = circuit.lock().unwrap();
-            assert!(guard.get(&42).unwrap().open_until.is_none());
+            assert!(guard
+                .get(&TargetKey::Window(42))
+                .unwrap()
+                .open_until
+                .is_none());
         }
         record_probe_duration(
             &circuit,
-            Some(42),
+            Some(TargetKey::Window(42)),
             Duration::from_millis(300),
             WORKER_SLOW_THRESHOLD,
             t0 + Duration::from_secs(1),
         );
         {
             let guard = circuit.lock().unwrap();
-            assert!(guard.get(&42).unwrap().open_until.is_some());
+            assert!(guard
+                .get(&TargetKey::Window(42))
+                .unwrap()
+                .open_until
+                .is_some());
         }
     }
 }

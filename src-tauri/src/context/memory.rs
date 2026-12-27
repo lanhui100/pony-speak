@@ -378,6 +378,9 @@ impl WindowSessionMemory {
     ) {
         self.evict_expired(now);
         let clean_terms = sanitize_vocabulary_terms(&terms, super::ocr::MAX_OCR_TERMS);
+        if clean_terms.is_empty() {
+            return;
+        }
         let mut slot = if let Some(pos) = self.slots.iter().position(|s| s.key == key) {
             self.slots.remove(pos).unwrap()
         } else {

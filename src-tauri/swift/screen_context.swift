@@ -8,7 +8,7 @@ import ImageIO
 import UniformTypeIdentifiers
 #endif
 
-/// Free a C string returned by `ps_capture_window_ocr_v1` or `ps_capture_window_jpeg_v1`.
+/// Free a C string returned by `ps_capture_window_ocr_v1`.
 @_cdecl("ps_free_c_string")
 public func psFreeCString(_ ptr: UnsafeMutablePointer<CChar>?) {
     if let ptr = ptr {
@@ -31,6 +31,24 @@ public func psHasScreenCaptureAccess() -> Bool {
 }
 
 #if canImport(ScreenCaptureKit) && canImport(Vision) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
+
+@available(macOS 14.0, *)
+private final class ImageBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var image: CGImage?
+
+    func set(_ img: CGImage?) {
+        lock.lock()
+        defer { lock.unlock() }
+        image = img
+    }
+
+    func get() -> CGImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return image
+    }
+}
 
 @available(macOS 14.0, *)
 private func computeDHash64(image: CGImage) -> UInt64 {
@@ -74,16 +92,18 @@ private func captureSingleWindowCGImage(windowID: UInt32, maxEdge: Int, timeoutS
         return nil
     }
 
+    let box = ImageBox()
     let semaphore = DispatchSemaphore(value: 0)
-    var capturedImage: CGImage?
 
-    Task.detached(priority: .userInitiated) {
+    let task = Task.detached(priority: .userInitiated) {
         defer { semaphore.signal() }
+        guard !Task.isCancelled else { return }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(
                 false,
                 onScreenWindowsOnly: true
             )
+            guard !Task.isCancelled else { return }
             guard let targetWindow = content.windows.first(where: { $0.windowID == CGWindowID(windowID) }) else {
                 return
             }
@@ -106,20 +126,22 @@ private func captureSingleWindowCGImage(windowID: UInt32, maxEdge: Int, timeoutS
                 config.height = srcH
             }
 
-            capturedImage = try await SCScreenshotManager.captureImage(
+            let img = try await SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: config
             )
+            guard !Task.isCancelled else { return }
+            box.set(img)
         } catch {
-            capturedImage = nil
+            box.set(nil)
         }
     }
 
-    let waitResult = semaphore.wait(timeout: .now() + timeoutSec)
-    if waitResult == .timedOut {
+    if semaphore.wait(timeout: .now() + timeoutSec) == .timedOut {
+        task.cancel()
         return nil
     }
-    return capturedImage
+    return box.get()
 }
 
 @available(macOS 14.0, *)
@@ -166,7 +188,7 @@ private func encodeImageToBoundedJPEG(image: CGImage, maxBytes: Int) -> Data? {
         guard CGImageDestinationFinalize(dest) else {
             continue
         }
-        if data.length <= maxBytes {
+        if data.length > 0 && data.length <= maxBytes {
             return data as Data
         }
     }
@@ -176,7 +198,8 @@ private func encodeImageToBoundedJPEG(image: CGImage, maxBytes: Int) -> Data? {
 #endif
 
 /// Capture a single window on macOS 14.0+, compute its 64-bit dHash, and run
-/// on-device Vision OCR unless `has_cached_phash != 0` and Hamming distance <= 4.
+/// on-device Vision OCR unless `phash != 0`, `has_cached_phash != 0`, and
+/// Hamming distance <= 4.
 ///
 /// Return codes:
 /// - `0`: success (`*out_text` populated with newly recognized UTF-8 lines)
@@ -194,13 +217,13 @@ public func psCaptureWindowOcrV1(
     #if canImport(ScreenCaptureKit) && canImport(Vision) && canImport(ImageIO) && canImport(UniformTypeIdentifiers)
     if #available(macOS 14.0, *) {
         let edge = max(Int(maxEdge), 64)
-        guard let image = captureSingleWindowCGImage(windowID: windowID, maxEdge: edge, timeoutSec: 1.5) else {
+        guard let image = captureSingleWindowCGImage(windowID: windowID, maxEdge: edge, timeoutSec: 1.2) else {
             return -1
         }
         let phash = computeDHash64(image: image)
         outPhash?.pointee = phash
 
-        if hasCachedPhash != 0 && (phash ^ cachedPhash).nonzeroBitCount <= 4 {
+        if phash != 0 && hasCachedPhash != 0 && (phash ^ cachedPhash).nonzeroBitCount <= 4 {
             return 1
         }
 
@@ -234,14 +257,14 @@ public func psCaptureWindowJpegV1(
     if #available(macOS 14.0, *) {
         let edge = max(Int(maxEdge), 64)
         let cap = max(Int(maxBytes), 1024)
-        guard let image = captureSingleWindowCGImage(windowID: windowID, maxEdge: edge, timeoutSec: 1.5) else {
+        guard let image = captureSingleWindowCGImage(windowID: windowID, maxEdge: edge, timeoutSec: 1.2) else {
             return -1
         }
         guard let jpegData = encodeImageToBoundedJPEG(image: image, maxBytes: cap) else {
             return -1
         }
         let len = jpegData.count
-        guard let buf = malloc(len)?.assumingMemoryBound(to: UInt8.self) else {
+        guard len > 0, let buf = malloc(len)?.assumingMemoryBound(to: UInt8.self) else {
             return -1
         }
         jpegData.copyBytes(to: buf, count: len)

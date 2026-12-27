@@ -601,36 +601,37 @@ fn build_screen_context_bridge() {
     let static_lib_path = out_dir.join("libscreen_context.a");
 
     let sdk_path = env::var("SDKROOT").unwrap_or_else(|_| {
-        String::from_utf8(
-            Command::new("xcrun")
-                .args(["--sdk", "macosx", "--show-sdk-path"])
-                .output()
-                .expect("Failed to locate macOS SDK")
-                .stdout,
-        )
-        .expect("macOS SDK path is not valid UTF-8")
-        .trim()
-        .to_string()
+        let out = Command::new("xcrun")
+            .args(["--sdk", "macosx", "--show-sdk-path"])
+            .output()
+            .expect("Failed to locate macOS SDK");
+        assert!(
+            out.status.success(),
+            "`xcrun --sdk macosx --show-sdk-path` failed"
+        );
+        String::from_utf8(out.stdout)
+            .expect("macOS SDK path is not valid UTF-8")
+            .trim()
+            .to_string()
     });
 
     let swiftc_path = env::var("SWIFTC").unwrap_or_else(|_| {
-        String::from_utf8(
-            Command::new("xcrun")
-                .args(["--find", "swiftc"])
-                .output()
-                .expect("Failed to locate swiftc")
-                .stdout,
-        )
-        .expect("swiftc path is not valid UTF-8")
-        .trim()
-        .to_string()
+        let out = Command::new("xcrun")
+            .args(["--find", "swiftc"])
+            .output()
+            .expect("Failed to locate swiftc");
+        assert!(out.status.success(), "`xcrun --find swiftc` failed");
+        String::from_utf8(out.stdout)
+            .expect("swiftc path is not valid UTF-8")
+            .trim()
+            .to_string()
     });
 
     let toolchain_swift_lib = Path::new(&swiftc_path)
         .parent()
         .and_then(|p| p.parent())
         .map(|root| root.join("lib/swift/macosx"))
-        .expect("Unable to determine Swift toolchain lib directory");
+        .filter(|dir| dir.exists());
     let sdk_swift_lib = Path::new(&sdk_path).join("usr/lib/swift");
 
     let target_triple = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
@@ -678,10 +679,9 @@ fn build_screen_context_bridge() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=screen_context");
-    println!(
-        "cargo:rustc-link-search=native={}",
-        toolchain_swift_lib.display()
-    );
+    if let Some(lib_dir) = toolchain_swift_lib {
+        println!("cargo:rustc-link-search=native={}", lib_dir.display());
+    }
     println!("cargo:rustc-link-search=native={}", sdk_swift_lib.display());
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=CoreGraphics");
