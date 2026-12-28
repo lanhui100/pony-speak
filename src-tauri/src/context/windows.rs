@@ -124,11 +124,11 @@ enum EditorProbeOutcome {
 /// `CurrentIsPassword()` returns true or errors on a focused element.
 fn is_focused_element_sensitive(state: &mut WindowsWorkerState) -> bool {
     let Some(automation) = state.automation() else {
-        return false;
+        return true;
     };
     unsafe {
         let Ok(element) = automation.GetFocusedElement() else {
-            return false;
+            return true;
         };
         match element.CurrentIsPassword() {
             Ok(b) if !b.as_bool() => {}

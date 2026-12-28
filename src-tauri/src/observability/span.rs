@@ -90,6 +90,22 @@ pub const ATTR_LLM_DRAFT_CHARS: &str = "pony.llm.draft_chars";
 pub const ATTR_LLM_OUTPUT_CHARS: &str = "pony.llm.output_chars";
 pub const ATTR_LLM_SEGMENT_COUNT: &str = "pony.llm.segment_count";
 
+// Privacy-safe context collection & injection metrics (strictly outside `gen_ai.usage.*`).
+pub const ATTR_CONTEXT_EDITOR_ENABLED: &str = "pony.context.editor_enabled";
+pub const ATTR_CONTEXT_OCR_ENABLED: &str = "pony.context.ocr_enabled";
+pub const ATTR_CONTEXT_MULTIMODAL_ENABLED: &str = "pony.context.multimodal_enabled";
+pub const ATTR_CONTEXT_SESSION_MEMORY_ENABLED: &str = "pony.context.session_memory_enabled";
+pub const ATTR_CONTEXT_HAS_EDITOR: &str = "pony.context.has_editor";
+pub const ATTR_CONTEXT_EDITOR_CHARS: &str = "pony.context.editor_chars";
+pub const ATTR_CONTEXT_HAS_SELECTED_TEXT: &str = "pony.context.has_selected_text";
+pub const ATTR_CONTEXT_OCR_SOURCE: &str = "pony.context.ocr_source";
+pub const ATTR_CONTEXT_OCR_TERMS_COUNT: &str = "pony.context.ocr_terms_count";
+pub const ATTR_CONTEXT_HAS_SCREENSHOT: &str = "pony.context.has_screenshot";
+pub const ATTR_CONTEXT_SESSION_UTTERANCES: &str = "pony.context.session_utterances";
+pub const ATTR_CONTEXT_SESSION_TERMS_COUNT: &str = "pony.context.session_terms_count";
+pub const ATTR_CONTEXT_ESTIMATED_TOKENS: &str = "pony.context.estimated_tokens";
+pub const ATTR_CONTEXT_WAIT_TIMED_OUT: &str = "pony.context.wait_timed_out";
+
 pub const ATTR_PASTE_HWND_MATCHED: &str = "pony.paste.hwnd_matched";
 pub const ATTR_PASTE_BLOCKED_BY_FOCUS_CHANGE: &str = "pony.paste.blocked_by_focus_change";
 
@@ -132,6 +148,48 @@ pub fn gen_ai_system_for_provider(
             PostProcessApiFormat::Anthropic => "anthropic",
             PostProcessApiFormat::OpenAi => "openai_compatible",
         },
+    }
+}
+
+/// Privacy-safe numeric/boolean/enum telemetry describing desktop & session
+/// context collection and injection on an `llm.chat` span. Never contains raw
+/// editor text, app names, window titles, or OCR terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextMetrics {
+    pub editor_enabled: bool,
+    pub ocr_enabled: bool,
+    pub multimodal_enabled: bool,
+    pub session_memory_enabled: bool,
+    pub has_editor: bool,
+    pub editor_chars: usize,
+    pub has_selected_text: bool,
+    pub ocr_source: &'static str,
+    pub ocr_terms_count: usize,
+    pub has_screenshot: bool,
+    pub session_utterances: usize,
+    pub session_terms_count: usize,
+    pub estimated_tokens: usize,
+    pub wait_timed_out: bool,
+}
+
+impl Default for ContextMetrics {
+    fn default() -> Self {
+        Self {
+            editor_enabled: false,
+            ocr_enabled: false,
+            multimodal_enabled: false,
+            session_memory_enabled: false,
+            has_editor: false,
+            editor_chars: 0,
+            has_selected_text: false,
+            ocr_source: "none",
+            ocr_terms_count: 0,
+            has_screenshot: false,
+            session_utterances: 0,
+            session_terms_count: 0,
+            estimated_tokens: 0,
+            wait_timed_out: false,
+        }
     }
 }
 
@@ -668,6 +726,59 @@ impl LlmChatSpan {
             i64::try_from(output_chars).unwrap_or(i64::MAX),
         ));
         span.set_attribute(KeyValue::new(ATTR_LLM_SEGMENT_COUNT, segment_count));
+    }
+
+    pub fn record_context_metrics(&mut self, ctx: &ContextMetrics) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_EDITOR_ENABLED,
+            ctx.editor_enabled,
+        ));
+        span.set_attribute(KeyValue::new(ATTR_CONTEXT_OCR_ENABLED, ctx.ocr_enabled));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_MULTIMODAL_ENABLED,
+            ctx.multimodal_enabled,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_SESSION_MEMORY_ENABLED,
+            ctx.session_memory_enabled,
+        ));
+        span.set_attribute(KeyValue::new(ATTR_CONTEXT_HAS_EDITOR, ctx.has_editor));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_EDITOR_CHARS,
+            i64::try_from(ctx.editor_chars).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_HAS_SELECTED_TEXT,
+            ctx.has_selected_text,
+        ));
+        span.set_attribute(KeyValue::new(ATTR_CONTEXT_OCR_SOURCE, ctx.ocr_source));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_OCR_TERMS_COUNT,
+            i64::try_from(ctx.ocr_terms_count).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_HAS_SCREENSHOT,
+            ctx.has_screenshot,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_SESSION_UTTERANCES,
+            i64::try_from(ctx.session_utterances).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_SESSION_TERMS_COUNT,
+            i64::try_from(ctx.session_terms_count).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_ESTIMATED_TOKENS,
+            i64::try_from(ctx.estimated_tokens).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_CONTEXT_WAIT_TIMED_OUT,
+            ctx.wait_timed_out,
+        ));
     }
 
     pub fn record_usage(&mut self, usage: &LlmUsage) {

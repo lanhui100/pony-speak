@@ -655,6 +655,7 @@ pub struct PolishTelemetry {
     pub app_category: crate::active_app::ActiveAppCategory,
     pub draft_chars: usize,
     pub segment_count: i64,
+    pub context: crate::observability::ContextMetrics,
 }
 
 pub async fn send_chat_completion(
@@ -874,6 +875,7 @@ async fn send_chat_completion_with_schema_image_timeout_and_telemetry(
     );
     if let Some(t) = telemetry {
         llm_span.record_polish_metrics(t.app_category, t.draft_chars, 0, t.segment_count);
+        llm_span.record_context_metrics(&t.context);
     }
 
     debug!("Sending chat completion request to: {}", sanitized_endpoint);
@@ -1210,6 +1212,7 @@ async fn send_anthropic_message(
     );
     if let Some(t) = telemetry {
         llm_span.record_polish_metrics(t.app_category, t.draft_chars, 0, t.segment_count);
+        llm_span.record_context_metrics(&t.context);
     }
 
     debug!(

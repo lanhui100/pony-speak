@@ -10,6 +10,7 @@ import {
 import { CustomWords } from "./settings/CustomWords";
 import { ClipboardHandlingSetting } from "./settings/ClipboardHandling";
 import { AutoSubmit } from "./settings/AutoSubmit";
+import { ContextAwarenessSettings } from "./settings/ContextAwarenessSettings";
 
 export const PolishTab: React.FC = () => {
   const { t } = useTranslation();
@@ -29,6 +30,12 @@ export const PolishTab: React.FC = () => {
         <>
           <SettingsGroup title={t("settings.postProcessing.api.title")}>
             <PostProcessingSettingsApi />
+          </SettingsGroup>
+          <SettingsGroup title={t("settings.postProcessing.context.title")}>
+            <ContextAwarenessSettings
+              descriptionMode="tooltip"
+              grouped={true}
+            />
           </SettingsGroup>
           <SettingsGroup title={t("settings.postProcessing.prompts.title")}>
             <PostProcessingSettingsPrompts />

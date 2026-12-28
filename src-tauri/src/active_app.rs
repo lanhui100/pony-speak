@@ -134,10 +134,13 @@ pub fn classify_app_category(app_name: Option<&str>) -> ActiveAppCategory {
         "wechat" | "weixin" | "qq" | "tim" | "feishu" | "lark" | "dingtalk" | "slack"
         | "discord" | "telegram" | "teams" | "ms-teams" | "whatsapp" | "messages" | "wecom"
         | "wxwork" => ActiveAppCategory::Chat,
-        "code" | "cursor" | "windsurf" | "zed" | "idea64" | "pycharm64" | "goland64"
-        | "clion64" | "webstorm64" | "rider64" | "rustrover64" | "devenv" | "xcode"
-        | "windowsterminal" | "wt" | "powershell" | "pwsh" | "cmd" | "terminal" | "iterm2"
-        | "alacritty" | "wezterm" | "wezterm-gui" | "warp" => ActiveAppCategory::Ide,
+        "code" | "code - insiders" | "vscodium" | "codium" | "cursor" | "windsurf" | "zed"
+        | "trae" | "kiro" | "antigravity" | "claude" | "chatgpt" | "workbuddy" | "neovide"
+        | "idea" | "idea64" | "pycharm" | "pycharm64" | "goland" | "goland64" | "clion"
+        | "clion64" | "webstorm" | "webstorm64" | "rider" | "rider64" | "rustrover"
+        | "rustrover64" | "devenv" | "xcode" | "windowsterminal" | "wt" | "powershell" | "pwsh"
+        | "cmd" | "terminal" | "iterm2" | "alacritty" | "wezterm" | "wezterm-gui" | "warp"
+        | "ghostty" | "kitty" | "mintty" | "rio" | "tabby" | "conemu64" => ActiveAppCategory::Ide,
         "outlook" | "olk" | "thunderbird" | "foxmail" | "mail" => ActiveAppCategory::Email,
         "winword" | "word" | "wps" | "notion" | "obsidian" | "typora" | "pages" | "soffice" => {
             ActiveAppCategory::Docs

@@ -732,6 +732,25 @@
         "cancel": "Cancelar",
         "selectToEdit": "Selecione um prompt acima para visualizar e editar seus detalhes.",
         "createFirst": "Clique em 'Criar Novo Prompt' acima para criar seu primeiro prompt de pós-processamento."
+      },
+      "context": {
+        "title": "Context Awareness",
+        "editor": {
+          "label": "Active Editor & Cursor Context",
+          "description": "Read text around the cursor and any selection in the active app to improve terminology and continuity. Password fields and secret files (.env, keys) are automatically skipped."
+        },
+        "sessionMemory": {
+          "label": "Window Session Memory",
+          "description": "Remember your recent polished utterances and domain terms in memory for the current window to keep phrasing consistent."
+        },
+        "screenOcr": {
+          "label": "On-Device Screen Vocabulary (OCR)",
+          "description": "Extract technical terms visible in the active window locally via on-device OCR to fix homophones. No screenshots leave your device."
+        },
+        "multimodal": {
+          "label": "Attach Window Screenshot (Cloud Vision)",
+          "description": "Send a compressed screenshot of the active window to your cloud LLM provider for richer visual context. Automatically skipped on password fields or detected secrets."
+        }
       }
     },
     "history": {
