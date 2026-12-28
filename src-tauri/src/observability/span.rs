@@ -51,6 +51,9 @@ pub const ATTR_DICTATION_IDLE_WAIT_MS: &str = "pony.dictation.idle_wait_ms";
 pub const ATTR_DICTATION_UTTERANCE_COUNT: &str = "pony.dictation.utterance_count";
 
 pub const ATTR_ASR_MODEL: &str = "pony.asr.model";
+pub const ATTR_ASR_BACKEND: &str = "pony.asr.backend";
+pub const ATTR_ASR_DEVICE: &str = "pony.asr.device";
+pub const ATTR_ASR_ON_GPU: &str = "pony.asr.on_gpu";
 pub const ATTR_ASR_AUDIO_DURATION_MS: &str = "pony.asr.audio_duration_ms";
 pub const ATTR_ASR_RTF: &str = "pony.asr.rtf";
 pub const ATTR_ASR_LANGUAGE: &str = "pony.asr.language";
@@ -144,6 +147,9 @@ pub struct LlmUsage {
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptionMetadata {
     pub model: Option<String>,
+    pub backend: Option<String>,
+    pub device: Option<String>,
+    pub on_gpu: Option<bool>,
     pub audio_duration_ms: i64,
     pub rtf: f64,
     pub language: Option<String>,
@@ -309,11 +315,21 @@ pub struct TranscriptionSpan {
 
 impl TranscriptionSpan {
     pub fn start(parent_cx: Option<&Context>) -> Self {
+        Self::start_at(parent_cx, None)
+    }
+
+    pub fn start_at(
+        parent_cx: Option<&Context>,
+        start_time: Option<std::time::SystemTime>,
+    ) -> Self {
         let span = with_tracer(|tracer| {
-            let builder = tracer
+            let mut builder = tracer
                 .span_builder(SPAN_TRANSCRIPTION_LOCAL)
                 .with_kind(SpanKind::Internal)
                 .with_attributes([KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "span")]);
+            if let Some(ts) = start_time {
+                builder = builder.with_start_time(ts);
+            }
             match parent_cx {
                 Some(cx) => tracer.build_with_context(builder, cx),
                 None => tracer.build(builder),
@@ -328,6 +344,15 @@ impl TranscriptionSpan {
         };
         if let Some(model) = &meta.model {
             span.set_attribute(KeyValue::new(ATTR_ASR_MODEL, model.clone()));
+        }
+        if let Some(backend) = &meta.backend {
+            span.set_attribute(KeyValue::new(ATTR_ASR_BACKEND, backend.clone()));
+        }
+        if let Some(device) = &meta.device {
+            span.set_attribute(KeyValue::new(ATTR_ASR_DEVICE, device.clone()));
+        }
+        if let Some(on_gpu) = meta.on_gpu {
+            span.set_attribute(KeyValue::new(ATTR_ASR_ON_GPU, on_gpu));
         }
         span.set_attribute(KeyValue::new(
             ATTR_ASR_AUDIO_DURATION_MS,

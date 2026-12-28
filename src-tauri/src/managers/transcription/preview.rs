@@ -38,6 +38,32 @@ const CONTINUOUS_INTERVAL: Duration = Duration::from_millis(1600);
 /// Upper bound for adaptive preview cooldown on slow CPUs so previews stay
 /// responsive without entering a back-to-back re-decode storm.
 const MAX_CONTINUOUS_INTERVAL: Duration = Duration::from_millis(6000);
+/// Inference duration above which the active model is treated as slow enough
+/// to need micro-pause cooldown, shorter pause-commit thresholds, and
+/// suppression of long-buffer mid-sentence interval re-decodes.
+const SLOW_MODEL_INFER_THRESHOLD: Duration = Duration::from_millis(1000);
+/// Observed RTF (`infer_secs / audio_secs`) above which the active model is
+/// treated as slow (e.g. Qwen3-ASR 1.7B Q8_0 on laptop CPU/iGPU runs at
+/// 0.5-1.5, whereas fast models run below 0.3).
+const SLOW_MODEL_RTF_THRESHOLD: f32 = 0.45;
+/// Cap for adaptive micro-pause cooldown on slow models so pauses still refresh
+/// promptly without chaining back-to-back full-buffer decodes 350ms apart.
+const MAX_MICRO_PAUSE_COOLDOWN: Duration = Duration::from_millis(2500);
+/// On slow models, skip mid-sentence `Interval` full-buffer previews once the
+/// active segment reaches 6s; wait for a pause-commit, soft-cap, or finalize
+/// instead of blocking the single worker for 6-13s on a doomed hypothesis.
+const SLOW_MODEL_MAX_INTERVAL_PREVIEW_SAMPLES: usize = SAMPLE_RATE * 6;
+/// Minimum new voiced audio (~0.5s) before a slow model re-triggers a
+/// `MicroPause` preview, unless silence lasts at least `EXTENDED_PAUSE_DURATION`.
+const MIN_SLOW_PAUSE_NEW_VOICED_SAMPLES: usize = SAMPLE_RATE / 2;
+/// Longer silence (~750ms) that still permits a slow-model pause preview even
+/// when the trailing spoken fragment was shorter than 0.5s.
+const EXTENDED_PAUSE_DURATION: Duration = Duration::from_millis(750);
+/// Minimum active segment length before locking an already-decoded pause
+/// preview into `committed_transcripts` (resets `active_audio` so subsequent
+/// clauses stay O(1) instead of O(N^2) re-decoding from t=0).
+const SLOW_MODEL_PAUSE_COMMIT_MIN_SAMPLES: usize = SAMPLE_RATE * 4;
+const FAST_MODEL_PAUSE_COMMIT_MIN_SAMPLES: usize = SAMPLE_RATE * 8;
 /// Micro-pause duration (~350ms) that triggers an immediate phrase-boundary refresh.
 const MICRO_PAUSE_DURATION: Duration = Duration::from_millis(350);
 /// Simple RMS energy floor to distinguish active speech frames from silence.
@@ -56,6 +82,10 @@ const SOFT_CAP_SEARCH_SAMPLES: usize = SAMPLE_RATE * 17;
 /// Hard cap on a single active preview buffer (20s) before auto-committing a segment
 /// so long monologues without pauses never grow O(N^2) on 16GB laptops.
 const MAX_ACTIVE_SEGMENT_SAMPLES: usize = SAMPLE_RATE * 20;
+/// Tighter segment caps on slow models (12s soft / 16s hard) so a single
+/// non-preemptible commit cannot block finalization for 20-40s.
+const SLOW_MODEL_SOFT_CAP_SEARCH_SAMPLES: usize = SAMPLE_RATE * 12;
+const SLOW_MODEL_MAX_ACTIVE_SEGMENT_SAMPLES: usize = SAMPLE_RATE * 16;
 /// Minimum speech audio (~0.8s) before invoking `smart-turn-v3.2` on a micro-pause.
 const MIN_TURN_CHECK_SAMPLES: usize = (SAMPLE_RATE * 8) / 10;
 
@@ -91,9 +121,13 @@ struct AdaptivePreviewScheduler {
     first_speech_at: Option<Instant>,
     last_refresh_at: Option<Instant>,
     last_infer_duration: Duration,
+    /// Exponentially smoothed observed RTF (`infer_secs / audio_secs`) across
+    /// previews of >= 0.8s audio; persists across segment resets.
+    observed_rtf: f32,
     last_speech_at: Option<Instant>,
     has_emitted_first: bool,
     new_speech_since_refresh: bool,
+    voiced_since_refresh_samples: usize,
     has_speech_in_segment: bool,
     silence_started_at: Option<Instant>,
 }
@@ -105,12 +139,19 @@ impl AdaptivePreviewScheduler {
             first_speech_at: None,
             last_refresh_at: None,
             last_infer_duration: Duration::ZERO,
+            observed_rtf: 0.0,
             last_speech_at: None,
             has_emitted_first: false,
             new_speech_since_refresh: false,
+            voiced_since_refresh_samples: 0,
             has_speech_in_segment: false,
             silence_started_at: None,
         }
+    }
+
+    fn is_slow_model(&self) -> bool {
+        self.last_infer_duration >= SLOW_MODEL_INFER_THRESHOLD
+            || self.observed_rtf >= SLOW_MODEL_RTF_THRESHOLD
     }
 
     fn effective_continuous_interval(&self) -> Duration {
@@ -119,12 +160,61 @@ impl AdaptivePreviewScheduler {
             .min(MAX_CONTINUOUS_INTERVAL)
     }
 
+    fn effective_micro_pause_cooldown(&self) -> Duration {
+        if !self.is_slow_model() {
+            Duration::ZERO
+        } else {
+            self.last_infer_duration
+                .mul_f32(0.75)
+                .min(MAX_MICRO_PAUSE_COOLDOWN)
+        }
+    }
+
+    fn pause_commit_min_samples(&self) -> usize {
+        if self.is_slow_model() {
+            SLOW_MODEL_PAUSE_COMMIT_MIN_SAMPLES
+        } else {
+            FAST_MODEL_PAUSE_COMMIT_MIN_SAMPLES
+        }
+    }
+
+    fn segment_caps(&self) -> (usize, usize) {
+        if self.is_slow_model() {
+            (
+                SLOW_MODEL_SOFT_CAP_SEARCH_SAMPLES,
+                SLOW_MODEL_MAX_ACTIVE_SEGMENT_SAMPLES,
+            )
+        } else {
+            (SOFT_CAP_SEARCH_SAMPLES, MAX_ACTIVE_SEGMENT_SAMPLES)
+        }
+    }
+
+    fn micro_pause_allowed(&self, now: Instant, silence_elapsed: Duration) -> bool {
+        let cooldown = self.effective_micro_pause_cooldown();
+        if !cooldown.is_zero() {
+            if let Some(last) = self.last_refresh_at {
+                if now.saturating_duration_since(last) < cooldown {
+                    return false;
+                }
+            }
+            if self.voiced_since_refresh_samples < MIN_SLOW_PAUSE_NEW_VOICED_SAMPLES
+                && silence_elapsed < EXTENDED_PAUSE_DURATION
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Record whether trailing audio appended directly before `finish()` contains
     /// active speech without triggering a preview refresh.
     fn observe_tail_only(&mut self, pcm: &[f32]) {
-        if voiced_samples_in_chunk(pcm) > 0 {
+        let voiced = voiced_samples_in_chunk(pcm);
+        if voiced > 0 {
             self.has_speech_in_segment = true;
             self.new_speech_since_refresh = true;
+            self.voiced_since_refresh_samples =
+                self.voiced_since_refresh_samples.saturating_add(voiced);
         }
     }
 
@@ -151,9 +241,11 @@ impl AdaptivePreviewScheduler {
     }
 
     /// Reset per-segment counters after a committed utterance/segment boundary
-    /// while preserving `session_started` and `has_emitted_first`.
+    /// while preserving `session_started`, `has_emitted_first`, and measured
+    /// model speed (`last_infer_duration`, `observed_rtf`).
     fn reset_segment(&mut self) {
         self.new_speech_since_refresh = false;
+        self.voiced_since_refresh_samples = 0;
         self.has_speech_in_segment = false;
         self.silence_started_at = None;
         self.last_speech_at = None;
@@ -168,11 +260,14 @@ impl AdaptivePreviewScheduler {
         segment_samples: usize,
         now: Instant,
     ) -> Option<PreviewTrigger> {
-        let chunk_has_speech = voiced_samples_in_chunk(pcm) > 0;
+        let voiced = voiced_samples_in_chunk(pcm);
+        let chunk_has_speech = voiced > 0;
         let tail_has_speech = tail_is_speech(pcm);
         if chunk_has_speech {
             self.first_speech_at.get_or_insert(now);
             self.new_speech_since_refresh = true;
+            self.voiced_since_refresh_samples =
+                self.voiced_since_refresh_samples.saturating_add(voiced);
             self.has_speech_in_segment = true;
             self.last_speech_at = Some(now);
         }
@@ -201,17 +296,24 @@ impl AdaptivePreviewScheduler {
             return None;
         }
 
-        // 2. Micro-pause phrase-boundary refresh
+        // 2. Micro-pause phrase-boundary refresh (respecting slow-model cooldown
+        // so slow non-preemptible models never chain back-to-back full re-decodes).
         if let Some(silence_since) = self.silence_started_at {
+            let silence_elapsed = now.saturating_duration_since(silence_since);
             if segment_samples >= MIN_MICRO_PAUSE_AUDIO_SAMPLES
-                && now.saturating_duration_since(silence_since) >= MICRO_PAUSE_DURATION
+                && silence_elapsed >= MICRO_PAUSE_DURATION
+                && self.micro_pause_allowed(now, silence_elapsed)
             {
                 return Some(PreviewTrigger::MicroPause);
             }
         }
 
         // 3. Throttled continuous-speech interval refresh (with adaptive backoff
-        // so slow CPUs never enter a back-to-back re-decode storm).
+        // and slow-model buffer cap so long active segments wait for a natural
+        // pause-commit or finalize rather than locking up the worker mid-sentence).
+        if self.is_slow_model() && segment_samples >= SLOW_MODEL_MAX_INTERVAL_PREVIEW_SAMPLES {
+            return None;
+        }
         let interval = self.effective_continuous_interval();
         let elapsed_since_last = self
             .last_refresh_at
@@ -235,11 +337,14 @@ impl AdaptivePreviewScheduler {
             return None;
         }
         let silence_anchor = self.silence_started_at.or(self.last_speech_at)?;
-        if now.saturating_duration_since(silence_anchor) >= MICRO_PAUSE_DURATION {
+        let silence_elapsed = now.saturating_duration_since(silence_anchor);
+        if silence_elapsed >= MICRO_PAUSE_DURATION {
             if !self.has_emitted_first {
                 return Some(PreviewTrigger::FirstFromPause);
             }
-            return Some(PreviewTrigger::MicroPause);
+            if self.micro_pause_allowed(now, silence_elapsed) {
+                return Some(PreviewTrigger::MicroPause);
+            }
         }
         None
     }
@@ -248,11 +353,21 @@ impl AdaptivePreviewScheduler {
         &mut self,
         completed_at: Instant,
         infer_duration: Duration,
+        audio_secs: f64,
         produced_text: bool,
     ) {
         self.last_refresh_at = Some(completed_at);
         self.last_infer_duration = infer_duration;
+        if audio_secs >= 0.8 {
+            let sample_rtf = (infer_duration.as_secs_f64() / audio_secs) as f32;
+            self.observed_rtf = if self.observed_rtf == 0.0 {
+                sample_rtf
+            } else {
+                self.observed_rtf * 0.4 + sample_rtf * 0.6
+            };
+        }
         self.new_speech_since_refresh = false;
+        self.voiced_since_refresh_samples = 0;
         self.silence_started_at = None;
         self.last_speech_at = None;
         if produced_text {
@@ -293,6 +408,28 @@ fn tail_is_speech(pcm: &[f32]) -> bool {
     }
     let start = pcm.len().saturating_sub(SPEECH_WINDOW_SAMPLES);
     frame_rms(&pcm[start..]) >= SPEECH_RMS_THRESHOLD
+}
+
+/// Find a low-energy split index inside `[soft_cap..=hard_cap]` so oversized
+/// coalesced buffers or final tails split on a quiet boundary instead of mid-word.
+fn find_low_energy_split_point(audio: &[f32], soft_cap: usize, hard_cap: usize) -> usize {
+    let limit = audio.len().min(hard_cap);
+    let search_start = soft_cap.min(limit);
+    if search_start + SPEECH_WINDOW_SAMPLES >= limit {
+        return limit;
+    }
+    let mut best_pos = limit;
+    let mut best_rms = f32::INFINITY;
+    let mut offset = search_start;
+    while offset + SPEECH_WINDOW_SAMPLES <= limit {
+        let rms = frame_rms(&audio[offset..offset + SPEECH_WINDOW_SAMPLES]);
+        if rms < best_rms {
+            best_rms = rms;
+            best_pos = offset + SPEECH_WINDOW_SAMPLES;
+        }
+        offset += SPEECH_WINDOW_SAMPLES;
+    }
+    best_pos
 }
 
 /// Decide whether `last_preview_cache` (covering `cached_len` samples) can be
@@ -385,6 +522,10 @@ pub(super) struct ChunkedPreviewDecode<'a> {
     speech_since_last_preview_samples: usize,
     /// Whether TTFP has already been recorded on the root `DictationTrace`.
     ttfp_recorded: bool,
+    /// True once at least one active segment was decoded cleanly (even if the
+    /// transcript was empty), so `finish()` returns an authoritative empty live
+    /// result instead of falling back to a duplicate full-buffer batch decode.
+    decoded_any_segment: bool,
     /// Fatal cancellation error (stops recording without batch fallback).
     cancelled: Option<EngineError>,
     /// Non-cancel error during a segment commit: fall back cleanly to batch on finish.
@@ -419,6 +560,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
             last_preview_cache: None,
             speech_since_last_preview_samples: 0,
             ttfp_recorded: false,
+            decoded_any_segment: false,
             cancelled: None,
             fallback_to_batch: false,
         }
@@ -436,22 +578,51 @@ impl<'a> ChunkedPreviewDecode<'a> {
             .speech_since_last_preview_samples
             .saturating_add(voiced);
 
-        // Soft cap: between 17s and 20s prefer cutting on a low-energy boundary
-        // to avoid mid-word splits; hard-cap at 20s so compute stays bounded.
-        let hit_soft_pause =
-            self.active_audio.len() >= SOFT_CAP_SEARCH_SAMPLES && !tail_is_speech(&pcm);
-        if self.active_audio.len() >= MAX_ACTIVE_SEGMENT_SAMPLES || hit_soft_pause {
-            if self.scheduler.has_speech_in_segment() || voiced > 0 {
-                self.commit_active_segment(false);
-            } else {
-                self.active_audio.clear();
-                self.last_preview_cache = None;
-                self.speech_since_last_preview_samples = 0;
-                self.scheduler.reset_segment();
+        // Slice any oversized coalesced backlog into bounded segments at
+        // low-energy pauses so slow models never decode 25-40s in one shot.
+        loop {
+            let (soft_cap, hard_cap) = self.scheduler.segment_caps();
+            if self.active_audio.len() >= hard_cap {
+                let split_at = find_low_energy_split_point(&self.active_audio, soft_cap, hard_cap);
+                let remainder = self.active_audio.split_off(split_at);
+                if voiced_samples_in_chunk(&self.active_audio) > 0
+                    || self.scheduler.has_speech_in_segment()
+                {
+                    self.commit_active_segment(false, true);
+                } else {
+                    self.active_audio.clear();
+                    self.last_preview_cache = None;
+                    self.speech_since_last_preview_samples = 0;
+                    self.scheduler.reset_segment();
+                }
+                if self.cancelled.is_some() || self.fallback_to_batch {
+                    return;
+                }
+                self.active_audio = remainder;
+                let rem_voiced = voiced_samples_in_chunk(&self.active_audio);
+                self.speech_since_last_preview_samples = rem_voiced;
+                if rem_voiced > 0 {
+                    self.scheduler.observe_tail_only(&self.active_audio);
+                }
+                continue;
             }
-            return;
+            if self.active_audio.len() >= soft_cap && !tail_is_speech(&self.active_audio) {
+                if self.scheduler.has_speech_in_segment() || voiced > 0 {
+                    self.commit_active_segment(false, true);
+                } else {
+                    self.active_audio.clear();
+                    self.last_preview_cache = None;
+                    self.speech_since_last_preview_samples = 0;
+                    self.scheduler.reset_segment();
+                }
+                return;
+            }
+            break;
         }
 
+        if self.active_audio.is_empty() {
+            return;
+        }
         if let Some(trigger) = self
             .scheduler
             .observe_frame(&pcm, self.active_audio.len(), now)
@@ -492,9 +663,14 @@ impl<'a> ChunkedPreviewDecode<'a> {
     }
 
     /// Lock the current active audio segment into `committed_transcripts` and
-    /// clear `active_audio` (used by 20s soft cap, `smart-turn-v3.2` semantic
-    /// turn boundaries, and final flush). Does not paste or invoke the LLM.
-    pub(super) fn commit_active_segment(&mut self, semantic_turn_ended: bool) {
+    /// clear `active_audio` (used by soft cap, pause-boundary incremental commit,
+    /// `smart-turn-v3.2` semantic turn boundaries, and final flush). Does not
+    /// paste or invoke the LLM.
+    ///
+    /// When `record_span` is true and a cache miss runs `run_batch` mid-recording,
+    /// emit a `transcription.preview` (`segment_commit`) span so long-speech
+    /// commits remain visible in Langfuse instead of looking like an unexplained gap.
+    pub(super) fn commit_active_segment(&mut self, semantic_turn_ended: bool, record_span: bool) {
         if self.active_audio.is_empty() || self.cancelled.is_some() || self.fallback_to_batch {
             return;
         }
@@ -514,17 +690,56 @@ impl<'a> ChunkedPreviewDecode<'a> {
         }
 
         let segment = std::mem::take(&mut self.active_audio);
+        let audio_ms = (segment.len() as i64 * 1000) / SAMPLE_RATE as i64;
+        let audio_secs = segment.len() as f64 / SAMPLE_RATE as f64;
         let result = match cached {
             Some(transcript) => Ok(transcript),
             None => {
                 let run_options = self.setup.resolve(self.tm, &segment).run_options.clone();
-                self.tm
-                    .run_batch(self.mark, segment, &run_options, &self.model_id)
+                let started = Instant::now();
+                let mut span = record_span.then(|| PreviewSpan::start(self.parent_cx.as_ref()));
+                let res = self
+                    .tm
+                    .run_batch(self.mark, segment, &run_options, &self.model_id);
+                let infer_duration = started.elapsed();
+                match (&res, span.as_mut()) {
+                    (Ok(transcript), Some(s)) => {
+                        let rtf = if audio_secs > 0.0 {
+                            infer_duration.as_secs_f64().max(1e-6) / audio_secs
+                        } else {
+                            0.0
+                        };
+                        s.record(&PreviewMetrics {
+                            trigger: "segment_commit",
+                            audio_ms,
+                            rtf,
+                            rollback_chars: 0,
+                            total_chars: transcript.text.trim().chars().count() as i64,
+                        });
+                    }
+                    (Err(EngineError::Cancelled), Some(s)) => {
+                        s.record_error("segment commit cancelled");
+                    }
+                    (Err(_), Some(s)) => {
+                        s.record_error("segment commit failed");
+                    }
+                    _ => {}
+                }
+                if res.is_ok() {
+                    self.scheduler.mark_refreshed(
+                        Instant::now(),
+                        infer_duration,
+                        audio_secs,
+                        false,
+                    );
+                }
+                res
             }
         };
 
         match result {
             Ok(transcript) => {
+                self.decoded_any_segment = true;
                 let text = transcript.text.trim().to_string();
                 if !text.is_empty() {
                     let insert_break = should_insert_paragraph_break(
@@ -571,9 +786,11 @@ impl<'a> ChunkedPreviewDecode<'a> {
     }
 
     /// On a micro-pause (~350ms silence), optionally run `smart-turn-v3.2` on
-    /// the active audio window. If the speaker finished a semantic turn, commit
-    /// the utterance into the full-text overlay draft and reset `active_audio`
-    /// so the next sentence decodes with a fresh window.
+    /// the active audio window. If the speaker finished a semantic turn, OR if
+    /// the already-decoded active segment has grown past the incremental
+    /// pause-commit threshold, lock it into `committed_transcripts` (zero extra
+    /// inference via cache hit) and reset `active_audio` so subsequent speech
+    /// decodes in a fresh bounded window.
     fn maybe_commit_semantic_turn(&mut self) {
         if self.cancelled.is_some()
             || self.fallback_to_batch
@@ -615,8 +832,10 @@ impl<'a> ChunkedPreviewDecode<'a> {
         // on a new line.
         let current_chars =
             self.chars_since_paragraph_break + self.last_active_hypothesis.chars().count();
-        if turn_ended || should_insert_paragraph_break(current_chars, false) {
-            self.commit_active_segment(turn_ended);
+        let pause_window_ready =
+            self.active_audio.len() >= self.scheduler.pause_commit_min_samples();
+        if turn_ended || pause_window_ready || should_insert_paragraph_break(current_chars, false) {
+            self.commit_active_segment(turn_ended, false);
         }
     }
 
@@ -669,8 +888,12 @@ impl<'a> ChunkedPreviewDecode<'a> {
 
                 self.last_preview_cache = Some((audio_len, transcript));
                 self.speech_since_last_preview_samples = 0;
-                self.scheduler
-                    .mark_refreshed(completed_at, infer_duration, produced_text);
+                self.scheduler.mark_refreshed(
+                    completed_at,
+                    infer_duration,
+                    audio_secs,
+                    produced_text,
+                );
 
                 // Preserve `last_active_hypothesis` when a transient preview returns
                 // empty so the next non-empty tick doesn't reset LCP to 0 and flicker.
@@ -695,7 +918,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 span.record_error("preview inference failed");
                 debug!("Adaptive preview tick failed (non-fatal): {}", e);
                 self.scheduler
-                    .mark_refreshed(Instant::now(), infer_duration, false);
+                    .mark_refreshed(Instant::now(), infer_duration, audio_secs, false);
             }
         }
     }
@@ -732,24 +955,45 @@ impl<'a> ChunkedPreviewDecode<'a> {
         }
         // Only decode the trailing active buffer if it actually contains speech
         // (avoids hallucinating on trailing silence after a prior segment commit).
+        // If a large backlog arrived via `push_final_tail`, split it on low-energy
+        // boundaries so no single final chunk exceeds the hard segment cap.
         if !self.active_audio.is_empty() && self.scheduler.has_speech_in_segment() {
-            self.commit_active_segment(true);
+            let (soft_cap, hard_cap) = self.scheduler.segment_caps();
+            while self.active_audio.len() > hard_cap {
+                let split_at = find_low_energy_split_point(&self.active_audio, soft_cap, hard_cap);
+                let remainder = self.active_audio.split_off(split_at);
+                self.last_preview_cache = None;
+                self.commit_active_segment(false, false);
+                if self.cancelled.is_some() || self.fallback_to_batch {
+                    break;
+                }
+                self.active_audio = remainder;
+                self.speech_since_last_preview_samples =
+                    voiced_samples_in_chunk(&self.active_audio);
+            }
+            if !self.active_audio.is_empty()
+                && self.cancelled.is_none()
+                && !self.fallback_to_batch
+                && (voiced_samples_in_chunk(&self.active_audio) > 0
+                    || self.last_preview_cache.is_some())
+            {
+                self.commit_active_segment(true, false);
+            }
         }
         if let Some(cancelled) = self.cancelled {
             return Err(cancelled);
         }
-        if self.fallback_to_batch || self.committed_transcripts.is_empty() {
+        if self.fallback_to_batch
+            || (self.committed_transcripts.is_empty() && !self.decoded_any_segment)
+        {
             return Ok(None);
         }
         self.setup.resolve(self.tm, &[]);
         let ChunkSetup::Ready(setup) = self.setup else {
             unreachable!("resolved above")
         };
-        let chunk_count = self.committed_transcripts.len();
+        let chunk_count = self.committed_transcripts.len().max(1);
         let (text, model_detected_language) = join_chunks(self.committed_transcripts);
-        if text.trim().is_empty() {
-            return Ok(None);
-        }
         Ok(Some(RunOutcome {
             setup: *setup,
             text,
@@ -811,7 +1055,7 @@ mod tests {
             Some(PreviewTrigger::First)
         );
         assert!(sched.has_speech_in_segment());
-        sched.mark_refreshed(t1, Duration::from_millis(200), true);
+        sched.mark_refreshed(t1, Duration::from_millis(200), 1.0, true);
         assert!(sched.has_emitted_first());
 
         // No new speech -> skipped even after interval
@@ -824,7 +1068,7 @@ mod tests {
             sched.observe_frame(&speech, 32_000, t3),
             Some(PreviewTrigger::Interval)
         );
-        sched.mark_refreshed(t3, Duration::from_millis(200), true);
+        sched.mark_refreshed(t3, Duration::from_millis(200), 2.0, true);
 
         // Fresh speech within interval, followed by >350ms silence -> MicroPause
         let t3b = t3 + Duration::from_millis(200);
@@ -853,7 +1097,7 @@ mod tests {
             sched.observe_idle_tick(12_000, t1),
             Some(PreviewTrigger::FirstFromPause)
         );
-        sched.mark_refreshed(t1, Duration::from_millis(200), true);
+        sched.mark_refreshed(t1, Duration::from_millis(200), 0.75, true);
 
         // Idle tick with no new speech is a no-op
         assert_eq!(
@@ -876,7 +1120,7 @@ mod tests {
         // Simulate a slow 2.4s CPU decode finishing at t1 + 2.4s.
         let infer = Duration::from_millis(2400);
         let completed = t1 + infer;
-        sched.mark_refreshed(completed, infer, true);
+        sched.mark_refreshed(completed, infer, 1.0, true);
 
         // Next coalesced frame arriving 50ms after completion must NOT re-trigger
         // immediately (dynamic cooldown = 2.4s * 1.5 = 3.6s).
@@ -895,6 +1139,101 @@ mod tests {
     }
 
     #[test]
+    fn slow_model_applies_micro_pause_cooldown_and_suppresses_long_interval_redecodes() {
+        let t0 = Instant::now();
+        let mut sched = AdaptivePreviewScheduler::new(t0);
+        let speech_short = vec![0.05_f32; 1600]; // 100ms
+        let speech_long = vec![0.05_f32; 16_000]; // 1.0s
+        let silence = vec![0.0_f32; 1600];
+
+        // First preview runs slowly (2.4s for 1.0s audio -> RTF 2.4, slow model)
+        let t1 = t0 + Duration::from_secs(1);
+        assert_eq!(
+            sched.observe_frame(&speech_long, 16_000, t1),
+            Some(PreviewTrigger::First)
+        );
+        let completed = t1 + Duration::from_millis(2400);
+        sched.mark_refreshed(completed, Duration::from_millis(2400), 1.0, true);
+        assert!(sched.is_slow_model());
+        assert_eq!(
+            sched.pause_commit_min_samples(),
+            SLOW_MODEL_PAUSE_COMMIT_MIN_SAMPLES
+        );
+        assert_eq!(
+            sched.segment_caps(),
+            (
+                SLOW_MODEL_SOFT_CAP_SEARCH_SAMPLES,
+                SLOW_MODEL_MAX_ACTIVE_SEGMENT_SAMPLES
+            )
+        );
+
+        // A micro-pause 360ms after slow completion MUST be suppressed by cooldown
+        // (0.75 * 2.4s = 1.8s) instead of chaining back-to-back full re-decodes.
+        let t_sp = completed + Duration::from_millis(50);
+        assert_eq!(sched.observe_frame(&speech_long, 48_000, t_sp), None);
+        let t_sil = t_sp + Duration::from_millis(50);
+        assert_eq!(sched.observe_frame(&silence, 49_600, t_sil), None);
+        assert_eq!(
+            sched.observe_idle_tick(49_600, t_sil + Duration::from_millis(400)),
+            None
+        );
+
+        // Once cooldown elapses (1.8s after completed) with >= 0.5s new voiced audio,
+        // MicroPause fires cleanly.
+        assert_eq!(
+            sched.observe_idle_tick(49_600, completed + Duration::from_millis(1850)),
+            Some(PreviewTrigger::MicroPause)
+        );
+        let completed2 = completed + Duration::from_millis(4000);
+        sched.mark_refreshed(completed2, Duration::from_millis(2000), 3.1, true);
+
+        // Tiny 100ms speech blip after cooldown waits for EXTENDED_PAUSE_DURATION (750ms)
+        let t_blip = completed2 + Duration::from_millis(1600);
+        assert_eq!(sched.observe_frame(&speech_short, 64_000, t_blip), None);
+        assert_eq!(
+            sched.observe_idle_tick(64_000, t_blip + Duration::from_millis(400)),
+            None
+        );
+        assert_eq!(
+            sched.observe_idle_tick(64_000, t_blip + Duration::from_millis(800)),
+            Some(PreviewTrigger::MicroPause)
+        );
+
+        // Once active segment >= 6s on a slow model, continuous Interval previews
+        // are suppressed so we wait for a pause-commit or finalize.
+        let completed3 = t_blip + Duration::from_millis(3000);
+        sched.mark_refreshed(completed3, Duration::from_millis(2200), 4.0, true);
+        assert_eq!(
+            sched.observe_frame(
+                &speech_long,
+                SLOW_MODEL_MAX_INTERVAL_PREVIEW_SAMPLES,
+                completed3 + Duration::from_secs(10)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn low_energy_split_point_prefers_quiet_pause_inside_search_window() {
+        let mut audio = vec![0.1_f32; SAMPLE_RATE * 16];
+        // Insert a 128ms quiet pause starting at 13.0s
+        let quiet_start = SAMPLE_RATE * 13;
+        let quiet_end = quiet_start + SPEECH_WINDOW_SAMPLES * 4;
+        for s in &mut audio[quiet_start..quiet_end] {
+            *s = 0.001;
+        }
+        let split = find_low_energy_split_point(
+            &audio,
+            SLOW_MODEL_SOFT_CAP_SEARCH_SAMPLES,
+            SLOW_MODEL_MAX_ACTIVE_SEGMENT_SAMPLES,
+        );
+        assert!(
+            (quiet_start..=quiet_end).contains(&split),
+            "expected split inside quiet pause [{quiet_start}..={quiet_end}], got {split}"
+        );
+    }
+
+    #[test]
     fn coalesced_chunk_with_speech_then_silence_starts_silence_timer() {
         let t0 = Instant::now();
         let mut sched = AdaptivePreviewScheduler::new(t0);
@@ -906,7 +1245,7 @@ mod tests {
             sched.observe_frame(&coalesced, 16_000, t0),
             Some(PreviewTrigger::First)
         );
-        sched.mark_refreshed(t0, Duration::from_millis(100), true);
+        sched.mark_refreshed(t0, Duration::from_millis(100), 1.0, true);
 
         // Coalesced buffer with speech followed by silence marks speech AND starts silence timer
         let t1 = t0 + Duration::from_millis(200);
