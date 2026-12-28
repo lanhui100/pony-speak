@@ -43,6 +43,10 @@ on:
         required: false
         type: boolean
         default: false
+      use-sccache:
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -71,7 +75,7 @@ jobs:
         with:
           repository: ${{ inputs.repository }}
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Get version from tauri.conf.json
         id: get-version
@@ -102,10 +106,26 @@ jobs:
           # Those targets are only used on macos runners so it's in an `if` to slightly speed up windows and linux builds.
           targets: ${{ contains(inputs.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      - name: Setup sccache
+        # Opt-in content-addressed Rust compilation cache (only enabled by trusted
+        # callers like release.yml so untrusted PR builds can never write to it and
+        # PR/dev builds using swatinem/rust-cache avoid double-caching in GHA quota).
+        if: ${{ inputs.use-sccache }}
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Enable sccache for Rust compilation
+        if: ${{ inputs.use-sccache }}
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "SCCACHE_SKIP_CACHE_CHECK=1" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+
       - name: Rust cache
-        # Release builds skip the cache (no-cache: true) so the artifact is
-        # always compiled clean — no risk of a stale cached native lib being
-        # linked. PR/test builds keep caching for speed.
+        # Release builds skip the target/ directory cache (no-cache: true) so native
+        # CMake/transcribe-cpp libs are always linked cleanly; sccache above still
+        # accelerates pure-Rust crate compilation by content hash.
         if: ${{ !inputs.no-cache }}
         uses: swatinem/rust-cache@v2
         with:
@@ -185,7 +205,9 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers
 
       - name: Cache Bun dependencies
-        if: ${{ !inputs.no-cache }}
+        # Download cache only (bun install --frozen-lockfile enforces lockfile integrity);
+        # still skipped on pure cold-start runs (no-cache: true, use-sccache: false).
+        if: ${{ !inputs.no-cache || inputs.use-sccache }}
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -464,6 +486,11 @@ jobs:
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
           includeUpdaterJson: ${{ inputs.release-id != '' }}
           args: ${{ steps.resolve-build-args.outputs.args }}
+
+      - name: Show sccache stats
+        if: ${{ always() && inputs.use-sccache }}
+        shell: bash
+        run: sccache --show-stats || true
 
       # tauri-action uploads release assets before returning. All AppImage
       # filtering therefore happens inside linuxdeploy above; this verifies the

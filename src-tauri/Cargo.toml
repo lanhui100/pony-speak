@@ -236,7 +236,9 @@ tempfile = "3"
 tokio = { version = "1.43.0", features = ["macros", "net", "io-util", "sync", "time", "rt-multi-thread"] }
 
 [profile.release]
-lto = true
-codegen-units = 1
+# ThinLTO optimizes in parallel across all CPU cores (vs. single-threaded fat LTO),
+# cutting Windows release link/LTO time significantly with negligible size/perf delta.
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "unwind"
