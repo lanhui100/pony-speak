@@ -2,15 +2,16 @@ name: "Release"
 
 # 发布流程（借鉴 pony-agent 的发版门禁，按本 fork 的实际情况裁剪）：
 #   1. 推送 vX.Y.Z 正式 tag 触发；也可 workflow_dispatch 重放既有 tag。
-#   2. preflight：校验 tag 格式/存在性、tag 必须在 origin/main 历史上、四处版本与 tag 一致
+#   2. preflight（快门禁，~10s）：校验 tag 格式/存在性、tag 必须在 origin/main 历史上、四处版本与 tag 一致
 #      （package.json / tauri.conf.json / Cargo.toml [package].version / Cargo.lock 根包，
 #      由 scripts/check-version-sync.mjs 单点校验）、签名 secrets 非空、目标 tag 不存在已公开
-#      release、等待被发布提交上的必需检查 code-quality/rust-tests/playwright 全部 success；
-#      任何一项不满足立即失败，不消耗 Windows 构建资源。
-#   3. create-release：建立 draft release；仅允许复用已存在的 draft，已公开 release 直接拒绝。
-#   4. build：只构建 Windows x64 产物并上传到该 draft。
-#   5. publish：严格校验资产命名/非空、latest.json 版本/平台/url/signature 与对应 .sig 一致之后
-#      才公开并设为 latest；公开后核验 release 状态与 latest 指向，避免半成品发版。
+#      release、版本严格递增；任何一项不满足立即失败，不消耗 Windows 构建资源。
+#   3. 并行阶段（快门禁通过后同时启动）：
+#      - wait-required-checks：等待被发布提交上的必需检查 code-quality/rust-tests/playwright 全部 success；
+#      - create-release -> build：建立/复用 draft release，构建 Windows x64 产物并上传到该 draft。
+#   4. publish：必须同时满足 wait-required-checks 与 build 全部成功，并严格校验资产命名/非空、
+#      latest.json 版本/平台/url/signature 与对应 .sig 一致之后才公开并设为 latest；公开后核验
+#      release 状态与 latest 指向，避免半成品发版。
 #
 # 关于签名：已启用 Tauri updater 签名（pony-speak 独立密钥 D83608E1219ED055，私钥与口令存放在 TAURI_SIGNING_PRIVATE_KEY* secrets），
 # 自动产出 .sig 与 latest.json 以支持软件内签名自动更新；Windows Authenticode 代码签名暂未启用。
@@ -50,8 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      checks: read
-    timeout-minutes: 55
+    timeout-minutes: 10
+    outputs:
+      target-sha: ${{ steps.resolve-sha.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -171,14 +173,32 @@ jobs:
               ;;
           esac
 
+      - name: Record target commit SHA
+        id: resolve-sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  wait-required-checks:
+    name: Wait required checks
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read
+    timeout-minutes: 55
+    steps:
       - name: Assert required checks passed on tagged commit
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ needs.preflight.outputs.target-sha }}
           MAX_WAIT_SECONDS: "3000"
           POLL_INTERVAL_SECONDS: "15"
         run: |
           set -euo pipefail
-          sha="$(git rev-parse HEAD)"
+          sha="$TARGET_SHA"
+          if ! printf '%s' "$sha" | grep -qE '^[0-9a-f]{40}$'; then
+            echo "::error::invalid or empty TARGET_SHA '${sha:-none}'"
+            exit 1
+          fi
           required_checks=(code-quality rust-tests playwright)
           echo "verifying required checks on $sha for $PONY_RELEASE_TAG: ${required_checks[*]}"
           deadline=$(( $(date +%s) + MAX_WAIT_SECONDS ))
@@ -328,14 +348,16 @@ jobs:
       release-id: ${{ needs.create-release.outputs.release-id }}
       # 固定检出待发布的 tag，而不是 dispatch 时的分支 HEAD。
       ref: ${{ github.event.inputs.tag || github.ref }}
-      # Releases always build from scratch — never restore the Rust cache, so a
-      # stale cached native lib can never be linked into a shipped artifact.
+      # Keep target/ clean (no-cache: true) so a stale native lib can never be
+      # linked into a shipped artifact, while opting into trusted content-addressed
+      # sccache (use-sccache: true) to avoid cold-compiling ~300 pure-Rust crates.
       no-cache: true
+      use-sccache: true
     secrets: inherit
 
   publish-release:
     name: Publish release
-    needs: [create-release, publish-tauri]
+    needs: [create-release, wait-required-checks, publish-tauri]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
