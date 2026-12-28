@@ -155,4 +155,4 @@ branding.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). The original copyright notice is retained.
+Pony Speak's source code is licensed under MIT — see [LICENSE](LICENSE) and [LICENSE-MIT](LICENSE-MIT) (original Handy copyright notice retained). Optional builds compiled with `--features tinyasr` (which link [TinyASR](https://github.com/dkaraush/tinyasr) and its quantized models) are distributed under the GNU General Public License v3.0 or later — see [LICENSE-GPL-3.0](LICENSE-GPL-3.0).

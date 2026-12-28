@@ -5250,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "pony-speak"
-version = "0.12.6"
+version = "0.13.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5320,6 +5320,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-specta",
  "tempfile",
+ "tinyasr",
  "tokio",
  "tract-onnx",
  "transcribe-cpp",
@@ -7954,6 +7955,11 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "git+https://github.com/dkaraush/tinyasr?rev=39021c5372df3d311c9968583c60331e03ab097b#39021c5372df3d311c9968583c60331e03ab097b"
 
 [[package]]
 name = "tinystr"

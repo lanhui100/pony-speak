@@ -33,6 +33,9 @@ pub enum Request {
         path: PathBuf,
         backend: Backend,
         device: DeviceSelector,
+        /// Optional Silero VAD ONNX path required by TinyASR models.
+        #[serde(default)]
+        vad_path: Option<PathBuf>,
     },
     /// Followed by the PCM to transcribe.
     Run {

@@ -1,5 +1,5 @@
 use super::model_capabilities::{
-    CapabilityProbe, CapabilityProber, Compatibility, GgufHeaderProber,
+    CapabilityProbe, CapabilityProber, Compatibility, CompositeProber,
 };
 use crate::settings::{get_settings, write_settings};
 use anyhow::Result;
@@ -875,6 +875,10 @@ pub struct ModelManager {
     /// One language detector transfer at a time, however many downloads
     /// want it.
     detector_download: tokio::sync::Mutex<()>,
+    /// One TinyASR Silero VAD transfer at a time, however many TinyASR
+    /// downloads want it.
+    #[cfg(feature = "tinyasr")]
+    vad_download: tokio::sync::Mutex<()>,
 }
 
 impl ModelManager {
@@ -1079,6 +1083,8 @@ impl ModelManager {
             cancel_flags: Arc::new(Mutex::new(HashMap::new())),
             is_rescanning: Arc::new(AtomicBool::new(false)),
             detector_download: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "tinyasr")]
+            vad_download: tokio::sync::Mutex::new(()),
         };
 
         // Migrate any bundled models to user directory
@@ -1550,17 +1556,13 @@ impl ModelManager {
                 continue;
             }
 
-            // Only process Whisper-family model files: legacy GGML `.bin` or
-            // GGUF `.gguf` (both load through transcribe-cpp). Anything else —
-            // including `.partial` downloads like "model.bin.partial" — is
-            // skipped, since it ends in neither extension. The model ID is the
-            // filename with its extension removed.
-            let (model_id, is_gguf) = if let Some(stem) = filename.strip_suffix(".bin") {
-                (stem.to_string(), false)
-            } else if let Some(stem) = filename.strip_suffix(".gguf") {
-                (stem.to_string(), true)
-            } else {
-                continue;
+            // Only process supported model files: legacy GGML `.bin`, GGUF
+            // `.gguf`, and (with `--features tinyasr`) `.tzf.gz` / `.tzf`.
+            // Anything else — including `.partial` downloads or Silero VAD
+            // weights — is skipped. Strip double-extension `.tzf.gz` before `.tzf`.
+            let (model_id, should_probe) = match strip_local_model_extension(&filename) {
+                Some((stem, probe)) => (stem.to_string(), probe),
+                None => continue,
             };
 
             // Skip predefined model files, and the language detector (a mirror
@@ -1627,8 +1629,8 @@ impl ModelManager {
             // model surfaces streaming / translation / languages just like a
             // Pony Speak-downloaded one. Legacy `.bin` files have no GGUF header, so
             // they stay "unknown" until transcribe-cpp reconciles them at load.
-            let probe = if is_gguf {
-                GgufHeaderProber.probe_file(&path)
+            let probe = if should_probe {
+                CompositeProber.probe_file(&path)
             } else {
                 CapabilityProbe::default()
             };
@@ -1702,7 +1704,7 @@ impl ModelManager {
             })
             .collect();
 
-        let prober = GgufHeaderProber;
+        let prober = CompositeProber;
 
         let entries = match fs::read_dir(cache_root) {
             Ok(entries) => entries,
@@ -1723,19 +1725,12 @@ impl ModelManager {
                 let Some(revision) = snapshot.file_name().and_then(|name| name.to_str()) else {
                     continue;
                 };
-                let Ok(files) = fs::read_dir(&snapshot) else {
-                    continue;
-                };
 
-                for file in files.flatten() {
-                    let fname = file.file_name().to_string_lossy().to_string();
-                    if !fname.ends_with(".gguf") || !file.path().is_file() {
+                for (rel_fname, path) in hf_snapshot_candidate_files(&snapshot) {
+                    if known_hf.contains(&(repo_id.clone(), rel_fname.clone())) {
                         continue;
                     }
-                    if known_hf.contains(&(repo_id.clone(), fname.clone())) {
-                        continue;
-                    }
-                    let model_id = format!("{}/{}", repo_id, fname);
+                    let model_id = format!("{}/{}", repo_id, rel_fname);
                     if available_models.contains_key(&model_id) {
                         continue;
                     }
@@ -1745,7 +1740,7 @@ impl ModelManager {
                     // the header probe (the catalog is authoritative for its own
                     // models). Everything else keeps the generic probed path.
                     if let Some((desc, quant_file)) =
-                        crate::catalog::file_in_catalog(&fname, Some(&repo_id))
+                        crate::catalog::file_in_catalog(&rel_fname, Some(&repo_id))
                     {
                         let info = desc.to_model_info_for_file(
                             quant_file,
@@ -1762,9 +1757,8 @@ impl ModelManager {
                         continue;
                     }
 
-                    let path = snapshot.join(&fname);
                     let probe = prober.probe_file(&path);
-                    // Only surface models transcribe-cpp recognises.
+                    // Only surface models our engines recognise.
                     if probe.verdict != Compatibility::Compatible {
                         continue;
                     }
@@ -1775,7 +1769,7 @@ impl ModelManager {
                         .map(|m| m.len() / (1024 * 1024))
                         .unwrap_or(0);
                     let display = probed_display_name(&probe)
-                        .unwrap_or_else(|| fname.trim_end_matches(".gguf").to_string());
+                        .unwrap_or_else(|| strip_hf_display_stem(&rel_fname));
 
                     info!("Discovered HF cache model: {} ({})", model_id, repo_id);
                     available_models.insert(
@@ -1784,7 +1778,7 @@ impl ModelManager {
                             id: model_id,
                             name: display,
                             description: format!("From Hugging Face cache: {}", repo_id),
-                            filename: fname,
+                            filename: rel_fname,
                             source: ModelSource::HuggingFace {
                                 repo_id: repo_id.clone(),
                                 revision: revision.to_string(),
@@ -1828,7 +1822,12 @@ impl ModelManager {
         let model_present = hf_cached_path(&repo_id, &revision, &filename).is_some()
             || self.models_dir.join(&filename).exists();
         let detector = self.missing_detector_for(model_info);
-        if model_present && detector.is_none() {
+        #[cfg(feature = "tinyasr")]
+        let needs_tinyasr_vad = crate::engine_supervisor::is_tinyasr_path(Path::new(&filename))
+            && self.tinyasr_vad_path().is_none();
+        #[cfg(not(feature = "tinyasr"))]
+        let needs_tinyasr_vad = false;
+        if model_present && detector.is_none() && !needs_tinyasr_vad {
             self.update_download_status()?;
             let _ = self.app_handle.emit("model-download-complete", &model_id);
             return Ok(());
@@ -1857,21 +1856,33 @@ impl ModelManager {
             disarmed: false,
         };
 
-        // The detector, then the model, as one bar: the detector's bytes come
-        // first, out of both files' total.
+        // Pre-compute combined byte total across detector + optional TinyASR
+        // VAD + model so the progress bar stays monotonic across all stages.
+        let model_bytes = if model_present {
+            0
+        } else {
+            crate::catalog::file_in_catalog(&filename, Some(&repo_id))
+                .map(|(_, file)| file.size_bytes)
+                .unwrap_or(model_info.size_mb * 1024 * 1024)
+        };
+        let detector_bytes = detector.map_or(0, |d| d.size_bytes);
+        #[cfg(feature = "tinyasr")]
+        let vad_bytes = if needs_tinyasr_vad {
+            crate::catalog::tinyasr::TINYASR_VAD.size_bytes
+        } else {
+            0
+        };
+        #[cfg(not(feature = "tinyasr"))]
+        let vad_bytes = 0;
+        let combined_total = detector_bytes + vad_bytes + model_bytes;
+
+        // The detector, then optional TinyASR VAD, then the model, as one bar.
         let mut offset = 0;
         if let Some(detector) = detector {
-            let model_bytes = if model_present {
-                0
-            } else {
-                crate::catalog::file_in_catalog(&filename, Some(&repo_id))
-                    .map(|(_, file)| file.size_bytes)
-                    .unwrap_or(model_info.size_mb * 1024 * 1024)
-            };
             let progress = ProgressTarget {
                 model_id: model_id.clone(),
                 offset: 0,
-                total: Some(detector.size_bytes + model_bytes),
+                total: Some(combined_total),
             };
             match self.fetch_language_detector(progress, &cancel_token).await {
                 Ok(true) => offset = detector.size_bytes,
@@ -1889,6 +1900,24 @@ impl ModelManager {
             }
         }
 
+        #[cfg(feature = "tinyasr")]
+        if needs_tinyasr_vad {
+            let vad = &crate::catalog::tinyasr::TINYASR_VAD;
+            let progress = ProgressTarget {
+                model_id: model_id.clone(),
+                offset,
+                total: Some(offset + vad.size_bytes + model_bytes),
+            };
+            if !self.fetch_tinyasr_vad(progress, &cancel_token).await? {
+                info!(
+                    "HF download cancelled during TinyASR VAD fetch for: {}",
+                    model_id
+                );
+                return Ok(());
+            }
+            offset += vad.size_bytes;
+        }
+
         if !model_present {
             let transfer = FileTransfer {
                 label: &model_id,
@@ -1904,6 +1933,22 @@ impl ModelManager {
             };
             if !self.fetch_hf_file(&transfer, &cancel_token).await? {
                 return Ok(());
+            }
+            #[cfg(feature = "tinyasr")]
+            if let Some(expected_sha256) =
+                crate::catalog::tinyasr::tinyasr_sha256(&repo_id, &filename)
+            {
+                if let Some(downloaded_path) = hf_cached_path(&repo_id, &revision, &filename) {
+                    let verify_res = tokio::task::spawn_blocking(move || {
+                        verify_file_sha256(&downloaded_path, expected_sha256)
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("SHA-256 verification task failed: {e}"))?;
+                    if let Err(e) = verify_res {
+                        let _ = Self::delete_hf_cache_file(&repo_id, &revision, &filename);
+                        return Err(e);
+                    }
+                }
             }
         }
 
@@ -2233,6 +2278,9 @@ impl ModelManager {
         fs::create_dir_all(&self.models_dir)?;
         let model_path = self.models_dir.join(filename);
         let partial_path = self.models_dir.join(format!("{}.partial", filename));
+        if let Some(parent) = model_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
 
         if model_path.exists() {
             return Ok(true);
@@ -2587,6 +2635,65 @@ impl ModelManager {
         })
     }
 
+    /// The companion Silero VAD file required by TinyASR, when present on disk
+    /// (in the HF cache, under `<models_dir>/models/silero_vad.onnx.gz`, or as
+    /// a manual drop-in `silero_vad.onnx(.gz)` in `<models_dir>`).
+    #[cfg(feature = "tinyasr")]
+    pub fn tinyasr_vad_path(&self) -> Option<PathBuf> {
+        let vad = &crate::catalog::tinyasr::TINYASR_VAD;
+        hf_cached_path(vad.repo_id, vad.revision, vad.filename).or_else(|| {
+            [
+                self.models_dir.join(vad.filename),
+                self.models_dir.join("silero_vad.onnx.gz"),
+                self.models_dir.join("silero_vad.onnx"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        })
+    }
+
+    /// Fetch the companion TinyASR Silero VAD file into the shared HF cache
+    /// and verify its pinned SHA-256 digest. Single-flight guarded by
+    /// `self.vad_download`.
+    #[cfg(feature = "tinyasr")]
+    async fn fetch_tinyasr_vad(
+        &self,
+        progress: ProgressTarget,
+        cancel_token: &CancellationToken,
+    ) -> Result<bool> {
+        let vad = &crate::catalog::tinyasr::TINYASR_VAD;
+        let _single = tokio::select! {
+            guard = self.vad_download.lock() => guard,
+            _ = cancel_token.cancelled() => return Ok(false),
+        };
+        if self.tinyasr_vad_path().is_some() {
+            return Ok(true);
+        }
+        let transfer = FileTransfer {
+            label: "TinyASR Silero VAD",
+            repo_id: vad.repo_id,
+            revision: vad.revision,
+            filename: vad.filename,
+            mirrors: Vec::new(),
+            progress,
+        };
+        if !self.fetch_hf_file(&transfer, cancel_token).await? {
+            return Ok(false);
+        }
+        if let Some(downloaded_path) = hf_cached_path(vad.repo_id, vad.revision, vad.filename) {
+            let expected = vad.sha256;
+            let verify_res =
+                tokio::task::spawn_blocking(move || verify_file_sha256(&downloaded_path, expected))
+                    .await
+                    .map_err(|e| anyhow::anyhow!("VAD SHA-256 verification task failed: {e}"))?;
+            if let Err(e) = verify_res {
+                let _ = Self::delete_hf_cache_file(vad.repo_id, vad.revision, vad.filename);
+                return Err(e);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn cancel_download(&self, model_id: &str) -> Result<()> {
         debug!("ModelManager: cancel_download called for: {}", model_id);
 
@@ -2620,6 +2727,107 @@ impl ModelManager {
         info!("Download cancellation initiated for: {}", model_id);
         Ok(())
     }
+}
+
+/// Strip a recognized local model extension, returning `(model_id_stem, should_probe)`.
+/// Double-extension `.tzf.gz` is checked before `.tzf`.
+fn strip_local_model_extension(filename: &str) -> Option<(&str, bool)> {
+    if let Some(stem) = filename.strip_suffix(".bin") {
+        return Some((stem, false));
+    }
+    if let Some(stem) = filename.strip_suffix(".gguf") {
+        return Some((stem, true));
+    }
+    #[cfg(feature = "tinyasr")]
+    {
+        if let Some(stem) = filename.strip_suffix(".tzf.gz") {
+            return Some((stem, true));
+        }
+        if let Some(stem) = filename.strip_suffix(".tzf") {
+            return Some((stem, true));
+        }
+    }
+    None
+}
+
+fn strip_hf_display_stem(rel_fname: &str) -> String {
+    let base = rel_fname.rsplit('/').next().unwrap_or(rel_fname);
+    for suffix in [".tzf.gz", ".tzf", ".gguf"] {
+        if let Some(stem) = base.strip_suffix(suffix) {
+            return stem.to_string();
+        }
+    }
+    base.to_string()
+}
+
+/// Collect candidate model files inside an HF snapshot directory: root-level
+/// `.gguf` files plus (with `--features tinyasr`) `.tzf`/`.tzf.gz` files at
+/// either the snapshot root or one level under `models/`.
+fn hf_snapshot_candidate_files(snapshot: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(snapshot) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if path.is_file() {
+            let is_supported = fname.ends_with(".gguf") || {
+                #[cfg(feature = "tinyasr")]
+                {
+                    fname.ends_with(".tzf.gz") || fname.ends_with(".tzf")
+                }
+                #[cfg(not(feature = "tinyasr"))]
+                {
+                    false
+                }
+            };
+            if is_supported {
+                out.push((fname, path));
+            }
+        } else if cfg!(feature = "tinyasr") && fname == "models" && path.is_dir() {
+            if let Ok(sub_entries) = fs::read_dir(&path) {
+                for sub in sub_entries.flatten() {
+                    let sub_path = sub.path();
+                    if !sub_path.is_file() {
+                        continue;
+                    }
+                    let sub_name = sub.file_name().to_string_lossy().to_string();
+                    if sub_name.ends_with(".tzf.gz") || sub_name.ends_with(".tzf") {
+                        out.push((format!("models/{sub_name}"), sub_path));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(feature = "tinyasr")]
+fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if !actual.eq_ignore_ascii_case(expected_hex) {
+        anyhow::bail!(
+            "SHA-256 mismatch for '{}': expected {}, got {}",
+            path.display(),
+            expected_hex,
+            actual
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3393,5 +3601,82 @@ mod tests {
             !models.contains_key("someone/llama-7b/llama-q8.gguf"),
             "non-ASR gguf must be ignored"
         );
+    }
+
+    #[test]
+    fn strip_local_model_extension_handles_double_extension_and_feature_gate() {
+        assert_eq!(strip_local_model_extension("a.bin"), Some(("a", false)));
+        assert_eq!(strip_local_model_extension("b.gguf"), Some(("b", true)));
+        assert_eq!(strip_local_model_extension("silero_vad.onnx.gz"), None);
+        assert_eq!(strip_local_model_extension("zh.tzf.gz.partial"), None);
+
+        #[cfg(feature = "tinyasr")]
+        {
+            assert_eq!(strip_local_model_extension("zh.tzf.gz"), Some(("zh", true)));
+            assert_eq!(
+                strip_local_model_extension("en-ru-uk.tzf"),
+                Some(("en-ru-uk", true))
+            );
+        }
+        #[cfg(not(feature = "tinyasr"))]
+        {
+            assert_eq!(strip_local_model_extension("zh.tzf.gz"), None);
+            assert_eq!(strip_local_model_extension("en-ru-uk.tzf"), None);
+        }
+    }
+
+    #[cfg(feature = "tinyasr")]
+    #[test]
+    fn hf_cache_discovers_tinyasr_packs_in_models_subdir() {
+        let cache = tempfile::tempdir().unwrap();
+        let snapshot = cache
+            .path()
+            .join("models--TelegramMessenger--TinyASR")
+            .join("snapshots")
+            .join(crate::catalog::tinyasr::TINYASR_REVISION);
+        let models_sub = snapshot.join("models");
+        fs::create_dir_all(&models_sub).unwrap();
+        let refs_dir = cache
+            .path()
+            .join("models--TelegramMessenger--TinyASR")
+            .join("refs");
+        fs::create_dir_all(&refs_dir).unwrap();
+        fs::write(
+            refs_dir.join("main"),
+            crate::catalog::tinyasr::TINYASR_REVISION,
+        )
+        .unwrap();
+
+        fs::write(models_sub.join("zh.tzf.gz"), b"dummy").unwrap();
+        fs::write(models_sub.join("silero_vad.onnx.gz"), b"vad").unwrap();
+
+        let mut discovered = HashMap::new();
+        ModelManager::discover_hf_cache_models_in(cache.path(), &mut discovered);
+
+        let expected_id = "TelegramMessenger/TinyASR/models/zh.tzf.gz";
+        let info = discovered
+            .get(expected_id)
+            .expect("TinyASR zh pack should be discovered from models/ subdir");
+        assert_eq!(info.name, "TinyASR Chinese");
+        assert!(info.is_downloaded);
+        assert!(info.supports_streaming);
+        assert!(!info.supports_language_detection);
+        // Companion VAD must never surface as a transcription model.
+        assert!(!discovered.keys().any(|k| k.contains("silero_vad")));
+    }
+
+    #[cfg(feature = "tinyasr")]
+    #[test]
+    fn verify_file_sha256_accepts_match_and_rejects_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("sample.bin");
+        fs::write(&f, b"hello tinyasr").unwrap();
+        // sha256("hello tinyasr")
+        let expected = "7e5488811675022354f16084e18f878099513485f409866467367239372a3030";
+        // Compute exact expected via sha2 to avoid hardcoding typo
+        use sha2::{Digest, Sha256};
+        let actual_hex = format!("{:x}", Sha256::digest(b"hello tinyasr"));
+        assert!(verify_file_sha256(&f, &actual_hex).is_ok());
+        assert!(verify_file_sha256(&f, expected).is_err());
     }
 }

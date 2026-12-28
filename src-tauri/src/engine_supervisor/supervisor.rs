@@ -112,6 +112,8 @@ pub struct LoadSpec {
     pub path: PathBuf,
     pub backend: Backend,
     pub device: DeviceSelector,
+    /// Optional Silero VAD ONNX path required by TinyASR models.
+    pub vad_path: Option<PathBuf>,
 }
 
 impl LoadSpec {
@@ -122,7 +124,7 @@ impl LoadSpec {
     }
 
     fn cpu_only(&self) -> bool {
-        self.backend == Backend::Cpu
+        self.backend == Backend::Cpu || super::is_tinyasr_path(&self.path)
     }
 
     fn cpu(&self) -> Self {
@@ -130,6 +132,7 @@ impl LoadSpec {
             path: self.path.clone(),
             backend: Backend::Cpu,
             device: DeviceSelector::Auto,
+            vad_path: self.vad_path.clone(),
         }
     }
 }
@@ -1261,6 +1264,7 @@ impl Worker {
             path: spec.path.clone(),
             backend: spec.backend,
             device: spec.device.clone(),
+            vad_path: spec.vad_path.clone(),
         };
         match self.call(&request, None, LOAD_TIMEOUT)? {
             Response::Loaded(info) => {
@@ -1565,6 +1569,7 @@ mod tests {
             path: env_path("PONY_SPEAK_TEST_MODEL"),
             backend: Backend::Auto,
             device: DeviceSelector::Auto,
+            vad_path: std::env::var_os("PONY_SPEAK_TEST_VAD").map(PathBuf::from),
         }
     }
 
@@ -2072,6 +2077,7 @@ mod tests {
             path: spec.path,
             backend: spec.backend,
             device: spec.device,
+            vad_path: spec.vad_path,
         };
         worker.call(&load, None, LOAD_TIMEOUT).unwrap();
         let run = Request::Run {
@@ -2096,5 +2102,32 @@ mod tests {
         );
         assert!(status.success());
         set_fault(None, false);
+    }
+
+    #[test]
+    fn tinyasr_paths_force_cpu_only_load_spec() {
+        for name in ["zh.tzf", "zh.tzf.gz", "ZH.TZF.GZ", "models/en-ru-uk.tzf.gz"] {
+            let spec = LoadSpec {
+                path: PathBuf::from(name),
+                backend: Backend::Auto,
+                device: DeviceSelector::Auto,
+                vad_path: Some(PathBuf::from("silero_vad.onnx.gz")),
+            };
+            assert!(
+                spec.cpu_only(),
+                "TinyASR path {name} should force cpu_only worker spawn"
+            );
+            let cpu = spec.cpu();
+            assert_eq!(cpu.backend, Backend::Cpu);
+            assert_eq!(cpu.vad_path, Some(PathBuf::from("silero_vad.onnx.gz")));
+        }
+
+        let gguf = LoadSpec {
+            path: PathBuf::from("whisper-small.gguf"),
+            backend: Backend::Auto,
+            device: DeviceSelector::Auto,
+            vad_path: None,
+        };
+        assert!(!gguf.cpu_only());
     }
 }
