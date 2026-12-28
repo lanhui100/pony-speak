@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type as osType } from "@tauri-apps/plugin-os";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -322,6 +323,12 @@ const RecordingOverlay: React.FC = () => {
     </div>
   );
 
+  const handleDragStart = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    void getCurrentWindow().startDragging();
+  };
+
   // ---- State 1: Hands-Free Deactivated Dark Microphone Capsule ----
   if (state === "deactivated") {
     return (
@@ -329,7 +336,11 @@ const RecordingOverlay: React.FC = () => {
         dir="ltr"
         className={`ov-stage ${verticalClass} ${alignClass} ov-fade ${isVisible ? "show" : ""}`}
       >
-        <div className="sdeact-indicator" aria-hidden="true">
+        <div
+          className="sdeact-indicator"
+          onMouseDown={handleDragStart}
+          aria-hidden="true"
+        >
           <svg
             className="sdeact-icon"
             viewBox="0 0 24 24"
@@ -361,6 +372,7 @@ const RecordingOverlay: React.FC = () => {
         </span>
         <div
           className="scard compact ccopied"
+          onMouseDown={handleDragStart}
           style={noticeWidth ? { width: noticeWidth } : undefined}
         >
           <div className="sbase snotice" dir={direction}>
@@ -450,6 +462,7 @@ const RecordingOverlay: React.FC = () => {
           )}
           <div
             className={`scard compact ${working ? "cworking" : ""} ${noticeClass}`}
+            onMouseDown={handleDragStart}
             style={liveNotice ? { width: noticeWidth } : undefined}
           >
             {liveNotice
@@ -474,6 +487,7 @@ const RecordingOverlay: React.FC = () => {
       {noticeProbe}
       <div
         className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
+        onMouseDown={handleDragStart}
         style={shownNotice ? { width: noticeWidth } : undefined}
       >
         {shownNotice

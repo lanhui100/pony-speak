@@ -33,8 +33,8 @@
 /* System Dark Mode: perceptually matched translucent pearl glass, borderless & glare-free */
 @media (prefers-color-scheme: dark) {
   :root {
-    --s-surface: rgba(242, 242, 247, 0.56);
-    --s-bubble-bg: rgba(242, 242, 247, 0.22);
+    --s-surface: rgba(242, 242, 247, 0.88);
+    --s-bubble-bg: rgba(242, 242, 247, 0.78);
     --s-ink: #08080c;
     --s-wave-idle: rgba(10, 10, 14, 0.34);
     --s-deact-ink: rgba(10, 10, 14, 0.84);
@@ -52,8 +52,8 @@
 ) {
   @media (prefers-color-scheme: dark) {
     :root {
-      --s-surface: rgba(242, 242, 247, 0.88);
-      --s-bubble-bg: rgba(242, 242, 247, 0.86);
+      --s-surface: rgba(242, 242, 247, 0.94);
+      --s-bubble-bg: rgba(242, 242, 247, 0.9);
     }
   }
 }
@@ -185,7 +185,8 @@
   -webkit-backdrop-filter: blur(22px) saturate(180%);
   backdrop-filter: blur(22px) saturate(180%);
   border: none;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: grab;
   box-shadow: var(--s-shadow);
   animation: scard-pop 280ms cubic-bezier(0.22, 1, 0.36, 1);
   transition:
@@ -212,8 +213,11 @@
 .scard.compact.cworking {
   width: var(--ov-work-w);
 }
+.scard:active {
+  cursor: grabbing;
+}
 
-/* Hands-Free Deactivated microphone capsule (click-through, unclipped halo) */
+/* Hands-Free Deactivated microphone capsule (draggable, non-click-through, unclipped halo) */
 .sdeact-indicator {
   width: 34px;
   height: 34px;
@@ -225,9 +229,13 @@
   -webkit-backdrop-filter: blur(22px) saturate(180%);
   backdrop-filter: blur(22px) saturate(180%);
   color: var(--s-deact-ink);
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: grab;
   box-shadow: var(--s-shadow);
   animation: scard-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.sdeact-indicator:active {
+  cursor: grabbing;
 }
 .sdeact-icon {
   width: 16px;
