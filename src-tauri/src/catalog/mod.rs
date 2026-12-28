@@ -22,6 +22,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use once_cell::sync::Lazy;
 use serde::Deserialize;
 
+#[cfg(feature = "tinyasr")]
+pub mod tinyasr;
+
 use crate::managers::model::{default_quant_file, ModelDescriptor, ModelSource, QuantFile};
 use crate::managers::model_capabilities::{CapabilityProbe, Compatibility};
 
@@ -323,9 +326,17 @@ fn transcription_models() -> impl Iterator<Item = &'static CatalogModel> {
 /// Every language a transcription model in the catalog hears, as identities:
 /// the languages the frontend's picker offers (its `LANGUAGES`).
 static LANGUAGES: Lazy<HashSet<String>> = Lazy::new(|| {
-    transcription_models()
+    #[allow(unused_mut)]
+    let mut langs: HashSet<String> = transcription_models()
         .flat_map(|m| m.languages.iter().map(|l| language_identity(l)))
-        .collect()
+        .collect();
+    #[cfg(feature = "tinyasr")]
+    for desc in tinyasr::tinyasr_descriptors() {
+        if let Some(model_langs) = desc.caps.languages {
+            langs.extend(model_langs.iter().map(|l| language_identity(l)));
+        }
+    }
+    langs
 });
 
 /// Whether the picker offers this language identity.
@@ -335,10 +346,14 @@ pub fn offers_language(identity: &str) -> bool {
 
 /// Every transcription model Pony Speak can download, normalised into descriptors.
 pub static CATALOG: Lazy<Vec<ModelDescriptor>> = Lazy::new(|| {
-    transcription_models()
+    #[allow(unused_mut)]
+    let mut entries: Vec<ModelDescriptor> = transcription_models()
         .filter(|m| m.is_offered())
         .map(ModelDescriptor::from)
-        .collect()
+        .collect();
+    #[cfg(feature = "tinyasr")]
+    entries.extend(tinyasr::tinyasr_descriptors());
+    entries
 });
 
 /// The spoken-language detector the catalog names (`languageDetector`): the
@@ -620,14 +635,27 @@ mod tests {
     #[test]
     fn every_offered_model_has_mirror_fallbacks_with_hashes() {
         // The mirror fallback is the safety net for HF outages and blocked
-        // networks; an offered entry without one silently loses that net.
-        for d in CATALOG.iter() {
-            let mirrors = mirror_fallbacks(&d.id);
-            assert!(!mirrors.is_empty(), "{}: no mirror fallbacks", d.id);
-            for m in &mirrors {
-                assert_eq!(m.sha256.len(), 64, "{}: mirror entry lacks a sha256", d.id);
-                assert!(m.size_bytes > 0, "{}: mirror entry lacks a size", d.id);
-                assert!(m.url.starts_with("https://"), "{}: bad url {}", d.id, m.url);
+        // networks; every catalog.json offered entry must have one.
+        // Optional TinyASR entries live on TelegramMessenger/TinyASR and verify
+        // pinned LFS SHA-256 digests directly in `catalog::tinyasr::tests`.
+        for m in transcription_models().filter(|m| m.is_offered()) {
+            let id = format!("{}/{}", m.repository, m.default_file().unwrap().filename);
+            let mirrors = mirror_fallbacks(&id);
+            assert!(!mirrors.is_empty(), "{}: no mirror fallbacks", id);
+            for mirror in &mirrors {
+                assert_eq!(
+                    mirror.sha256.len(),
+                    64,
+                    "{}: mirror entry lacks a sha256",
+                    id
+                );
+                assert!(mirror.size_bytes > 0, "{}: mirror entry lacks a size", id);
+                assert!(
+                    mirror.url.starts_with("https://"),
+                    "{}: bad url {}",
+                    id,
+                    mirror.url
+                );
             }
         }
     }

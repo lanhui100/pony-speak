@@ -629,13 +629,21 @@ impl TranscriptionManager {
             }
         };
         let requested_device = format!("{:?}", device);
+        #[cfg(feature = "tinyasr")]
+        let vad_path = if crate::engine_supervisor::is_tinyasr_path(&model_path) {
+            self.model_manager.tinyasr_vad_path()
+        } else {
+            None
+        };
+        #[cfg(not(feature = "tinyasr"))]
+        let vad_path = None;
         let info = self
             .engine
             .load(LoadSpec {
                 path: model_path.clone(),
                 backend,
                 device,
-                vad_path: None,
+                vad_path,
             })
             .map_err(|e| {
                 // The worker's error already says it failed to load.

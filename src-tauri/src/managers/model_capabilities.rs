@@ -51,6 +51,8 @@ pub const KNOWN_ARCHES: &[&str] = &[
     "medasr",
     "moss",
     "sortformer",
+    #[cfg(feature = "tinyasr")]
+    "tinyasr",
 ];
 
 // GGUF metadata keys transcribe-cpp writes for ASR models.
@@ -164,6 +166,61 @@ impl CapabilityProber for GgufHeaderProber {
             Err(_) => CapabilityProbe::unsupported(),
         }
     }
+}
+
+/// Multi-engine prober that routes `.tzf`/`.tzf.gz` files to the TinyASR
+/// header validator (when compiled with `--features tinyasr`) and all other
+/// files to [`GgufHeaderProber`].
+pub struct CompositeProber;
+
+impl CapabilityProber for CompositeProber {
+    fn probe_file(&self, path: &Path) -> CapabilityProbe {
+        if crate::engine_supervisor::is_tinyasr_path(path) {
+            return probe_tinyasr_file(path);
+        }
+        GgufHeaderProber.probe_file(path)
+    }
+}
+
+#[cfg(feature = "tinyasr")]
+fn probe_tinyasr_file(path: &Path) -> CapabilityProbe {
+    use flate2::read::GzDecoder;
+    use std::io::{BufRead, BufReader, Read};
+
+    let Ok(file) = std::fs::File::open(path) else {
+        return CapabilityProbe::unsupported();
+    };
+    let mut reader = BufReader::new(file);
+    let Ok(head) = reader.fill_buf() else {
+        return CapabilityProbe::unsupported();
+    };
+    let is_gzip = head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b;
+    let mut magic = [0u8; 4];
+    let ok = if is_gzip {
+        let mut dec = GzDecoder::new(reader);
+        dec.read_exact(&mut magic).is_ok()
+    } else {
+        reader.read_exact(&mut magic).is_ok()
+    };
+    if ok && crate::engine_supervisor::tinyasr_backend::is_valid_tzf_magic(&magic) {
+        CapabilityProbe {
+            verdict: Compatibility::Compatible,
+            display_name: None,
+            architecture: Some("tinyasr".to_string()),
+            variant: Some("int4".to_string()),
+            languages: None,
+            supports_streaming: Some(true),
+            supports_translation: Some(false),
+            supports_language_detect: Some(false),
+        }
+    } else {
+        CapabilityProbe::unsupported()
+    }
+}
+
+#[cfg(not(feature = "tinyasr"))]
+fn probe_tinyasr_file(_path: &Path) -> CapabilityProbe {
+    CapabilityProbe::unsupported()
 }
 
 /// Read just enough of `path` to parse its GGUF metadata header, without ever
@@ -282,6 +339,56 @@ mod tests {
         assert_eq!(
             CapabilityProbe::from_metadata(&meta).verdict,
             Compatibility::MaybeIncompatible
+        );
+    }
+
+    #[test]
+    fn composite_prober_validates_tzf_and_gzip_tzf_magic() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+
+        let raw_ok = dir.path().join("sample.tzf");
+        std::fs::write(&raw_ok, b"TZF6restofpayload").unwrap();
+
+        let gz_ok = dir.path().join("sample.tzf.gz");
+        {
+            let f = std::fs::File::create(&gz_ok).unwrap();
+            let mut enc = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+            enc.write_all(b"TZF7payload").unwrap();
+            enc.finish().unwrap();
+        }
+
+        let bad = dir.path().join("corrupt.tzf");
+        std::fs::write(&bad, b"NOPE1234").unwrap();
+
+        #[cfg(feature = "tinyasr")]
+        {
+            let p1 = CompositeProber.probe_file(&raw_ok);
+            assert_eq!(p1.verdict, Compatibility::Compatible);
+            assert_eq!(p1.architecture.as_deref(), Some("tinyasr"));
+            assert_eq!(p1.supports_streaming, Some(true));
+            assert_eq!(p1.supports_language_detect, Some(false));
+
+            let p2 = CompositeProber.probe_file(&gz_ok);
+            assert_eq!(p2.verdict, Compatibility::Compatible);
+            assert_eq!(p2.architecture.as_deref(), Some("tinyasr"));
+        }
+
+        #[cfg(not(feature = "tinyasr"))]
+        {
+            assert_eq!(
+                CompositeProber.probe_file(&raw_ok).verdict,
+                Compatibility::Unsupported
+            );
+            assert_eq!(
+                CompositeProber.probe_file(&gz_ok).verdict,
+                Compatibility::Unsupported
+            );
+        }
+
+        assert_eq!(
+            CompositeProber.probe_file(&bad).verdict,
+            Compatibility::Unsupported
         );
     }
 }
