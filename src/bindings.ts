@@ -1524,7 +1524,7 @@ notices: Notice[];
  * `None` when a notice was cleared.
  */
 raised: Notice | null }
-export type OverlayPosition = "top" | "bottom"
+export type OverlayPosition = "top_left" | "top" | "top_right" | "bottom_left" | "bottom" | "bottom_right"
 /**
  * Which recording overlay to display. `Minimal` and `Live` share one base
  * (the pill); `Live` grows into the panel that shows live transcription text.

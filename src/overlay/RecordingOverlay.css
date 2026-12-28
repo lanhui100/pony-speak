@@ -4,24 +4,58 @@
   --s-font:
     "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     sans-serif;
-  /* Pure pitch-black capsule surface with restrained, dimmed Leica crimson waveform */
-  --s-surface: #050506;
+
+  /* System Light Mode (default): borderless smoked obsidian frosted glass */
+  --s-surface: rgba(10, 10, 14, 0.84);
+  --s-bubble-bg: rgba(10, 10, 14, 0.72);
+  --s-ink: #f5f5f7;
   --s-accent: #c94a38;
   --s-accent-soft: color-mix(in srgb, var(--s-accent) 24%, transparent);
-  --s-wave-idle: rgba(255, 255, 255, 0.24);
+  --s-wave-idle: rgba(255, 255, 255, 0.3);
+  --s-deact-ink: rgba(255, 255, 255, 0.78);
   --s-copied: #4ade80;
-  --s-muted: var(--color-ink-2);
-  --s-faint: var(--color-ink-3);
+  --s-muted: rgba(245, 245, 247, 0.68);
+  --s-faint: #84848e;
   --s-border: transparent;
   --s-hair: var(--color-wash);
+  --s-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+  --s-bubble-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
 
-  /* Ultra-slim restrained capsule geometry */
+  /* Ultra-slim restrained capsule geometry (kept untouched) */
   --ov-rest-w: 112px; /* compact waveform-only pill */
   --ov-pill-w: 112px; /* Live pill before expanding */
   --ov-work-w: 112px; /* working compact pill keeps the same restrained footprint */
   --ov-open-w: 360px; /* Live panel, expanded */
   --ov-base-h: 26px; /* ultra-slim capsule height */
   --ov-cap-max-h: 64px; /* max height of scrolling live-text region */
+}
+
+/* System Dark Mode: perceptually matched translucent pearl glass, borderless & glare-free */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --s-surface: rgba(242, 242, 247, 0.56);
+    --s-bubble-bg: rgba(242, 242, 247, 0.22);
+    --s-ink: #08080c;
+    --s-wave-idle: rgba(10, 10, 14, 0.34);
+    --s-deact-ink: rgba(10, 10, 14, 0.84);
+    --s-copied: #15803d;
+    --s-muted: rgba(8, 8, 12, 0.72);
+    --s-faint: #4c4c56;
+    --s-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
+    --s-bubble-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  }
+}
+
+/* Readability safeguard if a platform WebView lacks backdrop-filter support */
+@supports not (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --s-surface: rgba(242, 242, 247, 0.88);
+      --s-bubble-bg: rgba(242, 242, 247, 0.86);
+    }
+  }
 }
 
 /* No color-mix() in old WebKit; see the fallback in theme.css. */
@@ -38,13 +72,20 @@
   justify-content: center;
   align-items: flex-end;
   font-family: var(--s-font);
-  padding: 6px;
+  /* Generous symmetric inset keeps tight ambient shadows 100% unclipped */
+  padding: 14px;
   box-sizing: border-box;
   pointer-events: none;
   user-select: none;
 }
 .ov-stage.top {
   align-items: flex-start;
+}
+.ov-stage.align-left {
+  justify-content: flex-start;
+}
+.ov-stage.align-right {
+  justify-content: flex-end;
 }
 
 .ov-fade {
@@ -76,10 +117,16 @@
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  max-width: calc(100vw - 12px);
+  max-width: calc(100vw - 28px);
   transition:
     opacity 200ms ease,
     transform 240ms ease;
+}
+.sstream-wrap.align-left {
+  align-items: flex-start;
+}
+.sstream-wrap.align-right {
+  align-items: flex-end;
 }
 .sstream-wrap.top {
   flex-direction: column-reverse;
@@ -90,21 +137,15 @@
 }
 .spreview-bubble {
   width: fit-content;
-  max-width: min(var(--ov-open-w), calc(100vw - 12px));
+  max-width: min(var(--ov-open-w), calc(100vw - 28px));
   border-radius: 12px;
   overflow: hidden;
-  background: rgba(10, 10, 12, 0.88);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  box-shadow:
-    0 8px 24px -6px rgba(0, 0, 0, 0.58),
-    0 0 0 1px rgba(255, 255, 255, 0.08);
-  pointer-events: auto;
-  cursor: grab;
+  background: var(--s-bubble-bg);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: var(--s-bubble-shadow);
+  pointer-events: none;
   animation: spreview-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.spreview-bubble:active {
-  cursor: grabbing;
 }
 @keyframes spreview-in {
   from {
@@ -130,10 +171,10 @@
   }
 }
 
-/* Pure pitch-black borderless capsule */
+/* Adaptive-contrast capsule with crisp, unclipped elevation halo */
 .scard {
   width: var(--ov-pill-w);
-  max-width: calc(100vw - 12px);
+  max-width: calc(100vw - 28px);
   border-radius: 9999px;
   overflow: hidden;
   display: flex;
@@ -141,23 +182,22 @@
   flex: none;
   transform-origin: bottom center;
   background: var(--s-surface);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
   border: none;
-  pointer-events: auto;
-  cursor: grab;
-  box-shadow:
-    0 10px 26px -6px rgba(0, 0, 0, 0.72),
-    0 2px 8px rgba(0, 0, 0, 0.48);
-  animation: scard-pop 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  box-shadow: var(--s-shadow);
+  animation: scard-pop 280ms cubic-bezier(0.22, 1, 0.36, 1);
   transition:
-    width 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 320ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, width, opacity;
 }
 @keyframes scard-pop {
   from {
     opacity: 0;
-    transform: scale(0.92);
+    transform: scale(0.94);
   }
   to {
     opacity: 1;
@@ -173,11 +213,7 @@
   width: var(--ov-work-w);
 }
 
-.scard:active {
-  cursor: grabbing;
-}
-
-/* Hands-Free Deactivated dark microphone capsule (draggable, keeps dark surface) */
+/* Hands-Free Deactivated microphone capsule (click-through, unclipped halo) */
 .sdeact-indicator {
   width: 34px;
   height: 34px;
@@ -186,21 +222,12 @@
   align-items: center;
   justify-content: center;
   background: var(--s-surface);
-  color: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  pointer-events: auto;
-  cursor: grab;
-  box-shadow:
-    0 6px 18px -4px rgba(0, 0, 0, 0.65),
-    0 1px 4px rgba(0, 0, 0, 0.42);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  backdrop-filter: blur(22px) saturate(180%);
+  color: var(--s-deact-ink);
+  pointer-events: none;
+  box-shadow: var(--s-shadow);
   animation: scard-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  transition: color 160ms ease;
-}
-.sdeact-indicator:hover {
-  color: rgba(255, 255, 255, 0.92);
-}
-.sdeact-indicator:active {
-  cursor: grabbing;
 }
 .sdeact-icon {
   width: 16px;
@@ -246,7 +273,7 @@
 }
 .nlabel {
   font-size: 11.5px;
-  color: var(--color-text);
+  color: var(--s-ink);
   white-space: nowrap;
   min-width: 0;
   overflow: hidden;
@@ -268,7 +295,7 @@
 /* Live streaming text region inside detached preview bubble */
 .stext-cap {
   box-sizing: border-box;
-  max-height: min(var(--ov-cap-max-h), calc(100vh - var(--ov-base-h) - 28px));
+  max-height: min(var(--ov-cap-max-h), calc(100vh - var(--ov-base-h) - 36px));
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -277,7 +304,7 @@
   font-size: 13.5px;
   line-height: 1.42;
   letter-spacing: -0.005em;
-  color: var(--color-text);
+  color: var(--s-ink);
   scrollbar-width: none;
   -ms-overflow-style: none;
 }

@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
 import { isChinese } from "@/lib/utils/languageSuggestions";
@@ -56,19 +56,21 @@ const ModelPresetButton: React.FC<{
     <button
       type="button"
       onClick={handleClick}
-      className={`flex-1 min-w-[200px] text-start p-3 rounded-lg border cursor-pointer transition-colors ${
+      className={`flex-1 min-w-[200px] text-start p-3.5 rounded-xl border cursor-pointer transition-colors ${
         isActive
-          ? "bg-logo-primary/[0.08] border-logo-primary/70 text-text"
-          : "bg-transparent hover:bg-surface-control border-line text-ink-2 hover:text-text"
+          ? "bg-surface-elevated border-logo-primary/55 text-text"
+          : "bg-surface hover:bg-surface-elevated/70 border-line text-ink-2 hover:text-text"
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-text">{label}</span>
+        <span className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.06em]">
+          {label}
+        </span>
         {gradeLetter !== "none" && (
           <GradeChip letter={gradeLetter} label={gradeLabel} dense />
         )}
       </div>
-      <div className="mt-1 text-sm font-medium text-text truncate">
+      <div className="mt-1.5 text-[13.5px] font-medium text-text truncate">
         {entry.name}
       </div>
       <div
@@ -139,8 +141,43 @@ export const VoiceTab: React.FC = () => {
     };
   }, [facts, lists, currentModelId]);
 
+  // Dedicated full-height sub-view for "All Models" — avoids nested double-scrolling.
+  if (showAllModels) {
+    return (
+      <div className="flex flex-col h-full min-h-[420px] space-y-4">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setShowAllModels(false)}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
+          >
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span>{t("minimal.tabs.voice")}</span>
+          </button>
+          <span className="text-xs text-ink-3">
+            {t("minimal.prefs.allModels")}
+          </span>
+        </div>
+
+        <div className="flex-1 min-h-0 rounded-xl bg-surface border border-line p-3 flex flex-col">
+          <ModelsSettings
+            onChangeLanguages={() => {
+              setShowAllModels(false);
+              requestAnimationFrame(() => {
+                languagesRef.current?.scrollIntoView({
+                  behavior: "smooth",
+                  block: "start",
+                });
+              });
+            }}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="max-w-2xl w-full mx-auto space-y-6 py-2">
+    <div className="space-y-6">
       {/* 1. Spoken Languages */}
       <div ref={languagesRef}>
         <SettingsGroup title={t("settings.languages.title")}>
@@ -151,10 +188,10 @@ export const VoiceTab: React.FC = () => {
         </SettingsGroup>
       </div>
 
-      {/* 2. Speech Model (B+ only by default) + collapsible "全部模型" */}
-      <section className="space-y-2.5">
-        <div className="px-0.5 space-y-0.5">
-          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.07em]">
+      {/* 2. Speech Model (B+ only by default) + dedicated sub-view for all models */}
+      <section className="space-y-2">
+        <div className="px-1 space-y-0.5">
+          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.08em]">
             {t("minimal.prefs.modelTitle")}
           </h2>
           <p className="text-xs text-ink-3">
@@ -183,13 +220,15 @@ export const VoiceTab: React.FC = () => {
               )}
             </div>
           ) : (
-            <p className="text-xs text-ink-2 py-1">
-              {t("minimal.prefs.noBPlusModels")}
-            </p>
+            <div className="rounded-xl bg-surface border border-line px-4 py-3">
+              <p className="text-xs text-ink-2">
+                {t("minimal.prefs.noBPlusModels")}
+              </p>
+            </div>
           )}
 
           {activeOtherEntry && (
-            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-line text-xs">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-surface border border-line text-xs">
               <span className="text-ink-2 truncate">
                 {t("minimal.prefs.customModelActive", {
                   name: activeOtherEntry.name,
@@ -205,40 +244,17 @@ export const VoiceTab: React.FC = () => {
             </div>
           )}
 
-          {/* Collapsible "全部模型" advanced entry */}
-          <div>
-            <button
-              type="button"
-              onClick={() => setShowAllModels((open) => !open)}
-              aria-expanded={showAllModels}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-lg border border-line hover:bg-surface-control text-xs font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
-            >
-              <span className="flex items-center gap-1.5">
-                {showAllModels ? (
-                  <ChevronDown size={14} aria-hidden="true" />
-                ) : (
-                  <ChevronRight size={14} aria-hidden="true" />
-                )}
-                <span>{t("minimal.prefs.allModels")}</span>
-              </span>
-              <span className="text-[11px] text-ink-3">
-                {t("minimal.prefs.allModelsHint")}
-              </span>
-            </button>
-
-            {showAllModels && (
-              <div className="mt-3 pt-3 border-t border-line flex flex-col h-[460px] min-h-0">
-                <ModelsSettings
-                  onChangeLanguages={() =>
-                    languagesRef.current?.scrollIntoView({
-                      behavior: "smooth",
-                      block: "start",
-                    })
-                  }
-                />
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowAllModels(true)}
+            className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-surface border border-line hover:bg-surface-elevated/70 text-[13px] font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
+          >
+            <span>{t("minimal.prefs.allModels")}</span>
+            <span className="flex items-center gap-1.5 text-xs font-normal text-ink-3">
+              <span>{t("minimal.prefs.allModelsHint")}</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </span>
+          </button>
         </div>
       </section>
 

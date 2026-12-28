@@ -561,7 +561,11 @@
           "description": "Dónde aparece la superposición en la pantalla durante la grabación y la transcripción.",
           "options": {
             "bottom": "Abajo",
-            "top": "Arriba"
+            "top": "Arriba",
+            "topLeft": "Superior izquierda",
+            "topRight": "Superior derecha",
+            "bottomLeft": "Inferior izquierda",
+            "bottomRight": "Inferior derecha"
           }
         }
       },

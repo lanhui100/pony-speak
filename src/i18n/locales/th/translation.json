@@ -561,7 +561,11 @@
           "description": "ตำแหน่งที่แถบแสดงสถานะจะปรากฏบนหน้าจอระหว่างการบันทึกเสียงและการถอดเสียง",
           "options": {
             "bottom": "ด้านล่าง",
-            "top": "ด้านบน"
+            "top": "ด้านบน",
+            "topLeft": "Top Left",
+            "topRight": "Top Right",
+            "bottomLeft": "Bottom Left",
+            "bottomRight": "Bottom Right"
           }
         }
       },

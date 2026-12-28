@@ -17,14 +17,14 @@ export const PolishTab: React.FC = () => {
   const polishEnabled = Boolean(getSetting("post_process_enabled"));
 
   return (
-    <div className="max-w-2xl w-full mx-auto space-y-6 py-2">
+    <div className="space-y-6">
       {/* 1. Text Polish & Custom Vocabulary */}
       <SettingsGroup title={t("minimal.prefs.polishTitle")}>
         <PostProcessingToggle descriptionMode="tooltip" grouped={true} />
         <CustomWords descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
 
-      {/* 2. LLM API & Prompts rendered flat inline when enabled (no nested modal) */}
+      {/* 2. LLM API & Prompts rendered flat inline when enabled */}
       {polishEnabled && (
         <>
           <SettingsGroup title={t("settings.postProcessing.api.title")}>

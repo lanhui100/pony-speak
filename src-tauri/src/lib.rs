@@ -1053,32 +1053,12 @@ pub fn run(cli_args: CliArgs) {
                 tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("/".into()))
                     .title("Pony Speak")
                     .inner_size(utils::MAIN_WINDOW_SIZE.0, utils::MAIN_WINDOW_SIZE.1)
-                    .min_inner_size(utils::MAIN_WINDOW_SIZE.0, utils::MAIN_WINDOW_SIZE.1)
+                    .min_inner_size(utils::MAIN_WINDOW_MIN_SIZE.0, utils::MAIN_WINDOW_MIN_SIZE.1)
                     .decorations(false)
-                    .shadow(false)
+                    .shadow(true)
                     .resizable(true)
                     .maximizable(false)
                     .visible(false);
-
-            #[cfg(target_os = "windows")]
-            {
-                win_builder = win_builder.transparent(true).effects(
-                    tauri::window::EffectsBuilder::new()
-                        .effect(tauri::window::Effect::Acrylic)
-                        .color(tauri::window::Color(15, 15, 19, 196))
-                        .build(),
-                );
-            }
-
-            #[cfg(target_os = "macos")]
-            {
-                win_builder = win_builder.transparent(true).effects(
-                    tauri::window::EffectsBuilder::new()
-                        .effect(tauri::window::Effect::HudWindow)
-                        .radius(12.0)
-                        .build(),
-                );
-            }
 
             if let Some(data_dir) = portable::data_dir() {
                 win_builder = win_builder.data_directory(data_dir.join("webview"));
@@ -1223,11 +1203,6 @@ pub fn run(cli_args: CliArgs) {
                     if let Err(e) = res {
                         log::error!("Failed to set activation policy: {}", e);
                     }
-                }
-            }
-            tauri::WindowEvent::Moved(pos) => {
-                if window.label() == "recording_overlay" {
-                    overlay::handle_overlay_moved(window, *pos);
                 }
             }
             tauri::WindowEvent::ThemeChanged(theme) => {

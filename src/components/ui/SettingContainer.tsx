@@ -33,16 +33,16 @@ export const SettingContainer: React.FC<SettingContainerProps> = ({
   );
 
   const containerClasses = grouped
-    ? "px-1 py-2.5 transition-colors duration-150 hover:bg-white/[0.02]"
-    : "border-t border-b border-line px-1 py-3";
+    ? "px-4 py-3 transition-colors duration-150 hover:bg-white/[0.015]"
+    : "rounded-xl bg-surface border border-line px-4 py-3.5";
 
   if (layout === "stacked") {
     if (descriptionMode === "tooltip") {
       return (
         <div className={containerClasses}>
-          <div className="flex items-center gap-2 mb-2">
+          <div className="flex items-center gap-1.5 mb-2.5">
             <h3
-              className={`text-sm font-medium ${disabled ? "opacity-50" : ""}`}
+              className={`text-[13px] font-medium text-text ${disabled ? "opacity-50" : ""}`}
             >
               {title}
             </h3>
@@ -55,8 +55,10 @@ export const SettingContainer: React.FC<SettingContainerProps> = ({
 
     return (
       <div className={containerClasses}>
-        <div className="mb-2">
-          <h3 className={`text-sm font-medium ${disabled ? "opacity-50" : ""}`}>
+        <div className="mb-2.5">
+          <h3
+            className={`text-[13px] font-medium text-text ${disabled ? "opacity-50" : ""}`}
+          >
             {title}
           </h3>
           <p
@@ -73,21 +75,21 @@ export const SettingContainer: React.FC<SettingContainerProps> = ({
   // Horizontal layout (default)
   const horizontalContainerClasses = `${
     grouped
-      ? "flex items-center justify-between min-h-11 px-1 py-2.5 transition-colors duration-150 hover:bg-white/[0.02]"
-      : "border-t border-b border-line flex items-center justify-between min-h-11 px-1 py-3"
-  }${grow ? " gap-4" : ""}`;
+      ? "flex items-center justify-between min-h-12 px-4 py-3 transition-colors duration-150 hover:bg-white/[0.015]"
+      : "rounded-xl bg-surface border border-line flex items-center justify-between min-h-12 px-4 py-3.5"
+  }${grow ? " gap-4" : " gap-3"}`;
   const titleClasses = grow ? "max-w-2/3 shrink-0" : "max-w-2/3";
   const controlClasses = grow
     ? "relative flex min-w-0 flex-1 justify-end"
-    : "relative";
+    : "relative shrink-0";
 
   if (descriptionMode === "tooltip") {
     return (
       <div className={horizontalContainerClasses}>
         <div className={titleClasses}>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <h3
-              className={`text-sm font-medium ${disabled ? "opacity-50" : ""}`}
+              className={`text-[13px] font-medium text-text ${disabled ? "opacity-50" : ""}`}
             >
               {title}
             </h3>
@@ -102,7 +104,9 @@ export const SettingContainer: React.FC<SettingContainerProps> = ({
   return (
     <div className={horizontalContainerClasses}>
       <div className={titleClasses}>
-        <h3 className={`text-sm font-medium ${disabled ? "opacity-50" : ""}`}>
+        <h3
+          className={`text-[13px] font-medium text-text ${disabled ? "opacity-50" : ""}`}
+        >
           {title}
         </h3>
         <p

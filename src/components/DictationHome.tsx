@@ -25,6 +25,8 @@ interface DictationHomeProps {
   onGoVoice: () => void;
 }
 
+const RECENT_LIMIT = 3;
+
 export const DictationHome: React.FC<DictationHomeProps> = ({
   onOpenHistory,
   onGoVoice,
@@ -42,13 +44,12 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
   const activeEntry = lists.yours.find((e) => e.id === currentModelId) ?? null;
   const activeGrade = activeEntry ? facts.overall(activeEntry.model) : null;
 
-  const [latestEntry, setLatestEntry] = useState<HistoryEntry | null>(null);
+  const [recentEntries, setRecentEntries] = useState<HistoryEntry[]>([]);
   const [showOriginal, setShowOriginal] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
 
   const mountedRef = useRef(true);
   const requestIdRef = useRef(0);
-  const latestEntryIdRef = useRef<number | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -62,20 +63,10 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    latestEntryIdRef.current = latestEntry?.id ?? null;
-    setShowOriginal(false);
-    setCopied(false);
-    if (copyTimerRef.current) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-  }, [latestEntry?.id]);
-
-  const fetchLatest = useCallback(async () => {
+  const fetchRecent = useCallback(async () => {
     const reqId = ++requestIdRef.current;
     try {
-      const result = await commands.getHistoryEntries(null, 1);
+      const result = await commands.getHistoryEntries(null, RECENT_LIMIT);
       if (
         !mountedRef.current ||
         reqId !== requestIdRef.current ||
@@ -83,15 +74,15 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
       ) {
         return;
       }
-      setLatestEntry(result.data.entries[0] ?? null);
+      setRecentEntries(result.data.entries.slice(0, RECENT_LIMIT));
     } catch (error) {
-      console.error("Failed to fetch latest history entry:", error);
+      console.error("Failed to fetch recent history entries:", error);
     }
   }, []);
 
   useEffect(() => {
-    void fetchLatest();
-  }, [fetchLatest]);
+    void fetchRecent();
+  }, [fetchRecent]);
 
   useEffect(() => {
     let active = true;
@@ -99,19 +90,19 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
       if (!active) return;
       const payload: HistoryUpdatePayload = event.payload;
       if (payload.action === "added") {
-        requestIdRef.current += 1;
-        latestEntryIdRef.current = payload.entry.id;
-        setLatestEntry(payload.entry);
+        setShowOriginal(false);
+        setRecentEntries((prev) =>
+          [
+            payload.entry,
+            ...prev.filter((e) => e.id !== payload.entry.id),
+          ].slice(0, RECENT_LIMIT),
+        );
       } else if (payload.action === "updated") {
-        if (latestEntryIdRef.current === payload.entry.id) {
-          requestIdRef.current += 1;
-          latestEntryIdRef.current = payload.entry.id;
-          setLatestEntry(payload.entry);
-        }
+        setRecentEntries((prev) =>
+          prev.map((e) => (e.id === payload.entry.id ? payload.entry : e)),
+        );
       } else if (payload.action === "deleted") {
-        if (latestEntryIdRef.current === payload.id) {
-          void fetchLatest();
-        }
+        void fetchRecent();
       }
     });
 
@@ -119,60 +110,51 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
       active = false;
       void unlistenPromise.then((fn) => fn());
     };
-  }, [fetchLatest]);
+  }, [fetchRecent]);
 
-  const hasPostProcessed =
-    Boolean(latestEntry?.post_processed_text) &&
-    latestEntry?.post_processed_text !== latestEntry?.transcription_text;
-
-  const displayedText = latestEntry
-    ? showOriginal || !latestEntry.post_processed_text
-      ? latestEntry.transcription_text
-      : latestEntry.post_processed_text
-    : "";
-
-  const handleCopyLatest = async () => {
-    if (!displayedText) return;
-    const ok = await copyToClipboard(displayedText);
+  const handleCopy = async (id: number, text: string) => {
+    if (!text) return;
+    const ok = await copyToClipboard(text);
     if (!ok) {
       notify({ title: t("settings.history.copyError") });
       return;
     }
     if (!mountedRef.current) return;
-    setCopied(true);
+    setCopiedId(id);
     if (copyTimerRef.current) {
       clearTimeout(copyTimerRef.current);
     }
     copyTimerRef.current = setTimeout(() => {
       if (mountedRef.current) {
-        setCopied(false);
+        setCopiedId(null);
       }
       copyTimerRef.current = null;
     }, 1800);
   };
 
   return (
-    <div className="max-w-2xl w-full mx-auto space-y-6 py-2">
-      {/* Flat readiness strip */}
-      <div className="flex items-center justify-between gap-4 flex-wrap pb-4 border-b border-line">
+    <div className="space-y-6">
+      {/* Studio readiness card */}
+      <div className="rounded-xl bg-surface border border-line px-4 py-3.5 flex items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
             <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                 activeEntry ? "bg-moss" : "bg-ink-3"
               }`}
             />
-            <span className="text-sm font-medium text-text truncate">
+            <span className="text-[13.5px] font-medium text-text truncate">
               {activeEntry?.name ?? t("minimal.home.noModelSelected")}
             </span>
             {activeGrade && activeGrade.letter !== "none" && (
               <GradeChip
                 letter={activeGrade.letter}
                 label={activeGrade.label}
+                dense
               />
             )}
           </div>
-          <p className="text-xs text-ink-3">
+          <p className="text-xs text-ink-3 truncate">
             {activeEntry
               ? t("minimal.home.autoSummary")
               : t("minimal.home.noModelHint")}
@@ -182,7 +164,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
         <button
           type="button"
           onClick={onGoVoice}
-          className="px-2.5 py-1 rounded-md border border-line hover:bg-surface-control text-xs text-ink-2 hover:text-text cursor-pointer transition-colors shrink-0"
+          className="px-2.5 py-1.5 rounded-lg border border-line bg-surface-control hover:bg-surface-control-hover text-xs text-ink-2 hover:text-text cursor-pointer transition-colors shrink-0"
         >
           {t("minimal.home.switchModel")}
         </button>
@@ -202,74 +184,97 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}
       </SettingsGroup>
 
-      {/* Flat safety-net strip: latest transcript */}
-      <section className="space-y-2.5 pt-1">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 text-xs">
-            <span className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.07em]">
-              {t("minimal.home.lastTranscript")}
-            </span>
-            {latestEntry && (
-              <span className="text-ink-3">
-                {formatDateTime(String(latestEntry.timestamp), i18n.language)}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {hasPostProcessed && (
-              <button
-                type="button"
-                onClick={() => setShowOriginal((v) => !v)}
-                className="px-2 py-1 rounded-md border border-line hover:bg-surface-control text-xs text-ink-2 hover:text-text cursor-pointer transition-colors"
-              >
-                {showOriginal
-                  ? t("minimal.home.viewPolished")
-                  : t("minimal.home.viewOriginal")}
-              </button>
-            )}
-            {latestEntry && displayedText && (
-              <button
-                type="button"
-                onClick={handleCopyLatest}
-                className="flex items-center gap-1 px-2 py-1 rounded-md border border-line hover:bg-surface-control text-xs text-text cursor-pointer transition-colors"
-              >
-                {copied ? (
-                  <Check size={12} aria-hidden="true" />
-                ) : (
-                  <Copy size={12} aria-hidden="true" />
-                )}
-                <span>
-                  {copied ? t("minimal.home.copied") : t("common.copy")}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onOpenHistory}
-              className="flex items-center gap-0.5 px-1.5 py-1 rounded-md text-xs text-ink-3 hover:text-text cursor-pointer transition-colors"
-            >
-              <span>{t("minimal.home.allHistory")}</span>
-              <ChevronRight size={13} aria-hidden="true" />
-            </button>
-          </div>
+      {/* Recent transcripts card */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.08em]">
+            {t("minimal.home.lastTranscript")}
+          </h2>
+          <button
+            type="button"
+            onClick={onOpenHistory}
+            className="flex items-center gap-0.5 text-xs text-ink-3 hover:text-text cursor-pointer transition-colors"
+          >
+            <span>{t("minimal.home.allHistory")}</span>
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
         </div>
 
-        <div className="border-t border-b border-line py-3 px-1">
-          {latestEntry ? (
-            displayedText ? (
-              <p className="text-sm text-text leading-relaxed whitespace-pre-wrap line-clamp-4 select-text">
-                {displayedText}
-              </p>
-            ) : (
+        <div className="rounded-xl bg-surface border border-line divide-y divide-line">
+          {recentEntries.length === 0 ? (
+            <div className="px-4 py-5">
               <p className="text-xs text-ink-3">
-                {t("minimal.home.emptyTranscript")}
+                {t("minimal.home.noTranscriptYet")}
               </p>
-            )
+            </div>
           ) : (
-            <p className="text-xs text-ink-3">
-              {t("minimal.home.noTranscriptYet")}
-            </p>
+            recentEntries.map((entry, idx) => {
+              const isLatest = idx === 0;
+              const hasPostProcessed =
+                Boolean(entry.post_processed_text) &&
+                entry.post_processed_text !== entry.transcription_text;
+              const text =
+                isLatest && showOriginal
+                  ? entry.transcription_text
+                  : entry.post_processed_text || entry.transcription_text;
+              const isCopied = copiedId === entry.id;
+
+              return (
+                <div key={entry.id} className="px-4 py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-ink-3 tabular-nums">
+                      {formatDateTime(String(entry.timestamp), i18n.language)}
+                    </span>
+
+                    <div className="flex items-center gap-1.5">
+                      {isLatest && hasPostProcessed && (
+                        <button
+                          type="button"
+                          onClick={() => setShowOriginal((v) => !v)}
+                          className="px-2 py-0.5 rounded-md border border-line hover:bg-surface-control text-[11px] text-ink-2 hover:text-text cursor-pointer transition-colors"
+                        >
+                          {showOriginal
+                            ? t("minimal.home.viewPolished")
+                            : t("minimal.home.viewOriginal")}
+                        </button>
+                      )}
+                      {text && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(entry.id, text)}
+                          className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-line hover:bg-surface-control text-[11px] text-ink-2 hover:text-text cursor-pointer transition-colors"
+                        >
+                          {isCopied ? (
+                            <Check size={11} aria-hidden="true" />
+                          ) : (
+                            <Copy size={11} aria-hidden="true" />
+                          )}
+                          <span>
+                            {isCopied
+                              ? t("minimal.home.copied")
+                              : t("common.copy")}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {text ? (
+                    <p
+                      className={`text-[13px] text-text leading-relaxed whitespace-pre-wrap select-text ${
+                        isLatest ? "line-clamp-3" : "line-clamp-2 text-ink-2"
+                      }`}
+                    >
+                      {text}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-ink-3">
+                      {t("minimal.home.emptyTranscript")}
+                    </p>
+                  )}
+                </div>
+              );
+            })
           )}
         </div>
       </section>
