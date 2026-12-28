@@ -1649,7 +1649,7 @@ fn os_languages() -> &'static [String] {
 /// every other stamped type and `None` (at the call site) a binary the bundler
 /// did not stamp, such as a source, AUR or other distro build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(any(not(target_os = "linux"), feature = "tinyasr"), allow(dead_code))]
 enum BundleKind {
     AppImage,
     Deb,
@@ -1662,7 +1662,7 @@ enum BundleKind {
 /// the running AppImage. A build with no bundle type, or one whose tool is
 /// missing (the deb repacked for Arch), would only fail after a password
 /// prompt. Pure so it can be tested on any OS.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(any(not(target_os = "linux"), feature = "tinyasr"), allow(dead_code))]
 fn linux_self_update_possible(kind: Option<BundleKind>, has_tool: impl Fn(&str) -> bool) -> bool {
     match kind {
         Some(BundleKind::AppImage) => true,
@@ -1672,7 +1672,15 @@ fn linux_self_update_possible(kind: Option<BundleKind>, has_tool: impl Fn(&str) 
     }
 }
 
-#[cfg(target_os = "linux")]
+/// TinyASR GPL-3.0 builds are distributed separately from the default MIT
+/// updater channel (`latest.json`). Disabling self-update prevents the
+/// in-app updater from replacing a TinyASR GPL-3.0 install with the MIT build.
+#[cfg(feature = "tinyasr")]
+fn self_update_possible() -> bool {
+    false
+}
+
+#[cfg(all(target_os = "linux", not(feature = "tinyasr")))]
 fn self_update_possible() -> bool {
     use std::os::unix::fs::PermissionsExt;
     use tauri::utils::config::BundleType;
@@ -1697,7 +1705,7 @@ fn self_update_possible() -> bool {
     linux_self_update_possible(kind, has_tool)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(feature = "tinyasr")))]
 fn self_update_possible() -> bool {
     true
 }
@@ -2408,6 +2416,13 @@ mod tests {
         ));
         assert!(!linux_self_update_possible(Some(BundleKind::Other), all));
         assert!(!linux_self_update_possible(None, all));
+    }
+
+    #[cfg(feature = "tinyasr")]
+    #[test]
+    fn tinyasr_feature_disables_self_update() {
+        assert!(!self_update_possible());
+        assert!(update_checks_forced_disabled());
     }
 
     #[test]

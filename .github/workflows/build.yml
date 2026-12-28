@@ -47,6 +47,10 @@ on:
         required: false
         type: boolean
         default: false
+      include-updater-json:
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -453,8 +457,10 @@ jobs:
         shell: bash
         run: |
           args="${{ inputs.build-args }}"
-          if [ -z "${{ inputs.release-id }}" ]; then
-            args="${args} --config src-tauri/tauri.no-updater.conf.json"
+          if [ -z "${{ inputs.release-id }}" ] || [ "${{ inputs.include-updater-json }}" != "true" ]; then
+            if [[ "$args" != *"tauri.no-updater.conf.json"* ]] && [[ "$args" != *"tauri.tinyasr-gpl.conf.json"* ]]; then
+              args="${args} --config src-tauri/tauri.no-updater.conf.json"
+            fi
           fi
           echo "args=${args}" >> "$GITHUB_OUTPUT"
 
@@ -463,10 +469,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signed updater artifacts (.sig + latest.json) are generated on release builds
-          # when TAURI_SIGNING_PRIVATE_KEY is provided; non-release CI/PR builds disable
-          # createUpdaterArtifacts via --config so fork PRs without signing secrets still build.
-          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release-id != '' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release-id != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+          # when TAURI_SIGNING_PRIVATE_KEY is provided and include-updater-json is true;
+          # non-release CI/PR builds and alternative license variants disable
+          # createUpdaterArtifacts via --config so they never overwrite latest.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release-id != '' && inputs.include-updater-json && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release-id != '' && inputs.include-updater-json && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # Optional OTLP trace reporting credentials for release packages (empty on fork/PR builds).
           PONY_OTEL_BUILD_TOKEN: ${{ inputs.release-id != '' && secrets.PONY_OTEL_BUILD_TOKEN || '' }}
           PONY_OTEL_BUILD_ENDPOINT: ${{ inputs.release-id != '' && secrets.PONY_OTEL_BUILD_ENDPOINT || '' }}
@@ -486,7 +493,7 @@ jobs:
           releaseName: ${{ inputs.release-id && format('v{0}', steps.get-version.outputs.version) || '' }}
           releaseId: ${{ inputs.release-id }}
           assetNamePattern: ${{ steps.patch-release-name.outputs.platform }}
-          includeUpdaterJson: ${{ inputs.release-id != '' }}
+          includeUpdaterJson: ${{ inputs.release-id != '' && inputs.include-updater-json }}
           args: ${{ steps.resolve-build-args.outputs.args }}
 
       - name: Show sccache stats
