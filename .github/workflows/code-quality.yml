@@ -101,3 +101,6 @@ jobs:
 
       - name: Build frontend (tsc type-check + vite build)
         run: bun run build
+
+      - name: Check frontend bundle size budget
+        run: bun run check:bundle-budget

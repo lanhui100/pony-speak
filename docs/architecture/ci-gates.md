@@ -367,3 +367,38 @@ actionlint -no-color .github/workflows/*.yml
 # 涉及前端交互/E2E 时：
 bun run test:playwright
 ```
+
+---
+
+## 8. 三层门禁与流水线升级契约（2026-12 迭代真值）
+
+> 本节记录 P0–P2 流水线升级后相对第 1–7 节的新增与修订真值；三项分支保护必需检查名（`code-quality`、`rust-tests`、`playwright`）及第 4 节 `release.yml` 发布门禁契约保持完全兼容、零破坏。
+
+### 8.1 本地双层增量门禁（L0-a / L0-b）
+
+- **安装入口**：`bun run hooks:install`（执行 `node scripts/install-hooks.mjs`，配置 `core.hooksPath = .githooks`）。开发者可选启用，逃生舱为 `--no-verify` 或 `PONY_SKIP_HOOKS=1`。
+- **L0-a `.githooks/pre-commit`（目标 1–5s，严格增量）**：
+  - 仅检查暂存文件（`git diff --cached`），并内置部分暂存漂移拦截（`PONY_ALLOW_PARTIAL_STAGE=1` 可显式放行）。
+  - 按路径增量路由：Prettier、ESLint（`src/*.ts(x)`）、`rustfmt --edition 2021 --check`（`src-tauri/*.rs`）、版本同步、翻译校验、`color-mix()` 校验与本地 `actionlint`（如已安装）。
+- **L0-b `.githooks/pre-push`（目标 10–60s，变更面增量）**：
+  - 严格解析 Git `pre-push` stdin `<local_ref> <local_oid> <remote_ref> <remote_oid>` 元组（远端删除分支直接跳过）。
+  - 仅文档变更秒级放行；前端变更跑 `test:frontend` + `tsc --noEmit`；Rust 变更跑 `cargo fmt --check` + `cargo check --tests`（设置 `PONY_PREPUSH_CLIPPY=1` 可切 Clippy）。
+- **L0 `bun run verify` 更新顺序**：
+  `check:versions` → `check:translations` → `check:color-fallbacks` → `check:model-languages` → `check:catalog` → `test:frontend`（自动发现全部 `src/**/*.test.ts`）→ `test:ci-scope` → `lint` → `check:workflows` → `format:check:frontend` → `format:check:backend` → `build` → `check:bundle-budget`。
+
+### 8.2 PR 变更面路由与 Windows 编译门禁（L1）
+
+- **Fail-safe 路由真值**：`scripts/ci-scope.mjs`（附自测 `scripts/ci-scope.test.mjs`，已接入 `code-quality` 与 `verify`）。
+  - `pull_request` 事件使用 `git diff --name-only -z --no-renames <base>...<head>` 判定变更面；任何 git 异常、缺 SHA 或解析错误一律 fail-closed 回退全量。
+  - `push`（含 `push: main`）与 `workflow_dispatch` **始终全量**，确保 `release.yml` P8 在主干提交上核验的三项必需检查为真全量绿灯。
+- **`code-quality.yml`（必需检查 `code-quality`）**：新增 `runner.arch` 隔离的 Bun 缓存与 `ACTIONLINT_VERSION` 统一缓存；由单测 `test:keyboard` 升级为自动发现全量 `test:frontend` + `test:ci-scope`；在 `bun run build` 后新增确定性零抖动 `bun run check:bundle-budget`。
+- **`test.yml`（必需检查 `rust-tests` + 并行 `rust-windows-check`）**：
+  - `rust-tests` 保持同名必需检查且无顶层 `paths:` 过滤；PR 非 Rust 改动秒级跳过；命中 Rust 改动时将 `cargo fmt -- --check` 前置到 `apt-get` 与 `rust-cache` 之前实现 ~15s fail-fast，测试切换为 `cargo-nextest`（并行执行）+ `cargo test --doc`，并新增旁路 `cargo clippy --all-targets -- -D warnings`（`continue-on-error: true`，待确认零告警后转强阻断）。
+  - 新增并行 job `rust-windows-check`（`windows-latest`，受 `ci-scope` 路由控制），在 PR/主干阶段执行 `cargo check --tests`，提前拦截 `src-tauri/src/` 中 Windows 条件编译破坏。
+- **`playwright.yml`（必需检查 `playwright`）**：保持同名必需检查且无顶层 `paths:` 过滤；新增 `ci-scope` 路由（PR 非前端改动秒级跳过，`push: main` 始终全量），并补齐 Bun 与 `~/.cache/ms-playwright` 缓存。
+- **`build.yml`**：统一为 `bun install --frozen-lockfile`（`!inputs.no-cache` 时启用 Bun 缓存，`release` 与 `nightly` 跳过），并在 Windows 构建尾部新增安装包体积审计（写入 `$GITHUB_STEP_SUMMARY` 并设 150 MB 异常膨胀硬上限）。
+
+### 8.3 确定性性能防回退与 L4 夜间全量回归
+
+- **PR 确定性硬门禁（零抖动）**：`scripts/check-bundle-budget.mjs` 校验 `dist/assets/` 的 gzip 体积上限（`Total JS <= 880 KB`、`Total CSS <= 35 KB`、`main-*.js <= 260 KB`、`main-*.css <= 30 KB`、`overlay-*.js <= 15 KB`、`overlay-*.css <= 10 KB`）。
+- **L4 夜间全量回归（`.github/workflows/nightly-regression.yml`）**：每日 `03:30 UTC` + 手动触发，`concurrency.group = nightly-regression`（不取消），顶层仅 `contents: read`（不透传任何发布 secrets）；并行执行无缓存全量前端+Playwright、`ubuntu-24.04` 无缓存 Rust `nextest` + `doc` + 旁路 `clippy` + 旁路 `cargo-audit`，以及 `windows-latest` 无缓存完整构建与安装器体积审计。

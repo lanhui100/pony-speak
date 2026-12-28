@@ -795,6 +795,47 @@ jobs:
             Remove-Item -Recurse -Force $installDir
           }
 
+      - name: Report Windows installer sizes and enforce sanity ceiling
+        if: contains(inputs.platform, 'windows')
+        shell: pwsh
+        env:
+          BUILD_PROFILE: ${{ steps.build-profile.outputs.profile }}
+          BUILD_TARGET: ${{ inputs.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $profile = $env:BUILD_PROFILE
+          $target = $env:BUILD_TARGET
+          $base = "src-tauri/target"
+          if ($target -and $target -ne "x86_64-pc-windows-msvc") {
+            $bundleBase = Join-Path $base (Join-Path $target (Join-Path $profile "bundle"))
+          } else {
+            $bundleBase = Join-Path $base (Join-Path $profile "bundle")
+          }
+          $maxBytes = 150MB
+          $summary = @("### Windows Installer Size Audit", "", "| Artifact | Size (MB) | Ceiling (MB) | Status |", "| --- | ---: | ---: | :---: |")
+          $installers = @(
+            Get-ChildItem (Join-Path $bundleBase "nsis") -Filter "*.exe" -ErrorAction SilentlyContinue
+            Get-ChildItem (Join-Path $bundleBase "msi") -Filter "*.msi" -ErrorAction SilentlyContinue
+          ) | Where-Object { $_ }
+          if (-not $installers -or $installers.Count -eq 0) {
+            throw "No Windows installers (.exe/.msi) found under $bundleBase for size audit"
+          }
+          $failed = $false
+          foreach ($f in $installers) {
+            $mb = [math]::Round($f.Length / 1MB, 2)
+            $ok = $f.Length -le $maxBytes
+            $status = if ($ok) { "PASS" } else { "FAIL" }
+            if (-not $ok) { $failed = $true }
+            Write-Host "[$status] $($f.Name): $mb MB (ceiling: 150 MB)"
+            $summary += "| $($f.Name) | $mb | 150 | $status |"
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $summary -join "`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          }
+          if ($failed) {
+            throw "Windows installer exceeded 150 MB sanity ceiling"
+          }
+
       - name: Upload artifacts (Windows)
         if: inputs.upload-artifacts && contains(inputs.platform, 'windows')
         uses: actions/upload-artifact@v7
