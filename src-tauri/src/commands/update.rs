@@ -31,21 +31,32 @@ impl FetchFailure {
     }
 }
 
-fn manifest_endpoint(app: &AppHandle) -> Result<String, FetchFailure> {
-    app.config()
+fn manifest_endpoints(app: &AppHandle) -> Result<Vec<String>, FetchFailure> {
+    let endpoints = app
+        .config()
         .plugins
         .0
         .get("updater")
         .and_then(|updater| updater.get("endpoints"))
         .and_then(|endpoints| endpoints.as_array())
-        .and_then(|endpoints| endpoints.first())
-        .and_then(|endpoint| endpoint.as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| FetchFailure {
+        .map(|endpoints| {
+            endpoints
+                .iter()
+                .filter_map(|endpoint| endpoint.as_str())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    if endpoints.is_empty() {
+        return Err(FetchFailure {
             code: "malformed",
             detail: "updater endpoint is not configured".to_string(),
             retryable: false,
-        })
+        });
+    }
+
+    Ok(endpoints)
 }
 
 fn classify_status(status: reqwest::StatusCode) -> FetchFailure {
@@ -96,7 +107,8 @@ async fn fetch_once(client: &reqwest::Client, url: &str) -> Result<String, Fetch
     response.text().await.map_err(classify_send_error)
 }
 
-/// Fetch the raw updater manifest (`latest.json`) from the configured endpoint.
+/// Fetch the raw updater manifest (`latest.json`), trying the configured
+/// endpoints in order (mirror first, release host as fallback).
 ///
 /// The body is returned unparsed; the frontend validates it as untrusted input.
 /// Errors use the `code: detail` shape, where `code` is one of `unpublished`,
@@ -104,7 +116,7 @@ async fn fetch_once(client: &reqwest::Client, url: &str) -> Result<String, Fetch
 #[tauri::command]
 #[specta::specta]
 pub async fn fetch_latest_release_manifest(app: AppHandle) -> Result<String, String> {
-    let url = manifest_endpoint(&app).map_err(FetchFailure::into_message)?;
+    let endpoints = manifest_endpoints(&app).map_err(FetchFailure::into_message)?;
     let client = reqwest::Client::builder()
         .connect_timeout(REQUEST_TIMEOUT)
         .timeout(REQUEST_TIMEOUT)
@@ -118,9 +130,31 @@ pub async fn fetch_latest_release_manifest(app: AppHandle) -> Result<String, Str
             .into_message()
         })?;
 
+    let mut last_failure = None;
+    for url in &endpoints {
+        match fetch_with_retry(&client, url).await {
+            Ok(body) => return Ok(body),
+            Err(failure) => {
+                log::debug!(
+                    "update manifest endpoint {} failed ({})",
+                    url,
+                    failure.detail
+                );
+                last_failure = Some(failure);
+            }
+        }
+    }
+
+    Err(match last_failure {
+        Some(failure) => failure.into_message(),
+        None => "malformed: updater endpoint is not configured".to_string(),
+    })
+}
+
+async fn fetch_with_retry(client: &reqwest::Client, url: &str) -> Result<String, FetchFailure> {
     let mut attempt = 1;
     loop {
-        match fetch_once(&client, &url).await {
+        match fetch_once(client, url).await {
             Ok(body) => return Ok(body),
             Err(failure) if failure.retryable && attempt < MAX_ATTEMPTS => {
                 let delay = RETRY_DELAY * attempt;
@@ -133,7 +167,7 @@ pub async fn fetch_latest_release_manifest(app: AppHandle) -> Result<String, Str
                 tokio::time::sleep(delay).await;
                 attempt += 1;
             }
-            Err(failure) => return Err(failure.into_message()),
+            Err(failure) => return Err(failure),
         }
     }
 }

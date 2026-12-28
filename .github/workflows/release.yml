@@ -92,15 +92,19 @@ jobs:
       - name: Assert tag matches declared version (package.json, tauri.conf.json, Cargo.toml, Cargo.lock)
         run: node scripts/check-version-sync.mjs --tag "$PONY_RELEASE_TAG"
 
-      - name: Verify updater signing secrets present (hard fail)
+      - name: Verify updater signing and mirror secrets present (hard fail)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          MINIO_S3_ACCESS_KEY: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          MINIO_S3_SECRET_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
         run: |
           set -euo pipefail
           [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY is required for signed auto-updates"; exit 1; }
           [ -n "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ] || { echo "::error::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is required for signed auto-updates"; exit 1; }
-          echo "updater signing secrets verified"
+          [ -n "$MINIO_S3_ACCESS_KEY" ] || { echo "::error::MINIO_S3_ACCESS_KEY is required to mirror updates to MinIO"; exit 1; }
+          [ -n "$MINIO_S3_SECRET_KEY" ] || { echo "::error::MINIO_S3_SECRET_KEY is required to mirror updates to MinIO"; exit 1; }
+          echo "updater signing and mirror secrets verified"
 
       - name: Assert tag has no published release (draft reuse allowed)
         env:
@@ -475,6 +479,54 @@ jobs:
             echo "platform ${platform}: url=${url_name} signature verified against ${url_name}.sig"
           done <<< "$(jq -r '(.platforms // {}) | keys_unsorted[]' "${workdir}/latest.json")"
           echo "assets verified for ${PONY_RELEASE_TAG}: ${exe}, ${msi}, signatures, latest.json"
+
+      - name: Mirror release assets and manifest to MinIO
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release-id }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.MINIO_S3_ACCESS_KEY }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.MINIO_S3_SECRET_KEY }}
+          AWS_DEFAULT_REGION: us-east-1
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          MIRROR_ENDPOINT: https://s3.ponyjob.top
+          MIRROR_BUCKET: pony-speak
+          MIRROR_URL_PREFIX: https://s3.ponyjob.top/pony-speak/
+        run: |
+          set -euo pipefail
+          ver="${PONY_RELEASE_TAG#v}"
+          exe="Pony_Speak_${ver}_x64-setup.exe"
+          msi="Pony_Speak_${ver}_x64.msi"
+          workdir="$(mktemp -d)"
+          rows="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" --paginate \
+            --jq '.[] | [.name, (.id | tostring)] | @tsv')"
+          for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig" "latest.json"; do
+            id="$(awk -F '\t' -v n="$name" '$1 == n { print $2; exit }' <<< "$rows")"
+            gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${id}" > "${workdir}/${name}"
+          done
+          node -e '
+            const fs = require("fs");
+            const [p, base] = process.argv.slice(1);
+            const m = JSON.parse(fs.readFileSync(p, "utf8"));
+            for (const plat of Object.values(m.platforms ?? {})) {
+              if (plat.url) plat.url = base + plat.url.split("/").pop();
+            }
+            fs.writeFileSync(p, JSON.stringify(m));
+          ' "${workdir}/latest.json" "$MIRROR_URL_PREFIX"
+          upload() {
+            aws --endpoint-url "$MIRROR_ENDPOINT" s3 cp "$1" "s3://${MIRROR_BUCKET}/$2" \
+              --only-show-errors --content-type "$3" --cache-control "$4"
+          }
+          for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig"; do
+            upload "${workdir}/${name}" "$name" application/octet-stream "public, max-age=31536000, immutable"
+          done
+          upload "${workdir}/latest.json" latest.json application/json "public, max-age=0, must-revalidate"
+          curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/mirror-latest.json"
+          if [ "$(jq -r '.version // empty' "${workdir}/mirror-latest.json")" != "$ver" ]; then
+            echo "::error::mirror latest.json version mismatch for ${PONY_RELEASE_TAG}"
+            exit 1
+          fi
+          echo "mirror synced: ${MIRROR_URL_PREFIX}latest.json (${ver})"
 
       - name: Publish draft as latest
         env:

@@ -90,4 +90,65 @@ assert.strictEqual(
   PORTABLE_RELEASES_URL,
 );
 
+const MIRROR_SETUP =
+  "https://s3.ponyjob.top/pony-speak/Pony_Speak_0.9.5_x64-setup.exe";
+
+// mirror-hosted NSIS asset is accepted
+assert.equal(
+  resolvePortableInstallerUrl(
+    {
+      platforms: {
+        "windows-x86_64-nsis": { url: MIRROR_SETUP, signature: "…" },
+      },
+    },
+    "windows",
+    "x86_64",
+  ),
+  MIRROR_SETUP,
+);
+
+// mirror must be https and stay inside the bucket prefix
+assert.strictEqual(
+  resolvePortableInstallerUrl(
+    {
+      platforms: {
+        "windows-x86_64-nsis": {
+          url: "http://s3.ponyjob.top/pony-speak/setup.exe",
+        },
+      },
+    },
+    "windows",
+    "x86_64",
+  ),
+  PORTABLE_RELEASES_URL,
+);
+assert.strictEqual(
+  resolvePortableInstallerUrl(
+    {
+      platforms: {
+        "windows-x86_64-nsis": {
+          url: "https://s3.ponyjob.top.attacker.example/pony-speak/setup.exe",
+        },
+      },
+    },
+    "windows",
+    "x86_64",
+  ),
+  PORTABLE_RELEASES_URL,
+);
+assert.strictEqual(
+  resolvePortableInstallerUrl(
+    {
+      platforms: {
+        "windows-x86_64-nsis": {
+          url: "https://s3.ponyjob.top/other-bucket/setup.exe",
+        },
+      },
+    },
+    "windows",
+    "x86_64",
+  ),
+  PORTABLE_RELEASES_URL,
+);
+
 console.log("portableInstaller: all assertions passed");

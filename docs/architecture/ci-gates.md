@@ -200,6 +200,8 @@
 | R7   | 对 `.platforms` 中**每一个**平台条目分别校验：① `signature` 非空；② `url` 以 `https://github.com/<repo>/releases/download/v<ver>/` 开头；③ `url` 的文件名（basename）必须是上述 `.exe` 或 `.msi` 安装器之一；④ 下载对应 `<basename>.sig` 资产非空，且其去除换行并 trim 后的签名文本与 `latest.json` 中该平台 `signature`（trim 后）严格相等。兼容 Tauri 真实三键（`windows-x86_64` / `windows-x86_64-msi` / `windows-x86_64-nsis`） | 任一平台条目缺签名、URL 前缀/文件名非法、对应 `.sig` 缺失/为空或签名不匹配失败；不要求平台键“恰好一个” |
 | R8   | 仅当 R1–R7 全部通过后，执行一次原子 PATCH：`draft=false`、`prerelease=false`、`make_latest=true`                                                                                                                                                                                                                                                                                                                                    | 任一校验失败不得进入公开步骤                                                                           |
 
+**MinIO 更新镜像（公共源）：** R1–R7 通过后、R8 公开前，`publish-release` 会把 `latest.json` 与两个安装器及其 `.sig` 同步到 MinIO 桶 `pony-speak`（公网 `https://s3.ponyjob.top/pony-speak/`），并把镜像清单里各平台 `url` 改写为镜像地址（签名保持不变）；同步后回读公网 `latest.json` 校验 `version`。镜像步骤失败即阻断公开（`MINIO_S3_ACCESS_KEY` / `MINIO_S3_SECRET_KEY` 在 preflight 硬校验）。先同步镜像再公开是必须的：客户端 `endpoints` 以镜像为先、GitHub 兜底，镜像若滞后于 GitHub，Tauri 更新器会在第一个可解析的清单处终止，不会回退到 GitHub。
+
 **平台边界（与 `release.yml` 顶部注释一致）：** 当前 R2 只期望 Windows x64 的 `-setup.exe` / `.msi` 及其 `.sig` 与 `latest.json`，R6/R7 要求包含 `windows-x86_64` 且逐平台 URL 文件名必须落在上述安装器集合。恢复 `build.yml` / `release.yml` 中注释保留的 macOS/Linux/Windows ARM64 矩阵前，必须先同步扩展 `publish-release` 的资产命名与 `.platforms` 校验；否则其它平台资产/平台键会被严格校验拒绝。
 
 ### 4.6 发布后核验（同一 `publish-release` job 的后续步骤）
