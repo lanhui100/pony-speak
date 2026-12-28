@@ -23,8 +23,9 @@ const SAMPLE_RATE: usize = 16_000;
 pub const PRE_STREAM_STAGE1_SAMPLES: usize = (SAMPLE_RATE * 7) / 10;
 /// Stage 2 trigger length: 2.0 s of 16 kHz speech for gray-zone confirmation.
 pub const PRE_STREAM_STAGE2_SAMPLES: usize = SAMPLE_RATE * 2;
-/// Margin below `low_threshold` defining the Stage 1 gray zone.
-const STAGE1_GRAY_MARGIN: f32 = 0.10;
+/// Margin below `low_threshold` defining the Stage 1 gray zone (widened for 0.7s Stage 1
+/// so borderline short clips defer to 2.0s Stage 2 rather than falsely rejecting).
+const STAGE1_GRAY_MARGIN: f32 = 0.15;
 const STAGE1_MIN_GRAY_FLOOR: f32 = 0.25;
 /// Small tolerance below `high_threshold` at Stage 2 (2.0s vs 3.0s post-stop).
 const STAGE2_HANDS_FREE_MARGIN: f32 = 0.05;

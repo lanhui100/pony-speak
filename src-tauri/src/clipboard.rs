@@ -141,7 +141,7 @@ fn paste_via_clipboard(
             #[cfg(target_os = "linux")]
             let modifier_hold_ms: u64 = 100;
             #[cfg(not(target_os = "linux"))]
-            let modifier_hold_ms: u64 = 30;
+            let modifier_hold_ms: u64 = 60;
             with_enigo(app_handle, move |enigo| match paste_method {
                 PasteMethod::CtrlV => input::send_paste_ctrl_v(enigo, modifier_hold_ms),
                 PasteMethod::CtrlShiftV => input::send_paste_ctrl_shift_v(enigo, modifier_hold_ms),

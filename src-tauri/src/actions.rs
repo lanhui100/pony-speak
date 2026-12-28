@@ -568,8 +568,9 @@ fn passes_polish_length_guard(draft: &str, output: &str, has_selected_text: bool
         return true;
     }
     let output_chars = output_trimmed.chars().count();
-    // Reject >55% shrinkage (likely dropped clauses) or >2x expansion (likely hallucination).
-    output_chars * 100 >= draft_chars * 45 && output_chars <= draft_chars * 2
+    // Reject >70% shrinkage (likely severe truncation) or >2x expansion (likely hallucination),
+    // while allowing legitimate filler/self-correction cleanup (~35-50% retention).
+    output_chars * 100 >= draft_chars * 30 && output_chars <= draft_chars * 2
 }
 
 const CUSTOM_WORDS_PLACEHOLDER: &str = "${custom_words}";
@@ -1166,10 +1167,11 @@ async fn post_process_transcription_with_telemetry(
         )
     };
 
-    // Keep system_prompt byte-identical across turns whenever context features
+    // Keep system_prompt byte-identical across cloud turns whenever context features
     // are enabled so server-side prefix caching is not invalidated when a single
-    // utterance lacks desktop/session context.
+    // utterance lacks desktop/session context (skip on on-device Apple Intelligence).
     if context_features_enabled
+        && !is_apple_intelligence
         && !system_prompt.ends_with(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES)
     {
         system_prompt.push_str(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES);
@@ -2883,7 +2885,13 @@ mod tests {
             "今天下午我们开会讨论一下项目的进度安排和风险。",
             false
         ));
-        // >55% truncation is rejected when no text is selected
+        // Legitimate filler/self-correction cleanup (~36% retention) passes
+        assert!(super::passes_polish_length_guard(
+            "嗯那个就是说我们今天，呃，算了，明天下午三点开会",
+            "明天下午三点开会。",
+            false
+        ));
+        // >70% severe truncation is rejected when no text is selected
         assert!(!super::passes_polish_length_guard(
             "今天下午我们开会讨论一下项目的进度安排和风险问题需要尽快解决",
             "今天开会。",

@@ -134,8 +134,11 @@ pub fn should_skip_context(window: &ActiveWindowContext, excluded_apps: &[String
 
     if let Some(title) = window.window_title.as_deref() {
         let lower = title.trim().to_ascii_lowercase();
+        // Use raw `category()` (app-level) rather than `polish_category()`, because
+        // `polish_category()` reclassifies browser tabs like "Sign in to GitHub - Chrome"
+        // or "Log in to Gmail - Chrome" into Ide/Email/Chat and would bypass auth blocking.
         let check_auth_markers = matches!(
-            window.polish_category(),
+            window.category(),
             crate::active_app::ActiveAppCategory::Browser
                 | crate::active_app::ActiveAppCategory::Other
         );
@@ -358,6 +361,22 @@ mod tests {
             window_handle: Some(5),
         };
         assert!(!should_skip_context(&ide_login_file, &excluded));
+
+        // Browser tabs for GitHub/Feishu/Gmail login MUST still be blocked even though
+        // `polish_category()` would reclassify them as Ide/Chat/Email.
+        let chrome_github_login = ActiveWindowContext {
+            app_name: Some("Chrome".to_string()),
+            window_title: Some("Sign in to GitHub - Google Chrome".to_string()),
+            window_handle: Some(6),
+        };
+        assert!(should_skip_context(&chrome_github_login, &excluded));
+
+        let chrome_feishu_login = ActiveWindowContext {
+            app_name: Some("Google Chrome".to_string()),
+            window_title: Some("飞书登录 - Google Chrome".to_string()),
+            window_handle: Some(7),
+        };
+        assert!(should_skip_context(&chrome_feishu_login, &excluded));
     }
 
     #[test]

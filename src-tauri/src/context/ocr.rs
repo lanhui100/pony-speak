@@ -324,10 +324,16 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
         }
     }
 
-    // Prioritize technical ASCII identifiers ahead of general CJK runs so
-    // code symbols/product names are not crowded out by MAX_OCR_TERMS.
-    ascii_candidates.extend(cjk_candidates);
-    Some(sanitize_vocabulary_terms(&ascii_candidates, MAX_OCR_TERMS))
+    // Prioritize technical ASCII identifiers while reserving up to 6 slots for
+    // CJK terms when both scripts appear on screen, preventing ASCII UI labels
+    // from starving Chinese domain terms under MAX_OCR_TERMS.
+    const RESERVED_CJK_SLOTS: usize = 6;
+    let cjk_reserve = cjk_candidates.len().min(RESERVED_CJK_SLOTS);
+    let ascii_cap = MAX_OCR_TERMS.saturating_sub(cjk_reserve);
+    let mut merged = Vec::with_capacity(MAX_OCR_TERMS);
+    merged.extend(ascii_candidates.into_iter().take(ascii_cap));
+    merged.extend(cjk_candidates);
+    Some(sanitize_vocabulary_terms(&merged, MAX_OCR_TERMS))
 }
 
 /// Zero-dependency RFC 4648 standard base64 encoder (used for optional L3
