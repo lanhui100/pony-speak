@@ -25,6 +25,8 @@
 
 mod protocol;
 mod supervisor;
+#[cfg(feature = "tinyasr")]
+pub(crate) mod tinyasr_backend;
 mod worker;
 
 pub use protocol::{DeviceInfo, DeviceSelector, LoadedInfo};
@@ -50,4 +52,13 @@ pub fn is_worker_invocation() -> bool {
 /// Run the worker until the parent closes its stdin. Returns the exit code.
 pub fn run_worker() -> i32 {
     worker::run()
+}
+
+/// Whether `path` points to a TinyASR model file (`.tzf` or `.tzf.gz`).
+pub fn is_tinyasr_path(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".tzf") || lower.ends_with(".tzf.gz")
 }

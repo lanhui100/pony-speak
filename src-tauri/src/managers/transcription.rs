@@ -635,6 +635,7 @@ impl TranscriptionManager {
                 path: model_path.clone(),
                 backend,
                 device,
+                vad_path: None,
             })
             .map_err(|e| {
                 // The worker's error already says it failed to load.

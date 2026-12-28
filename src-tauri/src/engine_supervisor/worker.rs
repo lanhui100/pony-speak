@@ -23,6 +23,21 @@ use transcribe_cpp::{
 /// native output (e.g. a `GGML_ASSERT` message right before an abort).
 pub(super) const LOG_LINE_PREFIX: &str = "\u{1}";
 
+#[cfg(feature = "tinyasr")]
+use super::tinyasr_backend::{TinyAsrSession, TinyAsrStream};
+
+enum WorkerSession {
+    TranscribeCpp(Session),
+    #[cfg(feature = "tinyasr")]
+    TinyAsr(TinyAsrSession),
+}
+
+enum WorkerStream<'a> {
+    TranscribeCpp(Stream<'a>),
+    #[cfg(feature = "tinyasr")]
+    TinyAsr(TinyAsrStream<'a>),
+}
+
 /// A request as handed from the stdin reader to the main loop.
 struct Incoming {
     request: Request,
@@ -79,7 +94,7 @@ pub fn run() -> i32 {
     );
 
     let mut output = protocol_out;
-    let mut session: Option<(Session, LoadedInfo)> = None;
+    let mut session: Option<(WorkerSession, LoadedInfo)> = None;
 
     while let Ok(Incoming { request, pcm }) = requests.recv() {
         let finished_run = matches!(request, Request::Run { .. });
@@ -100,10 +115,11 @@ pub fn run() -> i32 {
                 path,
                 backend,
                 device,
+                vad_path,
             } => {
                 // Free any previous model first to avoid holding two at once.
                 session = None;
-                match load(&path, backend, device) {
+                match load(&path, backend, device, vad_path.as_deref()) {
                     Ok(loaded) => {
                         let info = loaded.1.clone();
                         session = Some(loaded);
@@ -117,30 +133,50 @@ pub fn run() -> i32 {
                     if inject_fault("run", info.on_gpu) {
                         injected_backend_error()
                     } else {
-                        match session.run(&pcm, &options) {
-                            Ok(transcript) => Response::Transcript(transcript),
-                            Err(e) => run_error(e),
+                        match session {
+                            WorkerSession::TranscribeCpp(s) => match s.run(&pcm, &options) {
+                                Ok(transcript) => Response::Transcript(transcript),
+                                Err(e) => run_error(e),
+                            },
+                            #[cfg(feature = "tinyasr")]
+                            WorkerSession::TinyAsr(s) => match s.run(&pcm, &options) {
+                                Ok(transcript) => Response::Transcript(transcript),
+                                Err(e) => Response::Error(e),
+                            },
                         }
                     }
                 }
                 None => not_loaded(),
             },
             Request::StreamBegin { run, stream } => match session.as_mut() {
-                Some((session, info)) => match session.stream(&run, &stream) {
-                    Ok(stream) => {
-                        if write_message(&mut output, &Response::Ok, None).is_err() {
-                            return 1;
+                Some((session, info)) => {
+                    let started: Result<WorkerStream<'_>, Response> = match session {
+                        WorkerSession::TranscribeCpp(s) => s
+                            .stream(&run, &stream)
+                            .map(WorkerStream::TranscribeCpp)
+                            .map_err(run_error),
+                        #[cfg(feature = "tinyasr")]
+                        WorkerSession::TinyAsr(s) => s
+                            .stream(&run)
+                            .map(WorkerStream::TinyAsr)
+                            .map_err(Response::Error),
+                    };
+                    match started {
+                        Ok(stream) => {
+                            if write_message(&mut output, &Response::Ok, None).is_err() {
+                                return 1;
+                            }
+                            let on_gpu = info.on_gpu;
+                            if let Err(e) = serve_stream(stream, &requests, &mut output, on_gpu) {
+                                error!("Protocol write failed during stream: {}", e);
+                                return 1;
+                            }
+                            crate::memory::trim_freed_memory();
+                            continue;
                         }
-                        let on_gpu = info.on_gpu;
-                        if let Err(e) = serve_stream(stream, &requests, &mut output, on_gpu) {
-                            error!("Protocol write failed during stream: {}", e);
-                            return 1;
-                        }
-                        crate::memory::trim_freed_memory();
-                        continue;
+                        Err(err_resp) => err_resp,
                     }
-                    Err(e) => run_error(e),
-                },
+                }
                 None => not_loaded(),
             },
             Request::Feed | Request::Finalize { .. } | Request::StreamReset => {
@@ -193,7 +229,7 @@ fn exit_now(code: i32) -> ! {
 
 /// Serve requests against an active stream until it is finalized or reset.
 fn serve_stream(
-    mut stream: Stream<'_>,
+    mut stream: WorkerStream<'_>,
     requests: &mpsc::Receiver<Incoming>,
     output: &mut impl Write,
     on_gpu: bool,
@@ -205,13 +241,20 @@ fn serve_stream(
                     write_message(output, &injected_backend_error(), None)?;
                     continue;
                 }
-                match stream.feed(&pcm) {
-                    Ok(update) => {
-                        let text = (update.committed_changed || update.tentative_changed)
-                            .then(|| stream.text());
+                match &mut stream {
+                    WorkerStream::TranscribeCpp(s) => match s.feed(&pcm) {
+                        Ok(update) => {
+                            let text = (update.committed_changed || update.tentative_changed)
+                                .then(|| s.text());
+                            (Response::Fed { update, text }, false)
+                        }
+                        Err(e) => (run_error(e), false),
+                    },
+                    #[cfg(feature = "tinyasr")]
+                    WorkerStream::TinyAsr(s) => {
+                        let (update, text) = s.feed(&pcm);
                         (Response::Fed { update, text }, false)
                     }
-                    Err(e) => (run_error(e), false),
                 }
             }
             Request::Finalize { want_language } => {
@@ -219,14 +262,30 @@ fn serve_stream(
                     write_message(output, &injected_backend_error(), None)?;
                     break;
                 }
-                match stream.finalize() {
-                    Ok(update) => {
-                        let language = if want_language {
-                            stream.snapshot().language
-                        } else {
-                            None
-                        };
-                        let text = stream.text();
+                match &mut stream {
+                    WorkerStream::TranscribeCpp(s) => match s.finalize() {
+                        Ok(update) => {
+                            let language = if want_language {
+                                s.snapshot().language
+                            } else {
+                                None
+                            };
+                            let text = s.text();
+                            (
+                                Response::Finalized {
+                                    update,
+                                    text,
+                                    language,
+                                },
+                                true,
+                            )
+                        }
+                        // Finalize ends the stream even when it fails.
+                        Err(e) => (run_error(e), true),
+                    },
+                    #[cfg(feature = "tinyasr")]
+                    WorkerStream::TinyAsr(s) => {
+                        let (update, text, language) = s.finalize(want_language);
                         (
                             Response::Finalized {
                                 update,
@@ -236,12 +295,16 @@ fn serve_stream(
                             true,
                         )
                     }
-                    // Finalize ends the stream even when it fails.
-                    Err(e) => (run_error(e), true),
                 }
             }
             Request::StreamReset => {
-                stream.reset();
+                match &mut stream {
+                    WorkerStream::TranscribeCpp(s) => s.reset(),
+                    #[cfg(feature = "tinyasr")]
+                    WorkerStream::TinyAsr(_) => {
+                        // Dropping `stream` on loop exit resets session state.
+                    }
+                }
                 (Response::Ok, true)
             }
             _ => (
@@ -281,7 +344,24 @@ fn load(
     path: &Path,
     backend: Backend,
     selector: DeviceSelector,
-) -> Result<(Session, LoadedInfo), String> {
+    vad_path: Option<&Path>,
+) -> Result<(WorkerSession, LoadedInfo), String> {
+    if super::is_tinyasr_path(path) {
+        #[cfg(feature = "tinyasr")]
+        {
+            let (session, info) = TinyAsrSession::load(path, vad_path)?;
+            return Ok((WorkerSession::TinyAsr(session), info));
+        }
+        #[cfg(not(feature = "tinyasr"))]
+        {
+            let _ = vad_path;
+            return Err(
+                "This build of Pony Speak does not include TinyASR support (rebuild with --features tinyasr)"
+                    .to_string(),
+            );
+        }
+    }
+    let _ = vad_path;
     let device = match selector {
         DeviceSelector::Auto => None,
         DeviceSelector::Key(key) => {
@@ -349,7 +429,7 @@ fn load(
         supports_long_form: model.supports(Feature::LongForm),
         supports_vocabulary: model.supports(Feature::Vocabulary),
     };
-    Ok((session, info))
+    Ok((WorkerSession::TranscribeCpp(session), info))
 }
 
 /// Debug-build fault injection for exercising crash/hang recovery:
