@@ -3,9 +3,9 @@
 //! Runs in parallel with speculative streaming ASR:
 //! - While `Pending`, ASR decodes in the background for zero added latency on
 //!   valid user speech, but overlay preview text is held back (`pending_text`).
-//! - Stage 1 (~1.0 s of active speech):
+//! - Stage 1 (~0.7 s of active speech, staggered ahead of 1.0 s first preview):
 //!   - In Hands-Free (`Balanced`/`Strict`): `score >= high_threshold` -> `Open`
-//!     immediately; `score < gray_floor` (`(low - 0.10).max(0.25)`) -> `Rejected`
+//!     immediately; `score < gray_floor` (`(low - 0.15).max(0.25)`) -> `Rejected`
 //!     immediately; gray zone (`gray_floor <= score < high`) -> `ContinueToStage2`.
 //!   - In PTT or `Relaxed`: `score >= low_threshold` -> `Open` immediately;
 //!     `score < gray_floor` -> `Rejected`; gray zone -> `ContinueToStage2`.
@@ -17,12 +17,15 @@
 use super::gate::VoiceprintSensitivity;
 
 const SAMPLE_RATE: usize = 16_000;
-/// Stage 1 trigger length: 1.0 s of 16 kHz speech (~92 ms WeSpeaker inference).
-pub const PRE_STREAM_STAGE1_SAMPLES: usize = SAMPLE_RATE;
+/// Stage 1 trigger length: 0.7 s of 16 kHz speech (~92 ms WeSpeaker inference).
+/// Staggered ahead of `FIRST_PREVIEW_SAMPLES` (1.0 s) so WeSpeaker ONNX inference
+/// finishes before first ASR preview decode begins, avoiding CPU contention on TTFP.
+pub const PRE_STREAM_STAGE1_SAMPLES: usize = (SAMPLE_RATE * 7) / 10;
 /// Stage 2 trigger length: 2.0 s of 16 kHz speech for gray-zone confirmation.
 pub const PRE_STREAM_STAGE2_SAMPLES: usize = SAMPLE_RATE * 2;
-/// Margin below `low_threshold` defining the Stage 1 gray zone.
-const STAGE1_GRAY_MARGIN: f32 = 0.10;
+/// Margin below `low_threshold` defining the Stage 1 gray zone (widened for 0.7s Stage 1
+/// so borderline short clips defer to 2.0s Stage 2 rather than falsely rejecting).
+const STAGE1_GRAY_MARGIN: f32 = 0.15;
 const STAGE1_MIN_GRAY_FLOOR: f32 = 0.25;
 /// Small tolerance below `high_threshold` at Stage 2 (2.0s vs 3.0s post-stop).
 const STAGE2_HANDS_FREE_MARGIN: f32 = 0.05;
@@ -336,7 +339,7 @@ mod tests {
 
         let half = vec![0.1_f32; PRE_STREAM_STAGE1_SAMPLES / 2];
         assert!(gate.push_audio(&half).is_none());
-        let job = gate.push_audio(&half).expect("Stage 1 should fire at 1.0s");
+        let job = gate.push_audio(&half).expect("Stage 1 should fire at 0.7s");
         assert_eq!(job.stage, PreStreamCheckStage::Stage1);
         assert_eq!(job.worker_id, 42);
 
@@ -369,7 +372,7 @@ mod tests {
     #[test]
     fn hands_free_borderline_score_waits_for_stage2_instead_of_flashing() {
         let mut gate = StreamGateSession::default();
-        // Balanced Hands-Free: high=0.65, low=0.48, gray_floor=0.38, stage2_approve=0.60
+        // Balanced Hands-Free: high=0.65, low=0.48, gray_floor=0.33, stage2_approve=0.60
         gate.begin(true, 9, VoiceprintSensitivity::Balanced, true);
         let one_sec = vec![0.1_f32; PRE_STREAM_STAGE1_SAMPLES];
         let job1 = gate.push_audio(&one_sec).unwrap();
@@ -380,7 +383,8 @@ mod tests {
         ));
         assert_eq!(gate.state, PreviewGateState::Pending);
 
-        let job2 = gate.push_audio(&one_sec).unwrap();
+        let stage2_remainder = vec![0.1_f32; PRE_STREAM_STAGE2_SAMPLES - PRE_STREAM_STAGE1_SAMPLES];
+        let job2 = gate.push_audio(&stage2_remainder).unwrap();
         assert_eq!(job2.stage, PreStreamCheckStage::Stage2);
         // 0.55 < 0.60 at Stage 2 -> Rejected cleanly without ever flashing preview!
         assert!(matches!(
@@ -395,8 +399,9 @@ mod tests {
         gate.begin(true, 11, VoiceprintSensitivity::Balanced, false);
         let one_sec = vec![0.1_f32; PRE_STREAM_STAGE1_SAMPLES];
         let job1 = gate.push_audio(&one_sec).unwrap();
-        // While Stage 1 is in flight, another 1.0s arrives.
-        assert!(gate.push_audio(&one_sec).is_none());
+        // While Stage 1 is in flight, enough audio arrives to reach Stage 2.
+        let stage2_remainder = vec![0.1_f32; PRE_STREAM_STAGE2_SAMPLES - PRE_STREAM_STAGE1_SAMPLES];
+        assert!(gate.push_audio(&stage2_remainder).is_none());
 
         match gate.apply_score(job1.session_id, job1.stage, 0.42) {
             ApplyScoreAction::RunStage2Now(job2) => {

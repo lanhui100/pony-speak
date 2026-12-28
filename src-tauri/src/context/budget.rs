@@ -258,28 +258,27 @@ pub fn assemble_context_xml(
     combined_raw.extend(input.screen_terms.iter().cloned());
     let cleaned_terms = sanitize_vocabulary_terms(&combined_raw, MAX_COMBINED_VOCAB_TERMS);
 
+    let mut chosen_vocab: Vec<String> = Vec::new();
     let vocab_block = if !cleaned_terms.is_empty() {
         let wrapper_cost = estimate_tokens("<reference_vocabulary>\n\n</reference_vocabulary>");
-        let mut chosen = Vec::new();
         let mut current_tokens = 0usize;
         let avail = token_budget.saturating_sub(used_tokens + wrapper_cost);
         for term in cleaned_terms {
-            let sep_cost = if chosen.is_empty() { 0 } else { 1 };
+            let sep_cost = if chosen_vocab.is_empty() { 0 } else { 1 };
             let term_cost = estimate_tokens(&term) + sep_cost;
             if current_tokens + term_cost > avail {
                 break;
             }
             current_tokens += term_cost;
-            chosen.push(term);
+            chosen_vocab.push(term);
         }
-        if chosen.is_empty() {
+        if chosen_vocab.is_empty() {
             None
         } else {
-            let block = format!(
+            Some(format!(
                 "<reference_vocabulary>\n{}\n</reference_vocabulary>",
-                chosen.join(", ")
-            );
-            Some(block)
+                chosen_vocab.join(", ")
+            ))
         }
     } else {
         None
@@ -326,6 +325,22 @@ pub fn assemble_context_xml(
         &vocab_block,
     );
     while !xml_prefix.is_empty() && estimate_tokens(&xml_prefix) > token_budget {
+        if chosen_vocab.len() > 1 {
+            chosen_vocab.pop();
+            vocab_block = Some(format!(
+                "<reference_vocabulary>\n{}\n</reference_vocabulary>",
+                chosen_vocab.join(", ")
+            ));
+            xml_prefix = build_prefix(
+                &app_block,
+                &recent_block,
+                &cursor_block,
+                &selected_block,
+                &vocab_block,
+            );
+            continue;
+        }
+        chosen_vocab.clear();
         if vocab_block.take().is_some()
             || recent_block.take().is_some()
             || selected_block.take().is_some()

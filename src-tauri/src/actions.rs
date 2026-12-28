@@ -422,9 +422,13 @@ pub(crate) fn trigger_hands_free_context_capture(app: &AppHandle) {
                     });
                 if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
                     if let Some(entry) = guard.get_mut(&session) {
+                        let category = window.polish_category();
                         entry.window = window;
                         entry.owner_pid = owner_pid;
                         entry.context_rx = rx;
+                        if let Some(trace) = entry.trace.as_ref() {
+                            trace.record_active_app_category(category);
+                        }
                     }
                 }
             });
@@ -440,8 +444,12 @@ pub(crate) fn trigger_hands_free_context_capture(app: &AppHandle) {
                 });
             if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
                 if let Some(entry) = guard.get_mut(&session) {
+                    let category = window.polish_category();
                     entry.window = window;
                     entry.context_rx = rx;
+                    if let Some(trace) = entry.trace.as_ref() {
+                        trace.record_active_app_category(category);
+                    }
                 }
             }
         }
@@ -515,12 +523,54 @@ fn strip_invisible_chars(s: &str) -> String {
 /// instead of a separate field — without this the user would get the model's
 /// chain of thought pasted along with the cleaned transcription.
 fn strip_think_block(s: &str) -> &str {
-    if let Some(rest) = s.trim_start().strip_prefix("<think>") {
-        if let Some(end) = rest.find("</think>") {
+    let trimmed = s.trim_start();
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"<think>"))
+    {
+        let rest = &trimmed[7..];
+        let lower = rest.to_ascii_lowercase();
+        if let Some(end) = lower.find("</think>") {
             return rest[end + "</think>".len()..].trim_start();
         }
     }
     s
+}
+
+/// Returns `true` when the LLM output begins with an unclosed `<think>` tag,
+/// indicating truncated chain-of-thought that must not be pasted into the user's app.
+fn has_unclosed_think_block(s: &str) -> bool {
+    let trimmed = s.trim_start();
+    if trimmed
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"<think>"))
+    {
+        let lower = trimmed[7..].to_ascii_lowercase();
+        return !lower.contains("</think>");
+    }
+    false
+}
+
+/// Deterministic length-ratio guardrail preventing extreme LLM truncation or
+/// hallucinated expansion from overwriting a valid ASR transcript.
+fn passes_polish_length_guard(draft: &str, output: &str, has_selected_text: bool) -> bool {
+    let output_trimmed = output.trim();
+    if output_trimmed.is_empty() {
+        return false;
+    }
+    if has_selected_text {
+        return true;
+    }
+    let draft_chars = draft.trim().chars().count();
+    if draft_chars < 12 {
+        return true;
+    }
+    let output_chars = output_trimmed.chars().count();
+    // Reject >70% shrinkage (likely severe truncation) or >2x expansion (likely hallucination),
+    // while allowing legitimate filler/self-correction cleanup (~35-50% retention).
+    output_chars * 100 >= draft_chars * 30 && output_chars <= draft_chars * 2
 }
 
 const CUSTOM_WORDS_PLACEHOLDER: &str = "${custom_words}";
@@ -1074,8 +1124,15 @@ async fn post_process_transcription_with_telemetry(
         || !recent_utterances.is_empty()
         || !session_terms.is_empty()
         || !screen_terms.is_empty();
+    let has_selected_text = editor_ctx
+        .and_then(|e| e.selected_text.as_deref())
+        .is_some_and(|s| !s.trim().is_empty());
+    let context_features_enabled = settings.context_editor_enabled
+        || settings.context_session_memory_enabled
+        || settings.context_screen_ocr_enabled
+        || settings.context_multimodal_screenshot_enabled;
 
-    let (system_prompt, user_content) = if has_rich_context {
+    let (mut system_prompt, user_content) = if has_rich_context {
         let assembled = crate::context::budget::assemble_context_xml(
             &crate::context::budget::ContextAssemblyInput {
                 scene_hint,
@@ -1109,6 +1166,16 @@ async fn post_process_transcription_with_telemetry(
             effective_window.and_then(|w| w.window_title.as_deref()),
         )
     };
+
+    // Keep system_prompt byte-identical across cloud turns whenever context features
+    // are enabled so server-side prefix caching is not invalidated when a single
+    // utterance lacks desktop/session context (skip on on-device Apple Intelligence).
+    if context_features_enabled
+        && !is_apple_intelligence
+        && !system_prompt.ends_with(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES)
+    {
+        system_prompt.push_str(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES);
+    }
 
     if provider.supports_structured_output {
         debug!("Using structured outputs for provider '{}'", provider.id);
@@ -1184,6 +1251,10 @@ async fn post_process_transcription_with_telemetry(
         .await
         {
             Ok(Some(content)) => {
+                if has_unclosed_think_block(&content) {
+                    warn!("Structured output returned unclosed <think> block; falling back to raw transcript");
+                    return PostProcessOutcome::Failed;
+                }
                 // Parse the JSON response to extract the transcription field
                 let content = strip_think_block(&content);
                 match serde_json::from_str::<serde_json::Value>(content) {
@@ -1192,6 +1263,18 @@ async fn post_process_transcription_with_telemetry(
                             json.get(TRANSCRIPTION_FIELD).and_then(|t| t.as_str())
                         {
                             let result = strip_invisible_chars(transcription_value);
+                            if !passes_polish_length_guard(
+                                transcription,
+                                &result,
+                                has_selected_text,
+                            ) {
+                                warn!(
+                                    "Structured output rejected by length guard (draft={} chars, output={} chars); falling back to raw transcript",
+                                    transcription.chars().count(),
+                                    result.chars().count()
+                                );
+                                return PostProcessOutcome::Failed;
+                            }
                             debug!(
                                 "Structured output post-processing succeeded for provider '{}'. Output length: {} chars",
                                 provider.id,
@@ -1199,16 +1282,16 @@ async fn post_process_transcription_with_telemetry(
                             );
                             return PostProcessOutcome::Done(result);
                         } else {
-                            error!("Structured output response missing 'transcription' field");
-                            return PostProcessOutcome::Done(strip_invisible_chars(content));
+                            error!("Structured output response missing 'transcription' field; falling back to raw transcript");
+                            return PostProcessOutcome::Failed;
                         }
                     }
                     Err(e) => {
                         error!(
-                            "Failed to parse structured output JSON: {}. Returning raw content.",
+                            "Failed to parse structured output JSON: {}. Falling back to raw transcript.",
                             e
                         );
-                        return PostProcessOutcome::Done(strip_invisible_chars(content));
+                        return PostProcessOutcome::Failed;
                     }
                 }
             }
@@ -1249,7 +1332,19 @@ async fn post_process_transcription_with_telemetry(
     .await
     {
         Ok(Some(content)) => {
+            if has_unclosed_think_block(&content) {
+                warn!("Chat post-processing returned unclosed <think> block; falling back to raw transcript");
+                return PostProcessOutcome::Failed;
+            }
             let content = strip_invisible_chars(strip_think_block(&content));
+            if !passes_polish_length_guard(transcription, &content, has_selected_text) {
+                warn!(
+                    "Chat post-processing rejected by length guard (draft={} chars, output={} chars); falling back to raw transcript",
+                    transcription.chars().count(),
+                    content.chars().count()
+                );
+                return PostProcessOutcome::Failed;
+            }
             debug!(
                 "LLM post-processing succeeded for provider '{}'. Output length: {} chars",
                 provider.id,
@@ -1703,10 +1798,9 @@ impl ShortcutAction for TranscribeAction {
         let captured_trigger_mode = utterance_session.trigger_mode;
         let captured_trace_session_id = utterance_session.trace_session_uuid.clone();
         let captured_trace = utterance_session.trace.take();
-        if captured_app_category != start_category {
-            if let Some(trace) = captured_trace.as_ref() {
-                trace.record_active_app_category(captured_app_category);
-            }
+        let _ = start_category;
+        if let Some(trace) = captured_trace.as_ref() {
+            trace.record_active_app_category(captured_app_category);
         }
 
         tauri::async_runtime::spawn(async move {
@@ -2091,18 +2185,24 @@ impl ShortcutAction for TranscribeAction {
                                 return;
                             }
 
-                            // Save to history if WAV was saved
+                            // Persist history in background so synchronous SQLite I/O (~30ms)
+                            // does not sit on the llm_end -> paste_start critical path.
                             if wav_saved {
-                                if let Err(err) = hm.save_entry(
-                                    file_name,
-                                    transcription,
-                                    effective_post_process,
-                                    processed.post_processed_text.clone(),
-                                    processed.post_process_prompt.clone(),
-                                    language,
-                                ) {
-                                    error!("Failed to save history entry: {}", err);
-                                }
+                                let hm_bg = Arc::clone(&hm);
+                                let post_processed_text_bg = processed.post_processed_text.clone();
+                                let post_process_prompt_bg = processed.post_process_prompt.clone();
+                                tauri::async_runtime::spawn_blocking(move || {
+                                    if let Err(err) = hm_bg.save_entry(
+                                        file_name,
+                                        transcription,
+                                        effective_post_process,
+                                        post_processed_text_bg,
+                                        post_process_prompt_bg,
+                                        language,
+                                    ) {
+                                        error!("Failed to save history entry: {}", err);
+                                    }
+                                });
                             }
 
                             // The user's hook only changes what gets pasted;
@@ -2756,6 +2856,65 @@ mod tests {
             strip_think_block("<think>never closed"),
             "<think>never closed"
         );
+        assert_eq!(
+            strip_think_block("<THINK>reasoning</THINK>Cleaned."),
+            "Cleaned."
+        );
+        assert!(super::has_unclosed_think_block("<think>truncated"));
+        assert!(super::has_unclosed_think_block("  <THINK>truncated"));
+        assert!(!super::has_unclosed_think_block("<think>ok</think>hi"));
+        assert!(!super::has_unclosed_think_block("normal text"));
+        // Multi-byte UTF-8 strings where byte 7 falls inside a CJK character must never panic
+        assert_eq!(strip_think_block("你好世界"), "你好世界");
+        assert!(!super::has_unclosed_think_block("你好世界"));
+        assert_eq!(strip_think_block("中文开头<think>"), "中文开头<think>");
+        assert!(!super::has_unclosed_think_block("中文开头<think>"));
+    }
+
+    #[test]
+    fn polish_length_guard_rejects_extreme_shrinkage_and_expansion() {
+        // Short utterance (< 12 chars) is allowed even with heavy filler removal
+        assert!(super::passes_polish_length_guard(
+            "嗯那个我觉得可以",
+            "我觉得可以",
+            false
+        ));
+        // Normal polish on longer utterance passes
+        assert!(super::passes_polish_length_guard(
+            "今天下午我们开会讨论一下项目的进度安排和风险",
+            "今天下午我们开会讨论一下项目的进度安排和风险。",
+            false
+        ));
+        // Legitimate filler/self-correction cleanup (~36% retention) passes
+        assert!(super::passes_polish_length_guard(
+            "嗯那个就是说我们今天，呃，算了，明天下午三点开会",
+            "明天下午三点开会。",
+            false
+        ));
+        // >70% severe truncation is rejected when no text is selected
+        assert!(!super::passes_polish_length_guard(
+            "今天下午我们开会讨论一下项目的进度安排和风险问题需要尽快解决",
+            "今天开会。",
+            false
+        ));
+        // >2x hallucinated expansion is rejected when no text is selected
+        assert!(!super::passes_polish_length_guard(
+            "请帮我检查一下这个接口的返回值",
+            "请帮我检查一下这个接口的返回值，另外我还想补充说明很多原本没有说过的背景信息和额外的上下文解释以及详细步骤",
+            false
+        ));
+        // Explicit editing command with selected text bypasses ratio check
+        assert!(super::passes_polish_length_guard(
+            "把这段话总结成一句话",
+            "好的。",
+            true
+        ));
+        // Empty output is always rejected
+        assert!(!super::passes_polish_length_guard(
+            "你好世界测试文本一二三四",
+            "   ",
+            false
+        ));
     }
 
     #[test]

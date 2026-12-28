@@ -224,7 +224,8 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
         SanitizedText::Clean(c) => c,
     };
 
-    let mut candidates: Vec<String> = Vec::new();
+    let mut ascii_candidates: Vec<String> = Vec::new();
+    let mut cjk_candidates: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for line in cleaned_block.lines() {
@@ -309,16 +310,30 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
                     .all(|c| is_cjk(c) || c.is_ascii_alphanumeric())
                 && token.chars().any(is_cjk);
 
-            if is_ascii_tech || is_cjk_phrase {
+            if is_ascii_tech {
                 let key = token.to_ascii_lowercase();
                 if seen.insert(key) {
-                    candidates.push(token.to_string());
+                    ascii_candidates.push(token.to_string());
+                }
+            } else if is_cjk_phrase {
+                let key = token.to_ascii_lowercase();
+                if seen.insert(key) {
+                    cjk_candidates.push(token.to_string());
                 }
             }
         }
     }
 
-    Some(sanitize_vocabulary_terms(&candidates, MAX_OCR_TERMS))
+    // Prioritize technical ASCII identifiers while reserving up to 6 slots for
+    // CJK terms when both scripts appear on screen, preventing ASCII UI labels
+    // from starving Chinese domain terms under MAX_OCR_TERMS.
+    const RESERVED_CJK_SLOTS: usize = 6;
+    let cjk_reserve = cjk_candidates.len().min(RESERVED_CJK_SLOTS);
+    let ascii_cap = MAX_OCR_TERMS.saturating_sub(cjk_reserve);
+    let mut merged = Vec::with_capacity(MAX_OCR_TERMS);
+    merged.extend(ascii_candidates.into_iter().take(ascii_cap));
+    merged.extend(cjk_candidates);
+    Some(sanitize_vocabulary_terms(&merged, MAX_OCR_TERMS))
 }
 
 /// Zero-dependency RFC 4648 standard base64 encoder (used for optional L3
