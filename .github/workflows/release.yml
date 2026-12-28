@@ -304,7 +304,7 @@ jobs:
             return data.id;
 
   publish-tauri:
-    name: Build Windows (${{ matrix.target }})
+    name: Build Windows (${{ matrix.variant }})
     needs: create-release
     permissions:
       contents: write
@@ -312,28 +312,55 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: "windows-latest"
+          - variant: "x86_64-pc-windows-msvc (MIT)"
+            platform: "windows-latest"
             args: ""
             target: "x86_64-pc-windows-msvc"
+            asset-name-pattern: "[version]_[arch][setup][ext]"
+            include-updater-json: true
+          - variant: "x86_64-pc-windows-msvc (TinyASR GPL-3.0)"
+            platform: "windows-latest"
+            args: "--features=tinyasr --config src-tauri/tauri.tinyasr-gpl.conf.json"
+            target: "x86_64-pc-windows-msvc"
+            asset-name-pattern: "[version]_[arch]-tinyasr-gpl[setup][ext]"
+            include-updater-json: false
           # 以下平台已暂停，恢复时取消注释即可。
-          # - platform: "windows-11-arm"
+          # - variant: "aarch64-pc-windows-msvc (MIT)"
+          #   platform: "windows-11-arm"
           #   args: "--target aarch64-pc-windows-msvc"
           #   target: "aarch64-pc-windows-msvc"
-          # - platform: "macos-26"
+          #   asset-name-pattern: "[version]_[arch][setup][ext]"
+          #   include-updater-json: true
+          # - variant: "aarch64-apple-darwin (MIT)"
+          #   platform: "macos-26"
           #   args: "--target aarch64-apple-darwin"
           #   target: "aarch64-apple-darwin"
-          # - platform: "macos-latest"
+          #   asset-name-pattern: "[version]_[arch][setup][ext]"
+          #   include-updater-json: true
+          # - variant: "x86_64-apple-darwin (MIT)"
+          #   platform: "macos-latest"
           #   args: "--target x86_64-apple-darwin"
           #   target: "x86_64-apple-darwin"
-          # - platform: "ubuntu-22.04"
+          #   asset-name-pattern: "[version]_[arch][setup][ext]"
+          #   include-updater-json: true
+          # - variant: "x86_64-unknown-linux-gnu (deb)"
+          #   platform: "ubuntu-22.04"
           #   args: "--bundles deb"
           #   target: "x86_64-unknown-linux-gnu"
-          # - platform: "ubuntu-24.04"
+          #   asset-name-pattern: "[version]_[arch][setup][ext]"
+          #   include-updater-json: true
+          # - variant: "x86_64-unknown-linux-gnu (appimage,rpm)"
+          #   platform: "ubuntu-24.04"
           #   args: "--bundles appimage,rpm"
           #   target: "x86_64-unknown-linux-gnu"
-          # - platform: "ubuntu-24.04-arm"
+          #   asset-name-pattern: "[version]_[arch][setup][ext]"
+          #   include-updater-json: true
+          # - variant: "aarch64-unknown-linux-gnu (appimage,deb,rpm)"
+          #   platform: "ubuntu-24.04-arm"
           #   args: "--bundles appimage,deb,rpm"
           #   target: "aarch64-unknown-linux-gnu"
+          #   asset-name-pattern: "[version]_[arch][setup][ext]"
+          #   include-updater-json: true
 
     uses: ./.github/workflows/build.yml
     with:
@@ -341,9 +368,12 @@ jobs:
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
       asset-prefix: "Pony_Speak"
-      # 发布资产文件名：Pony_Speak_<version>_<arch>[-setup].<ext>
+      # 发布资产文件名：
+      #   MIT 默认版：Pony_Speak_<version>_<arch>[-setup].<ext>
+      #   TinyASR GPL-3.0 版：Pony_Speak_<version>_<arch>-tinyasr-gpl[-setup].<ext>
       # （build.yml 的 patch-release-name 步骤会把 asset-prefix 与 pattern 拼成 assetNamePattern）
-      asset-name-pattern: "[version]_[arch][setup][ext]"
+      asset-name-pattern: ${{ matrix.asset-name-pattern }}
+      include-updater-json: ${{ matrix.include-updater-json }}
       upload-artifacts: false
       release-id: ${{ needs.create-release.outputs.release-id }}
       # 固定检出待发布的 tag，而不是 dispatch 时的分支 HEAD。
@@ -389,7 +419,9 @@ jobs:
 
           exe="Pony_Speak_${ver}_x64-setup.exe"
           msi="Pony_Speak_${ver}_x64.msi"
-          expected_assets=("${exe}" "${exe}.sig" "${msi}" "${msi}.sig" "latest.json")
+          tinyasr_exe="Pony_Speak_${ver}_x64-tinyasr-gpl-setup.exe"
+          tinyasr_msi="Pony_Speak_${ver}_x64-tinyasr-gpl.msi"
+          expected_assets=("${exe}" "${exe}.sig" "${msi}" "${msi}.sig" "${tinyasr_exe}" "${tinyasr_msi}" "latest.json")
 
           asset_id() { awk -F '\t' -v n="$1" '$1 == n { print $2; exit }' <<< "$rows"; }
           asset_size() { awk -F '\t' -v n="$1" '$1 == n { print $3; exit }' <<< "$rows"; }
@@ -410,7 +442,7 @@ jobs:
           # 任何其它 .exe/.msi 都视为不明来源安装包，拒绝发布。
           while IFS= read -r asset; do
             [ -n "$asset" ] || continue
-            if [ "$asset" != "$exe" ] && [ "$asset" != "$msi" ]; then
+            if [ "$asset" != "$exe" ] && [ "$asset" != "$msi" ] && [ "$asset" != "$tinyasr_exe" ] && [ "$asset" != "$tinyasr_msi" ]; then
               echo "::error::unexpected installer asset '${asset}' in release ${PONY_RELEASE_TAG}; refusing to publish"
               exit 1
             fi
@@ -474,7 +506,7 @@ jobs:
             fi
             echo "platform ${platform}: url=${url_name} signature verified against ${url_name}.sig"
           done <<< "$(jq -r '(.platforms // {}) | keys_unsorted[]' "${workdir}/latest.json")"
-          echo "assets verified for ${PONY_RELEASE_TAG}: ${exe}, ${msi}, signatures, latest.json"
+          echo "assets verified for ${PONY_RELEASE_TAG}: ${exe}, ${msi}, ${tinyasr_exe}, ${tinyasr_msi}, signatures, latest.json"
 
       - name: Publish draft as latest
         env:
@@ -496,6 +528,8 @@ jobs:
           ver="${tag#v}"
           exe="Pony_Speak_${ver}_x64-setup.exe"
           msi="Pony_Speak_${ver}_x64.msi"
+          tinyasr_exe="Pony_Speak_${ver}_x64-tinyasr-gpl-setup.exe"
+          tinyasr_msi="Pony_Speak_${ver}_x64-tinyasr-gpl.msi"
           workdir="$(mktemp -d)"
           release_json="${workdir}/release.json"
           latest_lookup="${workdir}/latest-release.json"
@@ -525,7 +559,7 @@ jobs:
           rel_id="$(jq -r '.id' "$release_json")"
           rows="$(gh api "repos/${repo}/releases/${rel_id}/assets?per_page=100" --paginate \
             --jq '.[] | [.name, (.id | tostring)] | @tsv')"
-          for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig" "latest.json"; do
+          for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig" "$tinyasr_exe" "$tinyasr_msi" "latest.json"; do
             count="$(printf '%s\n' "$rows" | awk -F '\t' -v n="${name}" '$1 == n { c++ } END { print c + 0 }')"
             if [ "$count" -ne 1 ]; then
               echo "::error::post-publish verification failed: expected 1 asset '${name}', found ${count}"
