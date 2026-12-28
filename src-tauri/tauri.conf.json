@@ -79,6 +79,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ4MzYwOEUxMjE5RUQwNTUKUldSVjBKNGg0UWcyMk9ScnpWRW9EZi9FcEhTb3ViUlhBQXdIU2NHdTRuWFBLeWFSVXZROW1BM3EK",
       "endpoints": [
+        "https://s3.ponyjob.top/pony-speak/latest.json",
         "https://github.com/lanhui100/pony-speak/releases/latest/download/latest.json"
       ]
     }
