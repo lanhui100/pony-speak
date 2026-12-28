@@ -11,7 +11,6 @@ import {
 } from "../../stores/transcriptionJobsStore";
 import ModelStatusButton from "./ModelStatusButton";
 import ModelDropdown from "./ModelDropdown";
-import DownloadProgressDisplay from "./DownloadProgressDisplay";
 
 import { ModelStateEvent } from "@/lib/types/events";
 
@@ -247,9 +246,6 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
           />
         )}
       </div>
-
-      {/* Download Progress Bar for Models */}
-      <DownloadProgressDisplay downloadProgress={downloadProgress} />
     </>
   );
 };

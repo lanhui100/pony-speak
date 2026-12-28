@@ -2,7 +2,6 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { ProgressBar } from "../shared";
 import { useSettings } from "../../hooks/useSettings";
 import {
   selectHasUpdate,
@@ -227,18 +226,6 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
           <span className="text-ink-2 tabular-nums">
             {getUpdateStatusText()}
           </span>
-        )}
-
-        {isInstalling && downloadProgress > 0 && downloadProgress < 100 && (
-          <ProgressBar
-            progress={[
-              {
-                id: "update",
-                percentage: downloadProgress,
-              },
-            ]}
-            size="large"
-          />
         )}
       </div>
     </>
