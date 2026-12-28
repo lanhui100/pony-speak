@@ -561,7 +561,11 @@
           "description": "रिकॉर्डिंग और ट्रांसक्रिप्शन के दौरान ओवरले स्क्रीन पर कहां दिखे.",
           "options": {
             "bottom": "नीचे",
-            "top": "ऊपर"
+            "top": "ऊपर",
+            "topLeft": "Top Left",
+            "topRight": "Top Right",
+            "bottomLeft": "Bottom Left",
+            "bottomRight": "Bottom Right"
           }
         }
       },

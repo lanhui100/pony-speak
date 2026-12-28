@@ -8,13 +8,14 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { platform } from "@tauri-apps/plugin-os";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Minus, X } from "lucide-react";
 import {
   checkAccessibilityPermission,
   checkMicrophonePermission,
 } from "tauri-plugin-macos-permissions-api";
 import "./App.css";
 import SecureInputWarning from "./components/SecureInputWarning";
-import Footer from "./components/footer";
 import { OnboardingFlow } from "./components/onboarding/OnboardingFlow";
 import ModelMigration from "./components/onboarding/ModelMigration";
 import {
@@ -25,15 +26,14 @@ import {
   clearOnboardingProgress,
   type OnboardingStep as OnboardingPreviewStep,
 } from "./components/onboarding/onboardingStore";
-import { DebugSettings } from "./components/settings";
+import { DebugSettings, HistorySettings } from "./components/settings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { FileDropOverlay } from "./components/FileDropOverlay";
-import { TopBar, type MainTab } from "./components/TopBar";
+import { AppSidebar, type MainTab } from "./components/AppSidebar";
 import { DictationHome } from "./components/DictationHome";
 import { VoiceTab } from "./components/VoiceTab";
 import { PolishTab } from "./components/PolishTab";
 import { SystemTab } from "./components/SystemTab";
-import { HistoryDrawer } from "./components/HistoryDrawer";
 import { WhatsNewGate } from "./components/whats-new";
 import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
@@ -61,9 +61,7 @@ function App() {
   // is still on disk: they must update it before the app can transcribe.
   const [migrationModelId, setMigrationModelId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<MainTab>("dictate");
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const showHistory = useCallback(() => setHistoryOpen(true), []);
-  const closeHistory = useCallback(() => setHistoryOpen(false), []);
+  const goHistory = useCallback(() => setActiveTab("history"), []);
   const goVoice = useCallback(() => setActiveTab("voice"), []);
   const { settings, updateSetting } = useSettings();
   const direction = getLanguageDirection(i18n.language);
@@ -240,6 +238,15 @@ function App() {
     setOnboardingStep("done");
   };
 
+  const activeTabTitle: Record<MainTab, string> = {
+    dictate: t("minimal.tabs.dictate"),
+    history: t("sidebar.history"),
+    voice: t("minimal.tabs.voice"),
+    polish: t("minimal.tabs.polish"),
+    system: t("minimal.tabs.system"),
+    debug: t("sidebar.debug"),
+  };
+
   if (onboardingStep === null) {
     return null;
   }
@@ -247,7 +254,7 @@ function App() {
   let content: ReactNode;
   if (onboardingPreview) {
     content = (
-      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
         <OnboardingFlow
           preview
           previewStep={onboardingPreview}
@@ -264,13 +271,13 @@ function App() {
     );
   } else if (onboardingStep === "flow") {
     content = (
-      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
         <OnboardingFlow onComplete={() => setOnboardingStep("done")} />
       </div>
     );
   } else if (onboardingStep === "permissions") {
     content = (
-      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
         <ReturningPermissions
           onComplete={() => finishReturningUser(migrationModelId)}
         />
@@ -278,7 +285,7 @@ function App() {
     );
   } else if (onboardingStep === "migration" && migrationModelId) {
     content = (
-      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
         <ModelMigration
           inUseModelId={migrationModelId}
           onComplete={() => setOnboardingStep("done")}
@@ -288,7 +295,7 @@ function App() {
     );
   } else if (onboardingStep === "replaceModel") {
     content = (
-      <div className="glass-window h-screen border border-line-strong/70 overflow-hidden">
+      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
         <ReplaceModel
           onBack={() => setOnboardingStep("migration")}
           onComplete={handleModelSelected}
@@ -299,45 +306,80 @@ function App() {
     content = (
       <div
         dir={direction}
-        className="glass-window h-screen flex flex-col select-none cursor-default border border-line-strong/70 overflow-hidden"
+        className="studio-window h-screen flex select-none cursor-default border border-line-strong/60 overflow-hidden"
       >
         <ErrorBoundary context="What's New">
           <WhatsNewGate />
         </ErrorBoundary>
-        <TopBar
+
+        <AppSidebar
           activeTab={activeTab}
           onTabChange={setActiveTab}
-          onOpenHistory={showHistory}
           debugEnabled={Boolean(settings?.debug_mode)}
         />
-        {/* Scrollable flat panel area */}
-        <div ref={settingsScrollRef} className="flex-1 overflow-y-auto">
-          <div
-            role="tabpanel"
-            id={`panel-${activeTab}`}
-            aria-labelledby={`tab-${activeTab}`}
-            className="flex flex-col items-center px-5 py-4 gap-4"
+
+        {/* Right main workspace */}
+        <div className="flex-1 min-w-0 flex flex-col bg-background">
+          {/* Minimal frameless header */}
+          <header
+            data-tauri-drag-region
+            className="h-11 px-6 border-b border-line/70 flex items-center justify-between gap-3 shrink-0"
           >
-            <SecureInputWarning />
-            {activeTab === "dictate" && (
-              <DictationHome onOpenHistory={showHistory} onGoVoice={goVoice} />
-            )}
-            {activeTab === "voice" && <VoiceTab />}
-            {activeTab === "polish" && <PolishTab />}
-            {activeTab === "system" && <SystemTab />}
-            {activeTab === "debug" && settings?.debug_mode && (
-              <DebugSettings
-                onPreviewOnboarding={setOnboardingPreview}
-                onRunOnboarding={runOnboarding}
-                onRunModelMigration={runModelMigration}
-              />
-            )}
+            <h1
+              data-tauri-drag-region
+              className="text-[13px] font-medium text-text tracking-[-0.01em] pointer-events-none"
+            >
+              {activeTabTitle[activeTab]}
+            </h1>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void getCurrentWindow().minimize()}
+                aria-label={t("minimal.window.minimize")}
+                className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
+              >
+                <Minus size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => void getCurrentWindow().close()}
+                aria-label={t("minimal.window.close")}
+                className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-error/20 cursor-pointer transition-colors"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </header>
+
+          {/* Scrollable content pane */}
+          <div ref={settingsScrollRef} className="flex-1 overflow-y-auto">
+            <div
+              role="tabpanel"
+              id={`panel-${activeTab}`}
+              aria-labelledby={`tab-${activeTab}`}
+              className="max-w-[580px] w-full mx-auto px-7 py-6 space-y-5"
+            >
+              <SecureInputWarning />
+              {activeTab === "dictate" && (
+                <DictationHome onOpenHistory={goHistory} onGoVoice={goVoice} />
+              )}
+              {activeTab === "history" && <HistorySettings />}
+              {activeTab === "voice" && <VoiceTab />}
+              {activeTab === "polish" && <PolishTab />}
+              {activeTab === "system" && <SystemTab />}
+              {activeTab === "debug" && settings?.debug_mode && (
+                <DebugSettings
+                  onPreviewOnboarding={setOnboardingPreview}
+                  onRunOnboarding={runOnboarding}
+                  onRunModelMigration={runModelMigration}
+                />
+              )}
+            </div>
           </div>
         </div>
-        {/* Fixed footer at bottom */}
-        <Footer onShowHistory={showHistory} />
-        <FileDropOverlay onDropped={showHistory} />
-        <HistoryDrawer open={historyOpen} onClose={closeHistory} />
+
+        <FileDropOverlay onDropped={goHistory} />
       </div>
     );
   }

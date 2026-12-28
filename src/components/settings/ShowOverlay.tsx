@@ -10,6 +10,15 @@ interface ShowOverlayProps {
   grouped?: boolean;
 }
 
+const VALID_POSITIONS: ReadonlySet<OverlayPosition> = new Set([
+  "top_left",
+  "top",
+  "top_right",
+  "bottom_left",
+  "bottom",
+  "bottom_right",
+]);
+
 export const ShowOverlay: React.FC<ShowOverlayProps> = React.memo(
   ({ descriptionMode = "tooltip", grouped = false }) => {
     const { t } = useTranslation();
@@ -30,23 +39,61 @@ export const ShowOverlay: React.FC<ShowOverlayProps> = React.memo(
       },
     ];
 
-    const positionOptions = [
+    const dockSlots: {
+      row: "top" | "bottom";
+      items: { value: OverlayPosition; label: string }[];
+    }[] = [
       {
-        value: "bottom",
-        label: t("settings.advanced.overlay.position.options.bottom"),
+        row: "top",
+        items: [
+          {
+            value: "top_left",
+            label: t("settings.advanced.overlay.position.options.topLeft"),
+          },
+          {
+            value: "top",
+            label: t("settings.advanced.overlay.position.options.top"),
+          },
+          {
+            value: "top_right",
+            label: t("settings.advanced.overlay.position.options.topRight"),
+          },
+        ],
       },
       {
-        value: "top",
-        label: t("settings.advanced.overlay.position.options.top"),
+        row: "bottom",
+        items: [
+          {
+            value: "bottom_left",
+            label: t("settings.advanced.overlay.position.options.bottomLeft"),
+          },
+          {
+            value: "bottom",
+            label: t("settings.advanced.overlay.position.options.bottom"),
+          },
+          {
+            value: "bottom_right",
+            label: t("settings.advanced.overlay.position.options.bottomRight"),
+          },
+        ],
       },
     ];
 
     const selectedStyle = (getSetting("overlay_style") ||
       "live") as OverlayStyle;
-    // Only "top" and "bottom" are selectable; anything else (empty, or a legacy
-    // "none" from before the position was retired) falls back to "bottom".
+    const rawPosition = getSetting("overlay_position") as
+      | OverlayPosition
+      | undefined;
     const selectedPosition: OverlayPosition =
-      getSetting("overlay_position") === "top" ? "top" : "bottom";
+      rawPosition && VALID_POSITIONS.has(rawPosition) ? rawPosition : "bottom";
+
+    const currentLabel =
+      dockSlots
+        .flatMap((r) => r.items)
+        .find((item) => item.value === selectedPosition)?.label ??
+      t("settings.advanced.overlay.position.options.bottom");
+
+    const disabled = isUpdating("overlay_position");
 
     return (
       <>
@@ -73,14 +120,44 @@ export const ShowOverlay: React.FC<ShowOverlayProps> = React.memo(
             descriptionMode={descriptionMode}
             grouped={grouped}
           >
-            <Dropdown
-              options={positionOptions}
-              selectedValue={selectedPosition}
-              onSelect={(value) =>
-                updateSetting("overlay_position", value as OverlayPosition)
-              }
-              disabled={isUpdating("overlay_position")}
-            />
+            <div className="flex items-center gap-3">
+              <span className="text-xs text-ink-3">{currentLabel}</span>
+              <div
+                role="radiogroup"
+                aria-label={t("settings.advanced.overlay.position.title")}
+                className="w-[144px] h-[68px] rounded-lg bg-background border border-line-strong/80 p-2 flex flex-col justify-between shrink-0"
+              >
+                {dockSlots.map((group) => (
+                  <div
+                    key={group.row}
+                    className="flex items-center justify-between gap-1.5"
+                  >
+                    {group.items.map((slot) => {
+                      const active = selectedPosition === slot.value;
+                      return (
+                        <button
+                          key={slot.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          aria-label={slot.label}
+                          title={slot.label}
+                          disabled={disabled}
+                          onClick={() =>
+                            updateSetting("overlay_position", slot.value)
+                          }
+                          className={`h-2.5 w-8 rounded-full cursor-pointer transition-colors disabled:opacity-40 ${
+                            active
+                              ? "bg-logo-primary"
+                              : "bg-white/[0.12] hover:bg-white/[0.26]"
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
           </SettingContainer>
         )}
       </>

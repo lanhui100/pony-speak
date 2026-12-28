@@ -2,6 +2,7 @@ import React from "react";
 import { useTranslation } from "react-i18next";
 import { useSettings } from "@/hooks/useSettings";
 import { SettingsGroup } from "./ui/SettingsGroup";
+import { ShowOverlay } from "./settings/ShowOverlay";
 import { MicrophoneSelector } from "./settings/MicrophoneSelector";
 import { NoiseSuppression } from "./settings/NoiseSuppression";
 import { AudioFeedback } from "./settings/AudioFeedback";
@@ -16,8 +17,13 @@ export const SystemTab: React.FC = () => {
   const { audioFeedbackEnabled } = useSettings();
 
   return (
-    <div className="max-w-2xl w-full mx-auto space-y-6 py-2">
-      {/* 1. Microphone & Sound Feedback */}
+    <div className="space-y-6">
+      {/* 1. Floating Capsule Overlay & 6-Grid Dock Position */}
+      <SettingsGroup title={t("settings.advanced.overlay.style.title")}>
+        <ShowOverlay descriptionMode="tooltip" grouped={true} />
+      </SettingsGroup>
+
+      {/* 2. Microphone & Sound Feedback */}
       <SettingsGroup title={t("settings.sound.title")}>
         <MicrophoneSelector descriptionMode="tooltip" grouped={true} />
         <NoiseSuppression descriptionMode="tooltip" grouped={true} />
@@ -30,13 +36,13 @@ export const SystemTab: React.FC = () => {
         )}
       </SettingsGroup>
 
-      {/* 2. App Preferences */}
+      {/* 3. App Preferences */}
       <SettingsGroup title={t("settings.advanced.groups.app")}>
         <AutostartToggle descriptionMode="tooltip" grouped={true} />
         <AppLanguageSelector descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
 
-      {/* 3. Updates */}
+      {/* 4. Updates */}
       <SoftwareUpdateCard />
     </div>
   );

@@ -117,8 +117,8 @@
 :root {
   /* Typography */
   font-family: var(--font-ui);
-  font-size: 15px;
-  line-height: 24px;
+  font-size: 14px;
+  line-height: 22px;
   font-weight: 400;
 
   font-synthesis: none;
@@ -127,14 +127,13 @@
   -moz-osx-font-smoothing: grayscale;
   -webkit-text-size-adjust: 100%;
 
-  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.26);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.12);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.22);
 
   --color-log-surface: #09090c;
 
-  /* Transparent root so native OS frosted glass (Acrylic / HudWindow) shows through */
   color: var(--color-text);
-  background-color: transparent;
+  background-color: var(--color-background);
   color-scheme: dark;
 }
 
@@ -142,7 +141,7 @@ html,
 body,
 #root {
   margin: 0;
-  background: transparent;
+  background: var(--color-background);
 }
 
 .container {
@@ -154,36 +153,23 @@ body,
   text-align: center;
 }
 
-/* Flat frosted glass window shell & overlays (no 3D drop shadows) */
-.glass-window {
-  background: rgba(15, 15, 19, 0.76);
-  backdrop-filter: blur(32px) saturate(140%);
-  -webkit-backdrop-filter: blur(32px) saturate(140%);
+/* Matte studio window shell & popovers */
+.studio-window {
+  background: var(--color-background);
 }
 
 .glass-drawer {
-  background: rgba(17, 17, 22, 0.9);
-  backdrop-filter: blur(32px) saturate(140%);
-  -webkit-backdrop-filter: blur(32px) saturate(140%);
+  background: var(--color-sidebar);
 }
 
 .glass-sidebar {
   background: var(--color-sidebar);
-  backdrop-filter: blur(28px) saturate(135%);
-  -webkit-backdrop-filter: blur(28px) saturate(135%);
-}
-
-.glass-surface {
-  background: var(--color-surface);
-  backdrop-filter: blur(24px) saturate(130%);
-  -webkit-backdrop-filter: blur(24px) saturate(130%);
 }
 
 .glass-popover {
-  background: rgba(22, 22, 28, 0.95);
+  background: var(--color-surface-elevated);
   border: 1px solid var(--color-line-strong);
-  backdrop-filter: blur(28px) saturate(140%);
-  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
 }
 
 /* macOS's own CJK fonts already share their weights. */
@@ -195,10 +181,10 @@ body,
   scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-/* Custom Scrollbar */
+/* Restrained custom scrollbar */
 ::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
+  width: 10px;
+  height: 10px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;

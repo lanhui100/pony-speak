@@ -561,7 +561,11 @@
           "description": "Վերադրվող պատուհանի դիրքն էկրանին՝ ձայնագրման և տառադարձման ընթացքում։",
           "options": {
             "bottom": "Ներքևում",
-            "top": "Վերևում"
+            "top": "Վերևում",
+            "topLeft": "Top Left",
+            "topRight": "Top Right",
+            "bottomLeft": "Bottom Left",
+            "bottomRight": "Bottom Right"
           }
         }
       },

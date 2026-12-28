@@ -1,5 +1,4 @@
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type as osType } from "@tauri-apps/plugin-os";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,6 +6,7 @@ import "./RecordingOverlay.css";
 import { commands, events } from "@/bindings";
 import type {
   Notice,
+  OverlayPosition,
   StreamPhase,
   StreamPhaseEvent,
   StreamTextEvent,
@@ -29,6 +29,15 @@ type OverlayState =
 
 const isNoticeState = (state: OverlayState) =>
   state === "notice" || state === "live_notice";
+
+const isTopPosition = (pos: OverlayPosition) =>
+  pos === "top" || pos === "top_left" || pos === "top_right";
+
+const horizontalAlignClass = (pos: OverlayPosition) => {
+  if (pos === "top_left" || pos === "bottom_left") return "align-left";
+  if (pos === "top_right" || pos === "bottom_right") return "align-right";
+  return "align-center";
+};
 
 // 18 chronological left-scrolling soundwave bars (newest pushed on right, scrolling left)
 const WAVE_BARS = 18;
@@ -73,7 +82,7 @@ const RecordingOverlay: React.FC = () => {
   });
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [session, setSession] = useState(0);
-  const [position, setPosition] = useState<"top" | "bottom">("bottom");
+  const [dockPosition, setDockPosition] = useState<OverlayPosition>("bottom");
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [noticeWidth, setNoticeWidth] = useState<number>();
@@ -83,18 +92,18 @@ const RecordingOverlay: React.FC = () => {
   const pendingEnergyRef = useRef<number>(0);
   const showSeqRef = useRef(0);
   const capRef = useRef<HTMLDivElement>(null);
-  const pinnedRef = useRef(true);
   const direction = getLanguageDirection(i18n.language);
   const isMac = osType() === "macos";
   const pasteKey = isMac ? "⌘V" : "Ctrl+V";
 
+  const verticalClass = isTopPosition(dockPosition) ? "top" : "bottom";
+  const alignClass = horizontalAlignClass(dockPosition);
+
   const refreshOverlaySettings = async () => {
     try {
       const settings = await commands.getAppSettings();
-      if (settings.status === "ok") {
-        setPosition(
-          settings.data.overlay_position === "top" ? "top" : "bottom",
-        );
+      if (settings.status === "ok" && settings.data.overlay_position) {
+        setDockPosition(settings.data.overlay_position);
       }
     } catch {
       // Keep previous/default placement
@@ -113,6 +122,12 @@ const RecordingOverlay: React.FC = () => {
           unlisteners.push(unlisten);
         }
       };
+
+      register(
+        await listen<OverlayPosition>("overlay-position-changed", (event) => {
+          setDockPosition(event.payload);
+        }),
+      );
 
       register(
         await listen<Notice>("overlay-notice", (event) => {
@@ -250,11 +265,10 @@ const RecordingOverlay: React.FC = () => {
     const el = capRef.current;
     if (!el) return;
     setOverflowing(el.scrollHeight > el.clientHeight + 1);
-    if (pinnedRef.current) el.scrollTop = el.scrollHeight;
+    el.scrollTop = el.scrollHeight;
   }, [streamText, modelLoadSlow, notice, state]);
 
   useEffect(() => {
-    pinnedRef.current = true;
     setOverflowing(false);
   }, [session]);
 
@@ -274,12 +288,6 @@ const RecordingOverlay: React.FC = () => {
   }, [probeLabel, isVisible, state]);
 
   if (!isVisible && !shownNotice) return null;
-
-  const handleStreamScroll = () => {
-    const el = capRef.current;
-    if (!el) return;
-    pinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 16;
-  };
 
   // Chronological left-scrolling waveform: newest bar enters on the right and scrolls left
   const renderWaveform = (mode: "ready" | "arming" | "processing") => (
@@ -314,24 +322,14 @@ const RecordingOverlay: React.FC = () => {
     </div>
   );
 
-  const handleDragStart = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    void getCurrentWindow().startDragging();
-  };
-
   // ---- State 1: Hands-Free Deactivated Dark Microphone Capsule ----
   if (state === "deactivated") {
     return (
       <div
-        dir={direction}
-        className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+        dir="ltr"
+        className={`ov-stage ${verticalClass} ${alignClass} ov-fade ${isVisible ? "show" : ""}`}
       >
-        <div
-          className="sdeact-indicator"
-          onMouseDown={handleDragStart}
-          aria-hidden="true"
-        >
+        <div className="sdeact-indicator" aria-hidden="true">
           <svg
             className="sdeact-icon"
             viewBox="0 0 24 24"
@@ -355,18 +353,17 @@ const RecordingOverlay: React.FC = () => {
   if (state === "focus_copied") {
     return (
       <div
-        dir={direction}
-        className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+        dir="ltr"
+        className={`ov-stage ${verticalClass} ${alignClass} ov-fade ${isVisible ? "show" : ""}`}
       >
         <span ref={noticeProbeRef} className="nlabel nprobe" aria-hidden="true">
           {focusCopiedLabel}
         </span>
         <div
           className="scard compact ccopied"
-          onMouseDown={handleDragStart}
           style={noticeWidth ? { width: noticeWidth } : undefined}
         >
-          <div className="sbase snotice">
+          <div className="sbase snotice" dir={direction}>
             <svg
               className="cglyph"
               viewBox="0 0 16 16"
@@ -392,7 +389,7 @@ const RecordingOverlay: React.FC = () => {
   );
 
   const noticeRow = (
-    <div className="sbase snotice">
+    <div className="sbase snotice" dir={direction}>
       <NoticeBadgeIcon className="nglyph" />
       <span className="nlabel">{noticeTitle}</span>
     </div>
@@ -420,21 +417,18 @@ const RecordingOverlay: React.FC = () => {
       : hasText || loadingNotice;
 
     return (
-      <div dir={direction} className={`ov-stage ${position}`}>
+      <div dir="ltr" className={`ov-stage ${verticalClass} ${alignClass}`}>
         {noticeProbe}
         <div
           key={session}
-          className={`sstream-wrap ${position} ${isVisible ? "" : "leaving"}`}
+          className={`sstream-wrap ${verticalClass} ${alignClass} ${isVisible ? "" : "leaving"}`}
         >
           {showPreviewBubble && (
-            <div
-              className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}
-              onMouseDown={handleDragStart}
-            >
+            <div className={`spreview-bubble ${liveNotice ? "cnotice" : ""}`}>
               <div
+                dir={direction}
                 className={`stext-cap ${overflowing ? "overflowing" : ""}`}
                 ref={capRef}
-                onScroll={handleStreamScroll}
               >
                 <p>
                   {loadingNotice && (
@@ -456,7 +450,6 @@ const RecordingOverlay: React.FC = () => {
           )}
           <div
             className={`scard compact ${working ? "cworking" : ""} ${noticeClass}`}
-            onMouseDown={handleDragStart}
             style={liveNotice ? { width: noticeWidth } : undefined}
           >
             {liveNotice
@@ -475,13 +468,12 @@ const RecordingOverlay: React.FC = () => {
 
   return (
     <div
-      dir={direction}
-      className={`ov-stage ${position} ov-fade ${isVisible ? "show" : ""}`}
+      dir="ltr"
+      className={`ov-stage ${verticalClass} ${alignClass} ov-fade ${isVisible ? "show" : ""}`}
     >
       {noticeProbe}
       <div
         className={`scard compact ${working && isVisible ? "cworking" : ""} ${noticeClass}`}
-        onMouseDown={handleDragStart}
         style={shownNotice ? { width: noticeWidth } : undefined}
       >
         {shownNotice

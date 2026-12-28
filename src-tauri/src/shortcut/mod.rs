@@ -758,7 +758,11 @@ pub fn change_overlay_position_setting(app: AppHandle, position: String) -> Resu
         // "none" is retired (visibility is overlay_style now); fold legacy callers
         // onto Bottom rather than warn.
         "none" | "bottom" => OverlayPosition::Bottom,
+        "bottom_left" => OverlayPosition::BottomLeft,
+        "bottom_right" => OverlayPosition::BottomRight,
         "top" => OverlayPosition::Top,
+        "top_left" => OverlayPosition::TopLeft,
+        "top_right" => OverlayPosition::TopRight,
         other => {
             warn!("Invalid overlay position '{}', defaulting to bottom", other);
             OverlayPosition::Bottom

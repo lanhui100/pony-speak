@@ -561,7 +561,11 @@
           "description": "Hol jelenjen meg a lebegő jelző a képernyőn felvétel és átírás közben.",
           "options": {
             "bottom": "Alul",
-            "top": "Felül"
+            "top": "Felül",
+            "topLeft": "Top Left",
+            "topRight": "Top Right",
+            "bottomLeft": "Bottom Left",
+            "bottomRight": "Bottom Right"
           }
         }
       },
