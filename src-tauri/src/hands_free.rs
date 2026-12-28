@@ -184,13 +184,11 @@ pub fn pause_to_deactivated(app: &AppHandle) {
 
     // Guarantee complete microphone release (zero capture/inference) even if
     // `always_on_microphone` or `lazy_stream_close` is enabled.
+    // Note: `cancel_current_operation_with_outcome` already transitions the
+    // overlay to `deactivated` and emits `hands-free-state` when Hands-Free
+    // mode is enabled, so do not trigger a duplicate transition here.
     if let Some(audio_manager) = app.try_state::<Arc<AudioRecordingManager>>() {
         audio_manager.stop_microphone_stream();
-    }
-
-    if settings::get_settings(app).hands_free_mode {
-        overlay::show_deactivated_overlay(app);
-        let _ = app.emit_to("recording_overlay", "hands-free-state", "deactivated");
     }
 }
 
