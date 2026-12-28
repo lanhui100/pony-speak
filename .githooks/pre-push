@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# L0-b: pre-push gate (target: 10-60s, affected-scope incremental verification).
+# Reads Git pre-push stdin tuples (<local_ref> <local_oid> <remote_ref> <remote_oid>).
+# Skip once if genuinely needed: git push --no-verify
+set -euo pipefail
+
+if [ "${PONY_SKIP_HOOKS:-0}" = "1" ]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# Resolve bun/bunx across interactive and GUI/Windows Git Bash PATHs.
+for extra_bin in "$HOME/.bun/bin" "$HOME/.local/bin"; do
+  if [ -d "$extra_bin" ]; then
+    PATH="$extra_bin:$PATH"
+  fi
+done
+export PATH
+
+resolve_local_bin() {
+  local tool="$1"
+  for candidate in "./node_modules/.bin/${tool}" "./node_modules/.bin/${tool}.exe" "./node_modules/.bin/${tool}.cmd"; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+zero_oid="0000000000000000000000000000000000000000"
+remote_name="${1:-origin}"
+
+collect_range_files() {
+  local local_oid="$1"
+  local remote_oid="$2"
+  local base_ref=""
+
+  if [ "$remote_oid" != "$zero_oid" ] && git cat-file -e "${remote_oid}^{commit}" 2>/dev/null; then
+    base_ref="$remote_oid"
+  else
+    local default_branch=""
+    default_branch="$(git symbolic-ref --quiet "refs/remotes/${remote_name}/HEAD" 2>/dev/null || true)"
+    if [ -n "$default_branch" ] && git rev-parse --verify "$default_branch" >/dev/null 2>&1; then
+      base_ref="$(git merge-base "$local_oid" "$default_branch" 2>/dev/null || true)"
+    elif git rev-parse --verify "${remote_name}/main" >/dev/null 2>&1; then
+      base_ref="$(git merge-base "$local_oid" "${remote_name}/main" 2>/dev/null || true)"
+    elif git rev-parse --verify "${local_oid}~1" >/dev/null 2>&1; then
+      base_ref="${local_oid}~1"
+    fi
+  fi
+
+  if [ -n "$base_ref" ]; then
+    git diff --name-only -z "${base_ref}..${local_oid}"
+  else
+    git diff-tree --no-commit-id --name-only -r -z "$local_oid"
+  fi
+}
+
+changed_files=()
+saw_stdin=0
+had_non_delete=0
+
+if [ ! -t 0 ]; then
+  while read -r local_ref local_oid remote_ref remote_oid; do
+    [ -n "${local_oid:-}" ] || continue
+    saw_stdin=1
+    # Remote branch/tag deletion: local_oid is all zeros -> nothing to verify.
+    if [ "$local_oid" = "$zero_oid" ]; then
+      continue
+    fi
+    had_non_delete=1
+    while IFS= read -r -d '' f; do
+      changed_files+=("$f")
+    done < <(collect_range_files "$local_oid" "${remote_oid:-$zero_oid}")
+  done
+fi
+
+if [ "$saw_stdin" -eq 1 ] && [ "$had_non_delete" -eq 0 ]; then
+  echo "[pre-push] remote ref deletion only; skipping checks"
+  exit 0
+fi
+
+# Fallback when invoked manually without stdin.
+if [ "$saw_stdin" -eq 0 ]; then
+  head_oid="$(git rev-parse HEAD)"
+  while IFS= read -r -d '' f; do
+    changed_files+=("$f")
+  done < <(collect_range_files "$head_oid" "$zero_oid")
+fi
+
+if [ "${#changed_files[@]}" -eq 0 ]; then
+  echo "[pre-push] no changed files to check"
+  exit 0
+fi
+
+frontend_changed=0
+rust_changed=0
+catalog_changed=0
+workflows_changed=0
+
+for f in "${changed_files[@]}"; do
+  case "$f" in
+    src/*|index.html|package.json|bun.lock|tsconfig*.json|vite.config.ts|eslint.config.js|scripts/*)
+      frontend_changed=1
+      ;;
+  esac
+  case "$f" in
+    src-tauri/*)
+      rust_changed=1
+      ;;
+  esac
+  case "$f" in
+    src-tauri/src/catalog/*|src/i18n/languages.ts|package.json|bun.lock|scripts/sync-catalog.ts|scripts/check-model-language-coverage.ts)
+      catalog_changed=1
+      ;;
+  esac
+  case "$f" in
+    .github/workflows/*)
+      workflows_changed=1
+      ;;
+  esac
+done
+
+echo "[pre-push] scope: frontend=$frontend_changed rust=$rust_changed catalog=$catalog_changed workflows=$workflows_changed (${#changed_files[@]} file entries)"
+
+if [ "$frontend_changed" -eq 0 ] && [ "$rust_changed" -eq 0 ] && [ "$catalog_changed" -eq 0 ] && [ "$workflows_changed" -eq 0 ]; then
+  echo "[pre-push] docs/metadata-only push; skipping heavy checks"
+  exit 0
+fi
+
+echo "[pre-push] version sync"
+node scripts/check-version-sync.mjs
+
+if [ "$catalog_changed" -eq 1 ]; then
+  if command -v bun >/dev/null 2>&1; then
+    echo "[pre-push] catalog & model language coverage"
+    bun scripts/sync-catalog.ts --check
+    bun scripts/check-model-language-coverage.ts
+  else
+    echo "[pre-push] WARN: bun not in PATH; skipping catalog/language checks (CI will enforce)" >&2
+  fi
+fi
+
+if [ "$workflows_changed" -eq 1 ] && command -v actionlint >/dev/null 2>&1; then
+  shopt -s nullglob
+  wf_files=(.github/workflows/*.yml .github/workflows/*.yaml)
+  shopt -u nullglob
+  if [ "${#wf_files[@]}" -gt 0 ]; then
+    echo "[pre-push] actionlint (${#wf_files[@]} workflow files)"
+    actionlint -no-color -- "${wf_files[@]}"
+  fi
+fi
+
+if [ "$frontend_changed" -eq 1 ]; then
+  if command -v bun >/dev/null 2>&1; then
+    echo "[pre-push] frontend unit tests"
+    node scripts/run-frontend-tests.mjs
+  else
+    echo "[pre-push] WARN: bun not in PATH; skipping frontend unit tests (CI will enforce)" >&2
+  fi
+  if tsc_bin="$(resolve_local_bin tsc)"; then
+    echo "[pre-push] TypeScript type-check (tsc --noEmit)"
+    "$tsc_bin" --noEmit
+  elif command -v bunx >/dev/null 2>&1; then
+    echo "[pre-push] TypeScript type-check (bunx tsc --noEmit)"
+    bunx tsc --noEmit
+  else
+    echo "[pre-push] WARN: tsc unavailable; run 'bun install' first" >&2
+  fi
+fi
+
+if [ "$rust_changed" -eq 1 ]; then
+  if command -v cargo >/dev/null 2>&1; then
+    echo "[pre-push] cargo fmt --check"
+    (cd src-tauri && cargo fmt -- --check)
+    if [ "${PONY_PREPUSH_CLIPPY:-0}" = "1" ]; then
+      echo "[pre-push] cargo clippy --all-targets -- -D warnings"
+      (cd src-tauri && cargo clippy --all-targets -- -D warnings)
+    else
+      echo "[pre-push] cargo check --tests"
+      (cd src-tauri && cargo check --tests)
+    fi
+  else
+    echo "[pre-push] WARN: cargo not in PATH; skipping Rust pre-push checks" >&2
+  fi
+fi
+
+echo "[pre-push] passed"

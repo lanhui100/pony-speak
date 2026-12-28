@@ -19,6 +19,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  ACTIONLINT_VERSION: "1.7.7"
+
 jobs:
   code-quality:
     runs-on: ubuntu-latest
@@ -29,6 +32,14 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -48,8 +59,11 @@ jobs:
       - name: Check bundled model catalog matches @handy-computer/models
         run: bun run check:catalog
 
-      - name: Test keyboard utilities
-        run: bun run test:keyboard
+      - name: Run frontend unit tests
+        run: bun run test:frontend
+
+      - name: Run CI scope self-tests
+        run: bun run test:ci-scope
 
       - name: Run ESLint
         run: bun run lint
@@ -57,20 +71,36 @@ jobs:
       - name: Run prettier (frontend)
         run: bun run format:check:frontend
 
+      - name: Cache actionlint
+        id: cache-actionlint
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/actionlint
+          key: actionlint-${{ runner.os }}-${{ runner.arch }}-${{ env.ACTIONLINT_VERSION }}
+
       - name: Install actionlint
+        if: steps.cache-actionlint.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          version="1.7.7"
+          version="${ACTIONLINT_VERSION}"
           archive="actionlint_${version}_linux_amd64.tar.gz"
           base="https://github.com/rhysd/actionlint/releases/download/v${version}"
           curl -fsSL -o "/tmp/${archive}" "${base}/${archive}"
           curl -fsSL -o /tmp/actionlint_checksums.txt "${base}/actionlint_${version}_checksums.txt"
           (cd /tmp && grep -E "[[:space:]]${archive}\$" actionlint_checksums.txt | sha256sum -c -)
-          sudo tar -xzf "/tmp/${archive}" -C /usr/local/bin actionlint
-          actionlint --version
+          mkdir -p "${HOME}/.local/bin"
+          tar -xzf "/tmp/${archive}" -C "${HOME}/.local/bin" actionlint
+          chmod +x "${HOME}/.local/bin/actionlint"
 
-      - name: Run actionlint on workflows
-        run: bun run check:workflows
+      - name: Add actionlint to PATH and run on workflows
+        run: |
+          set -euo pipefail
+          export PATH="${HOME}/.local/bin:${PATH}"
+          actionlint --version
+          bun run check:workflows
 
       - name: Build frontend (tsc type-check + vite build)
         run: bun run build
+
+      - name: Check frontend bundle size budget
+        run: bun run check:bundle-budget

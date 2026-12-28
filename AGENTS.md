@@ -38,7 +38,10 @@ bun run format            # Prettier + cargo fmt
 bun run format:check      # Check formatting without changes
 bun run format:frontend   # Prettier only
 bun run format:backend    # cargo fmt only
-bun run verify            # Local quick gates (versions/scripts/lint/actionlint/prettier/tsc+vite)
+bun run hooks:install     # Install .githooks (pre-commit incremental + pre-push scope gate)
+bun run test:frontend     # Auto-discover and run all src/**/*.test.ts
+bun run check:bundle-budget # Enforce gzip bundle size ceilings on dist/assets/
+bun run verify            # Local quick gates (versions/scripts/tests/lint/actionlint/prettier/build/bundle-budget)
 ```
 
 **Quality gates (see [docs/architecture/ci-gates.md](docs/architecture/ci-gates.md)):**

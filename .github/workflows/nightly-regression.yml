@@ -1,0 +1,117 @@
+name: "Nightly Regression"
+
+# L4 定期全量回归：每日定时 + 手动触发。
+# 全部无缓存冷启动验证（前端全量 + Playwright + Rust 全量 + cargo-audit + Windows 完整打包与体积审计），
+# 不透传任何发布签名 secrets（仅 contents: read）。
+
+on:
+  schedule:
+    # Daily at 03:30 UTC (11:30 CST)
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-regression
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  frontend-full:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (fresh, frozen lockfile)
+        run: bun install --frozen-lockfile
+
+      - name: Run frontend quality & unit test gates
+        run: |
+          set -euo pipefail
+          bun run check:versions
+          bun run check:translations
+          bun run check:color-fallbacks
+          bun run check:model-languages
+          bun run check:catalog
+          bun run test:frontend
+          bun run test:ci-scope
+          bun run lint
+          bun run format:check:frontend
+          bun run build
+          bun run check:bundle-budget
+
+      - name: Install Playwright Chromium
+        run: bunx playwright install chromium
+
+      - name: Run Playwright smoke tests
+        run: bun run test:playwright
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: nightly-playwright-report
+          path: playwright-report/
+          retention-days: 7
+
+  rust-full-and-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt -- --check
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev libssl-dev libgtk-layer-shell-dev \
+            libvulkan-dev glslc spirv-headers
+
+      - name: Install cargo-nextest and cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest,cargo-audit
+
+      - name: Run full Rust tests (uncached, nextest)
+        working-directory: src-tauri
+        run: cargo nextest run --no-fail-fast
+
+      - name: Run Rust doc-tests
+        working-directory: src-tauri
+        run: cargo test --doc
+
+      - name: Run Clippy (advisory)
+        continue-on-error: true
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run cargo-audit (advisory)
+        continue-on-error: true
+        working-directory: src-tauri
+        run: cargo audit
+
+  windows-full-build:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      platform: "windows-latest"
+      target: "x86_64-pc-windows-msvc"
+      build-args: ""
+      asset-prefix: "pony-speak-nightly"
+      upload-artifacts: true
+      no-cache: true
