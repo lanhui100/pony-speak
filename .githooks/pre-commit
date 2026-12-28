@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# L0-a: pre-commit gate (target: 1-5s, strictly incremental on staged files).
+# Skip once if genuinely needed: git commit --no-verify
+set -euo pipefail
+
+if [ "${PONY_SKIP_HOOKS:-0}" = "1" ]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# Resolve bun/bunx across interactive and GUI/Windows Git Bash PATHs.
+for extra_bin in "$HOME/.bun/bin" "$HOME/.local/bin"; do
+  if [ -d "$extra_bin" ]; then
+    PATH="$extra_bin:$PATH"
+  fi
+done
+export PATH
+
+resolve_local_bin() {
+  local tool="$1"
+  for candidate in "./node_modules/.bin/${tool}" "./node_modules/.bin/${tool}.exe" "./node_modules/.bin/${tool}.cmd"; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Detect deletions too for i18n/version checks, while formatting/linting checks ACMR files.
+staged_all=()
+while IFS= read -r -d '' f; do
+  staged_all+=("$f")
+done < <(git diff --cached --name-only -z --diff-filter=ACMRD)
+
+if [ "${#staged_all[@]}" -eq 0 ]; then
+  exit 0
+fi
+
+staged_existing=()
+while IFS= read -r -d '' f; do
+  staged_existing+=("$f")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+# Guard against partial-staging mismatch: warn and refuse silent mis-checks unless opted in.
+unstaged_dirty=()
+while IFS= read -r -d '' f; do
+  unstaged_dirty+=("$f")
+done < <(git diff --name-only -z)
+
+if [ "${#unstaged_dirty[@]}" -gt 0 ] && [ "${#staged_existing[@]}" -gt 0 ]; then
+  partial=()
+  for sf in "${staged_existing[@]}"; do
+    for uf in "${unstaged_dirty[@]}"; do
+      if [ "$sf" = "$uf" ]; then
+        partial+=("$sf")
+        break
+      fi
+    done
+  done
+  if [ "${#partial[@]}" -gt 0 ] && [ "${PONY_ALLOW_PARTIAL_STAGE:-0}" != "1" ]; then
+    echo "[pre-commit] ERROR: partially staged files detected (working tree differs from index):" >&2
+    printf '  - %s\n' "${partial[@]}" >&2
+    echo "[pre-commit] Stage all changes or stash unstaged hunks before committing (override: PONY_ALLOW_PARTIAL_STAGE=1)." >&2
+    exit 1
+  fi
+fi
+
+prettier_files=()
+eslint_files=()
+rust_files=()
+workflow_files=()
+check_versions=0
+check_translations=0
+check_color_fallbacks=0
+
+for f in "${staged_all[@]}"; do
+  case "$f" in
+    package.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/Cargo.lock)
+      check_versions=1
+      ;;
+  esac
+  case "$f" in
+    src/i18n/*)
+      check_translations=1
+      ;;
+  esac
+  case "$f" in
+    src/*.css)
+      check_color_fallbacks=1
+      ;;
+  esac
+done
+
+for f in "${staged_existing[@]}"; do
+  case "$f" in
+    .github/workflows/*.yml|.github/workflows/*.yaml)
+      workflow_files+=("$f")
+      ;;
+  esac
+  case "$f" in
+    src/*.ts|src/*.tsx)
+      eslint_files+=("$f")
+      ;;
+  esac
+  case "$f" in
+    src-tauri/*.rs)
+      rust_files+=("$f")
+      ;;
+  esac
+  case "$f" in
+    *.ts|*.tsx|*.js|*.mjs|*.cjs|*.json|*.css|*.md|*.html|*.yml|*.yaml)
+      prettier_files+=("$f")
+      ;;
+  esac
+done
+
+run_step() {
+  local label="$1"
+  shift
+  echo "[pre-commit] $label"
+  "$@"
+}
+
+if [ "$check_versions" -eq 1 ]; then
+  run_step "version sync" node scripts/check-version-sync.mjs
+fi
+
+if [ "$check_translations" -eq 1 ]; then
+  if command -v bun >/dev/null 2>&1; then
+    run_step "translations" bun scripts/check-translations.ts
+  else
+    echo "[pre-commit] WARN: bun not in PATH; skipping translation check (CI will enforce)" >&2
+  fi
+fi
+
+if [ "$check_color_fallbacks" -eq 1 ]; then
+  if command -v bun >/dev/null 2>&1; then
+    run_step "color-mix fallbacks" bun scripts/check-color-fallbacks.ts
+  else
+    echo "[pre-commit] WARN: bun not in PATH; skipping color-mix check (CI will enforce)" >&2
+  fi
+fi
+
+if [ "${#prettier_files[@]}" -gt 0 ]; then
+  if prettier_bin="$(resolve_local_bin prettier)"; then
+    run_step "prettier (${#prettier_files[@]} staged files)" "$prettier_bin" --check --ignore-unknown -- "${prettier_files[@]}"
+  elif command -v bunx >/dev/null 2>&1; then
+    run_step "prettier (${#prettier_files[@]} staged files)" bunx prettier --check --ignore-unknown -- "${prettier_files[@]}"
+  else
+    echo "[pre-commit] WARN: prettier unavailable; run 'bun install' first" >&2
+  fi
+fi
+
+if [ "${#eslint_files[@]}" -gt 0 ]; then
+  if eslint_bin="$(resolve_local_bin eslint)"; then
+    run_step "eslint (${#eslint_files[@]} staged files)" "$eslint_bin" -- "${eslint_files[@]}"
+  elif command -v bunx >/dev/null 2>&1; then
+    run_step "eslint (${#eslint_files[@]} staged files)" bunx eslint -- "${eslint_files[@]}"
+  else
+    echo "[pre-commit] WARN: eslint unavailable; run 'bun install' first" >&2
+  fi
+fi
+
+if [ "${#rust_files[@]}" -gt 0 ]; then
+  if command -v rustfmt >/dev/null 2>&1; then
+    run_step "rustfmt (${#rust_files[@]} staged files)" rustfmt --edition 2021 --check -- "${rust_files[@]}"
+  else
+    echo "[pre-commit] WARN: rustfmt not in PATH; skipping Rust format check" >&2
+  fi
+fi
+
+if [ "${#workflow_files[@]}" -gt 0 ]; then
+  if command -v actionlint >/dev/null 2>&1; then
+    run_step "actionlint (${#workflow_files[@]} workflow files)" actionlint -no-color -- "${workflow_files[@]}"
+  else
+    echo "[pre-commit] INFO: actionlint not installed locally (CI will enforce)" >&2
+  fi
+fi
+
+echo "[pre-commit] passed"
