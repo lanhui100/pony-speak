@@ -25,7 +25,7 @@ use anyhow::Result;
 use chunked::{ChunkSetup, ChunkedDecode};
 use live::LiveSession;
 use log::{debug, error, info, warn};
-use policy::{batch_decode, live_decode_with_preview, BatchDecode, ModelTraits};
+use policy::{batch_decode, live_decode_with_policy, BatchDecode, ModelTraits};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -922,10 +922,12 @@ impl TranscriptionManager {
         );
         let settings = get_settings(&self.app_handle);
         let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
-        let mode = live_decode_with_preview(
+        let plan = self.language_plan(&settings, &model_id, &info);
+        let mode = live_decode_with_policy(
             ModelTraits::of(&info),
             settings.long_form_chunking,
             live_preview_enabled,
+            plan.detects(),
         );
         let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id, parent_cx) else {
             // Nothing to decode live: the recording is transcribed in batch.

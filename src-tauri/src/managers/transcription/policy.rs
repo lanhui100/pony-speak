@@ -63,7 +63,22 @@ pub fn live_decode_with_preview(
     long_form_chunking: bool,
     live_preview_enabled: bool,
 ) -> LiveDecode {
-    if model.streaming {
+    live_decode_with_policy(model, long_form_chunking, live_preview_enabled, false)
+}
+
+/// Full live decode selector taking external language detection into account.
+///
+/// Native streaming fixes the language before any audio arrives, so when an
+/// external language detector (`VoxLingua107`) is required (`needs_external_language_detect`),
+/// streaming is bypassed in favor of chunked preview / chunked / batch decode
+/// where audio is available to detect the spoken language first.
+pub fn live_decode_with_policy(
+    model: ModelTraits,
+    long_form_chunking: bool,
+    live_preview_enabled: bool,
+    needs_external_language_detect: bool,
+) -> LiveDecode {
+    if model.streaming && !needs_external_language_detect {
         LiveDecode::Stream
     } else if live_preview_enabled {
         LiveDecode::ChunkedPreview
@@ -81,5 +96,51 @@ pub fn batch_decode(model: ModelTraits, long_form_chunking: bool) -> BatchDecode
         BatchDecode::Chunked
     } else {
         BatchDecode::Whole
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_model_streams_when_no_external_language_detect_needed() {
+        let tinyasr = ModelTraits {
+            streaming: true,
+            long_form: true,
+        };
+        assert_eq!(
+            live_decode_with_policy(tinyasr, true, true, false),
+            LiveDecode::Stream
+        );
+        assert_eq!(
+            live_decode_with_policy(tinyasr, false, false, false),
+            LiveDecode::Stream
+        );
+    }
+
+    #[test]
+    fn streaming_model_bypasses_stream_when_external_language_detect_needed() {
+        let tinyasr = ModelTraits {
+            streaming: true,
+            long_form: true,
+        };
+        assert_eq!(
+            live_decode_with_policy(tinyasr, true, true, true),
+            LiveDecode::ChunkedPreview
+        );
+        assert_eq!(
+            live_decode_with_policy(tinyasr, true, false, true),
+            LiveDecode::None
+        );
+
+        let short_window_streaming = ModelTraits {
+            streaming: true,
+            long_form: false,
+        };
+        assert_eq!(
+            live_decode_with_policy(short_window_streaming, true, false, true),
+            LiveDecode::Chunked
+        );
     }
 }

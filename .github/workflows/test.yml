@@ -78,10 +78,15 @@ jobs:
         with:
           tool: nextest
 
-      - name: Run Rust unit & integration tests (nextest)
+      - name: Run Rust unit & integration tests (nextest, default MIT build)
         if: steps.scope.outputs.rust == 'true'
         working-directory: src-tauri
         run: cargo nextest run --no-fail-fast
+
+      - name: Run Rust unit & integration tests (nextest, --features tinyasr GPL-3.0 build)
+        if: steps.scope.outputs.rust == 'true'
+        working-directory: src-tauri
+        run: cargo nextest run --no-fail-fast --features tinyasr
 
       - name: Run Rust doc-tests
         if: steps.scope.outputs.rust == 'true'
@@ -160,3 +165,4 @@ jobs:
           mkdir -p dist
           cd src-tauri
           cargo check --tests
+          cargo check --tests --features tinyasr
