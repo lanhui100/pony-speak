@@ -1,6 +1,6 @@
 [package]
 name = "pony-speak"
-version = "0.13.0"
+version = "0.13.3"
 description = "Pony Speak"
 authors = ["Pony Speak contributors"]
 edition = "2021"
@@ -25,8 +25,9 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 
 [features]
-default = []
+default = ["tinyasr"]
 # Enable Telegram TinyASR (.tzf / .tzf.gz) CPU-only backend (GPL-3.0-or-later).
+# Disable via `--no-default-features` for a pure MIT build.
 tinyasr = ["dep:tinyasr"]
 
 [dependencies]
@@ -93,9 +94,10 @@ libc = "0.2"
 transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "serde",
 ] }
-# Optional GPL-3.0-or-later CPU-only INT4 ASR backend (Telegram TinyASR).
-# Source code of Pony Speak remains MIT; binaries built with `--features tinyasr`
-# are distributed under GPL-3.0-or-later (see LICENSE-GPL-3.0).
+# GPL-3.0-or-later CPU-only INT4 ASR backend (Telegram TinyASR), enabled by default.
+# Source code of Pony Speak remains MIT; official binaries including `tinyasr`
+# are distributed under GPL-3.0-or-later (see LICENSE-GPL-3.0). Build with
+# `--no-default-features` to omit TinyASR for a pure MIT binary.
 tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "39021c5372df3d311c9968583c60331e03ab097b", optional = true }
 handy-keys = "0.3.5"
 ferrous-opencc = "0.2.3"

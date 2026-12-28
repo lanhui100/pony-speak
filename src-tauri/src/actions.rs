@@ -1856,13 +1856,36 @@ impl ShortcutAction for TranscribeAction {
                     });
 
                     // Enhanced voiceprint gate (speaker verification + optional segment filter).
+                    // When a live stream is already running and audio won't be short-clip padded
+                    // (>= 1s), overlap `finalize_live` with `voiceprint.verify` so accepted
+                    // utterances don't pay the 0.6-3.4s voiceprint cost serially before ASR.
                     let mut samples = samples;
+                    let mut parallel_live: Option<(
+                        Instant,
+                        std::time::SystemTime,
+                        tauri::async_runtime::JoinHandle<
+                            anyhow::Result<crate::managers::transcription::LiveFinalizeResult>,
+                        >,
+                    )> = None;
                     if let Some(vp_state) =
                         ah.try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
                     {
                         let vp_settings = get_settings(&ah);
                         let is_hands_free = crate::hands_free::is_active();
                         if vp_settings.voiceprint_enabled {
+                            // Overlap live finalization only when audio is >= 1s (no short-clip
+                            // padding mismatch) and a live stream is actually open.
+                            if samples.len() >= 16_000 && tm.has_open_stream() {
+                                let live_started = Instant::now();
+                                let live_started_sys = std::time::SystemTime::now();
+                                let tm_for_live = Arc::clone(&tm);
+                                let recorded_len = samples.len();
+                                let live_handle = tauri::async_runtime::spawn_blocking(move || {
+                                    tm_for_live.take_live_finalize(recorded_len)
+                                });
+                                parallel_live = Some((live_started, live_started_sys, live_handle));
+                            }
+
                             let vp = Arc::clone(&vp_state);
                             let pcm_for_vp = samples.clone();
                             let vp_settings_clone = vp_settings.clone();
@@ -1923,6 +1946,10 @@ impl ShortcutAction for TranscribeAction {
                                     false,
                                 );
                                 dictation_trace.finish();
+                                if let Some((_, _, live_handle)) = parallel_live.take() {
+                                    tm.cancel_transcription();
+                                    drop(live_handle);
+                                }
                                 tm.cancel_stream();
                                 finish_without_text(&ah, false, 0, stop_time);
                                 return;
@@ -1936,6 +1963,9 @@ impl ShortcutAction for TranscribeAction {
                                     samples.len(),
                                     filtered.len()
                                 );
+                                if let Some((_, _, live_handle)) = parallel_live.take() {
+                                    let _ = live_handle.await;
+                                }
                                 tm.cancel_stream();
                                 samples = filtered;
                             }
@@ -1962,14 +1992,37 @@ impl ShortcutAction for TranscribeAction {
                         crate::audio_toolkit::save_wav_file(&wav_path, &samples_for_wav)
                     });
 
-                    // Transcribe concurrently with WAV save: the live decode's
-                    // result when it has one (all audio was already fed to it),
-                    // otherwise a batch run of the samples. A cancel is surfaced
-                    // as an error, so it never starts a batch run.
-                    let transcription_time = Instant::now();
-                    let mut transcription_span =
-                        crate::observability::TranscriptionSpan::start(dictation_trace.context());
-                    let transcription_result = tm.transcribe_recording(samples);
+                    // Transcribe concurrently with WAV save: reuse the already-started
+                    // parallel live finalize when available, otherwise finalize or run batch.
+                    let (transcription_time, mut transcription_span, transcription_result) =
+                        if let Some((live_started, live_started_sys, live_handle)) = parallel_live {
+                            let live_span = crate::observability::TranscriptionSpan::start_at(
+                                dictation_trace.context(),
+                                Some(live_started_sys),
+                            );
+                            let live_res = match live_handle.await {
+                                Ok(Ok(live)) => Ok(live),
+                                Ok(Err(e)) => Err(e),
+                                Err(e) => {
+                                    error!("Parallel live finalize task panicked: {}", e);
+                                    Ok(crate::managers::transcription::LiveFinalizeResult::empty())
+                                }
+                            };
+                            let result = match live_res {
+                                Ok(live) => {
+                                    tm.complete_recording_with_live(live_started, samples, live)
+                                }
+                                Err(e) => Err(e),
+                            };
+                            (live_started, live_span, result)
+                        } else {
+                            let transcription_time = Instant::now();
+                            let transcription_span = crate::observability::TranscriptionSpan::start(
+                                dictation_trace.context(),
+                            );
+                            let result = tm.transcribe_recording(samples);
+                            (transcription_time, transcription_span, result)
+                        };
                     match &transcription_result {
                         Ok(result) => {
                             if let Some(metrics) = &result.metrics {

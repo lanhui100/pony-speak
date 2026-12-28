@@ -1136,6 +1136,13 @@ impl ModelManager {
                 added += 1;
             }
         }
+        for (desc, file) in crate::catalog::extra_offered_quant_models() {
+            let info = desc.to_model_info_for_file(file, &DiskStatus::default());
+            if let Entry::Vacant(slot) = available_models.entry(info.id.clone()) {
+                slot.insert(info);
+                added += 1;
+            }
+        }
         info!("Seeded {} catalog model(s) into the registry", added);
     }
 
@@ -1379,8 +1386,12 @@ impl ModelManager {
     }
 
     /// Whether `filename` is a catalog-listed quant of `repo_id` other than
-    /// the default — the only quant the catalog seeds and offers for download.
+    /// the default (and not an explicitly offered extra quant) — on-disk-only
+    /// alternate quants disappear when their file is deleted.
     fn is_catalog_alternate_quant(repo_id: &str, filename: &str) -> bool {
+        if crate::catalog::is_extra_offered_quant(repo_id, filename) {
+            return false;
+        }
         crate::catalog::file_in_catalog(filename, Some(repo_id)).is_some_and(|(desc, file)| {
             desc.default_file()
                 .is_some_and(|d| d.filename != file.filename)

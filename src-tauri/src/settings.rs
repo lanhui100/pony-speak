@@ -2410,6 +2410,12 @@ mod tests {
         assert!(!linux_self_update_possible(None, all));
     }
 
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn self_update_remains_enabled_with_tinyasr_default_build() {
+        assert!(self_update_possible());
+    }
+
     #[test]
     fn step2_chinese_post_process_defaults_are_configured() {
         let defaults = get_default_settings();

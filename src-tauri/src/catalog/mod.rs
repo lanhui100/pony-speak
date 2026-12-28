@@ -344,6 +344,13 @@ pub fn offers_language(identity: &str) -> bool {
     LANGUAGES.contains(identity)
 }
 
+/// Additional quantizations of catalog models explicitly offered for one-click
+/// download alongside the package default (without mutating verbatim `catalog.json`).
+/// Lighter Q5_K_M / Q4_K_M quants of Qwen3-ASR 1.7B cut memory-bandwidth decode
+/// latency by ~30-40% on laptops while preserving near-identical accuracy.
+const EXTRA_OFFERED_QUANTS: &[(&str, &[&str])] =
+    &[("handy-computer/Qwen3-ASR-1.7B-gguf", &["Q5_K_M", "Q4_K_M"])];
+
 /// Every transcription model Pony Speak can download, normalised into descriptors.
 pub static CATALOG: Lazy<Vec<ModelDescriptor>> = Lazy::new(|| {
     #[allow(unused_mut)]
@@ -355,6 +362,34 @@ pub static CATALOG: Lazy<Vec<ModelDescriptor>> = Lazy::new(|| {
     entries.extend(tinyasr::tinyasr_descriptors());
     entries
 });
+
+/// Extra non-default quantizations offered for one-click download in the UI.
+pub fn extra_offered_quant_models() -> Vec<(&'static ModelDescriptor, &'static QuantFile)> {
+    let mut out = Vec::new();
+    for (repo, quants) in EXTRA_OFFERED_QUANTS {
+        let Some(desc) = CATALOG.iter().find(
+            |d| matches!(&d.source, ModelSource::HuggingFace { repo_id, .. } if repo_id == repo),
+        ) else {
+            continue;
+        };
+        for quant in *quants {
+            if let Some(file) = desc.files.iter().find(|f| f.quant == *quant) {
+                out.push((desc, file));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `(repo_id, filename)` is one of the explicitly offered extra quants.
+pub fn is_extra_offered_quant(repo_id: &str, filename: &str) -> bool {
+    extra_offered_quant_models()
+        .into_iter()
+        .any(|(desc, file)| {
+            matches!(&desc.source, ModelSource::HuggingFace { repo_id: r, .. } if r == repo_id)
+                && file.filename == filename
+        })
+}
 
 /// The spoken-language detector the catalog names (`languageDetector`): the
 /// file Pony Speak fetches, at the package's default quant, and the labels it can
@@ -720,5 +755,32 @@ mod tests {
             .find(|m| m.id == "whisper-tiny")
             .unwrap();
         assert!(generated_description(whisper).contains("-language speech-to-text with"));
+    }
+
+    #[test]
+    fn extra_offered_qwen3_17b_quants_are_exposed_with_mirror_hashes() {
+        let extras = extra_offered_quant_models();
+        let filenames: Vec<&str> = extras.iter().map(|(_, f)| f.filename.as_str()).collect();
+        assert!(filenames.contains(&"Qwen3-ASR-1.7B-Q5_K_M.gguf"));
+        assert!(filenames.contains(&"Qwen3-ASR-1.7B-Q4_K_M.gguf"));
+        assert!(is_extra_offered_quant(
+            "handy-computer/Qwen3-ASR-1.7B-gguf",
+            "Qwen3-ASR-1.7B-Q5_K_M.gguf"
+        ));
+        assert!(is_extra_offered_quant(
+            "handy-computer/Qwen3-ASR-1.7B-gguf",
+            "Qwen3-ASR-1.7B-Q4_K_M.gguf"
+        ));
+        assert!(!is_extra_offered_quant(
+            "handy-computer/Qwen3-ASR-1.7B-gguf",
+            "Qwen3-ASR-1.7B-Q8_0.gguf"
+        ));
+        for (desc, file) in extras {
+            let info =
+                desc.to_model_info_for_file(file, &crate::managers::model::DiskStatus::default());
+            let mirrors = mirror_fallbacks(&info.id);
+            assert!(!mirrors.is_empty(), "{}: missing mirror fallback", info.id);
+            assert_eq!(mirrors[0].sha256.len(), 64);
+        }
     }
 }
