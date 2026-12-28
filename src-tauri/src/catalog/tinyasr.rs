@@ -48,7 +48,7 @@ const TINYASR_PACKS: &[TinyAsrPack] = &[
         filename: "models/zh.tzf.gz",
         size_bytes: 37_248_428,
         sha256: "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59",
-        languages: &["zh"],
+        languages: &["zh-Hans", "zh-Hant"],
     },
     TinyAsrPack {
         name: "TinyASR English / Russian / Ukrainian",

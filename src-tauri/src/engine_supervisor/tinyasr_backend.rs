@@ -383,7 +383,15 @@ fn resolve_language_from_list(langs: &[&str], requested: Option<&str>) -> Result
         ));
     }
 
-    if langs.len() == 1 {
+    let same_base = langs.first().is_some_and(|first| {
+        let base = first.split(['-', '_']).next().unwrap_or(first);
+        langs.iter().all(|l| {
+            l.split(['-', '_'])
+                .next()
+                .is_some_and(|lb| lb.eq_ignore_ascii_case(base))
+        })
+    });
+    if langs.len() == 1 || same_base {
         Ok(langs[0].to_string())
     } else {
         Err(format!(
@@ -465,8 +473,95 @@ mod tests {
             resolve_language_from_list(&["zh"], Some("auto")).unwrap(),
             "zh"
         );
+        assert_eq!(
+            resolve_language_from_list(&["zh-Hans", "zh-Hant"], Some("auto")).unwrap(),
+            "zh-Hans"
+        );
+        assert_eq!(
+            resolve_language_from_list(&["zh-Hans", "zh-Hant"], Some("zh-Hant")).unwrap(),
+            "zh-Hant"
+        );
         assert!(resolve_language_from_list(&["en", "ru", "uk"], None).is_err());
         assert!(resolve_language_from_list(&["en", "ru", "uk"], Some("auto")).is_err());
         assert!(resolve_language_from_list(&["en", "ru", "uk"], Some("fr")).is_err());
+    }
+
+    /// Real end-to-end acceptance test against an actual `.tzf.gz` model and
+    /// `silero_vad.onnx.gz` on disk. Set `PONY_SPEAK_TINYASR_MODEL` and
+    /// `PONY_SPEAK_TINYASR_VAD` (and optional `PONY_SPEAK_TINYASR_WAV` 16 kHz mono WAV).
+    #[test]
+    #[ignore]
+    fn real_tinyasr_model_load_batch_and_stream() {
+        use crate::managers::model_capabilities::{
+            CapabilityProber, Compatibility, CompositeProber,
+        };
+
+        let model_path = Path::new(
+            &std::env::var("PONY_SPEAK_TINYASR_MODEL").expect("set PONY_SPEAK_TINYASR_MODEL"),
+        )
+        .to_path_buf();
+        let vad_path = Path::new(
+            &std::env::var("PONY_SPEAK_TINYASR_VAD").expect("set PONY_SPEAK_TINYASR_VAD"),
+        )
+        .to_path_buf();
+
+        // 1. Prober validates real gzipped TZF header.
+        let probe = CompositeProber.probe_file(&model_path);
+        assert_eq!(probe.verdict, Compatibility::Compatible);
+        assert_eq!(probe.architecture.as_deref(), Some("tinyasr"));
+        assert_eq!(probe.supports_streaming, Some(true));
+        assert_eq!(probe.supports_language_detect, Some(false));
+
+        // 2. Load real model + companion Silero VAD.
+        let t0 = Instant::now();
+        let (session, info) =
+            TinyAsrSession::load(&model_path, Some(&vad_path)).expect("load real TinyASR model");
+        let load_ms = t0.elapsed().as_millis();
+        assert_eq!(info.arch, "tinyasr");
+        assert!(!info.on_gpu);
+        assert!(info.capabilities.supports_streaming);
+        assert!(!info.capabilities.supports_language_detect);
+        assert!(!info.capabilities.languages.is_empty());
+
+        // 3. Prepare audio (optional real WAV, else 2.0s silence + gentle tone).
+        let pcm: Vec<f32> = if let Ok(wav) = std::env::var("PONY_SPEAK_TINYASR_WAV") {
+            crate::audio_toolkit::read_wav_samples(Path::new(&wav)).expect("read test wav")
+        } else {
+            vec![0.0f32; SAMPLE_RATE as usize * 2]
+        };
+
+        // 4. Batch run.
+        let mut opts = RunOptions::default();
+        opts.language = Some(info.capabilities.languages[0].clone());
+        let transcript = session.run(&pcm, &opts).expect("batch transcribe");
+        assert_eq!(
+            transcript.language.as_deref(),
+            Some(info.capabilities.languages[0].as_str())
+        );
+
+        // 5. Streaming feed (160 ms chunks) + finalize.
+        let mut stream = session.stream(&opts).expect("start stream");
+        let chunk_len = (SAMPLE_RATE as usize) * 160 / 1000;
+        let mut last_received_ms = 0;
+        for chunk in pcm.chunks(chunk_len) {
+            let (upd, _text) = stream.feed(chunk);
+            assert!(upd.input_received_ms >= last_received_ms);
+            assert!(!upd.is_final);
+            last_received_ms = upd.input_received_ms;
+        }
+        let expected_ms = (pcm.len() as i64 * 1000) / SAMPLE_RATE as i64;
+        assert_eq!(last_received_ms, expected_ms);
+
+        let (final_upd, final_text, final_lang) = stream.finalize(true);
+        assert!(final_upd.is_final);
+        assert_eq!(final_upd.buffered_ms, 0);
+        assert_eq!(
+            final_lang.as_deref(),
+            Some(info.capabilities.languages[0].as_str())
+        );
+        eprintln!(
+            "[TinyASR E2E] load={}ms langs={:?} batch_text={:?} stream_text={:?}",
+            load_ms, info.capabilities.languages, transcript.text, final_text.full
+        );
     }
 }
