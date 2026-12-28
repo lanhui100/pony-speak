@@ -151,6 +151,9 @@ mod tests {
             let mut asr_span = TranscriptionSpan::start(trace.context());
             asr_span.record_metadata(&TranscriptionMetadata {
                 model: Some("whisper-large-v3-turbo".to_string()),
+                backend: Some("vulkan".to_string()),
+                device: Some("Test GPU".to_string()),
+                on_gpu: Some(true),
                 audio_duration_ms: 3200,
                 rtf: 0.25,
                 language: Some("zh".to_string()),
@@ -227,6 +230,14 @@ mod tests {
         assert!(
             text_lossy.contains("transcription.local"),
             "missing transcription.local span"
+        );
+        assert!(
+            text_lossy.contains("pony.asr.backend"),
+            "missing pony.asr.backend"
+        );
+        assert!(
+            text_lossy.contains("pony.asr.on_gpu"),
+            "missing pony.asr.on_gpu"
         );
         assert!(
             text_lossy.contains("transcription.preview"),

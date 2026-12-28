@@ -1096,6 +1096,29 @@ impl TranscriptionManager {
         Ok(self.complete(Instant::now(), audio, None)?.text)
     }
 
+    /// Whether a live streaming / preview channel is currently open for this recording.
+    pub fn has_open_stream(&self) -> bool {
+        self.router.is_open()
+    }
+
+    /// Finalize the active live decode without completing batch fallback yet,
+    /// allowing callers (e.g. voiceprint verification) to overlap `finalize_live`
+    /// with other CPU work before deciding whether to keep or discard the live result.
+    pub fn take_live_finalize(&self, recorded_samples: usize) -> Result<LiveFinalizeResult> {
+        Ok(LiveFinalizeResult(self.finalize_live(recorded_samples)?))
+    }
+
+    /// Complete a recording using an already-awaited [`LiveFinalizeResult`]
+    /// (falling back to batch decode if `live` is empty).
+    pub fn complete_recording_with_live(
+        &self,
+        started: Instant,
+        samples: Vec<f32>,
+        live: LiveFinalizeResult,
+    ) -> Result<Transcription> {
+        self.complete(started, samples, live.0)
+    }
+
     /// Transcribe a finished recording: what its live decode produced, or a
     /// batch run of the whole recording when there is no live result.
     pub fn transcribe_recording(&self, samples: Vec<f32>) -> Result<Transcription> {
@@ -1171,6 +1194,7 @@ impl TranscriptionManager {
         let active_model = self.get_current_model().or_else(|| {
             (!settings.selected_model.is_empty()).then(|| settings.selected_model.clone())
         });
+        let loaded_info = self.engine.loaded();
         let rtf = if audio_secs > 0.0 {
             elapsed_secs / audio_secs
         } else {
@@ -1178,6 +1202,9 @@ impl TranscriptionManager {
         };
         let metrics = crate::observability::TranscriptionMetadata {
             model: active_model,
+            backend: loaded_info.as_ref().map(|i| i.backend.clone()),
+            device: loaded_info.as_ref().map(|i| i.device.clone()),
+            on_gpu: loaded_info.as_ref().map(|i| i.on_gpu),
             audio_duration_ms: (audio_secs * 1000.0).round() as i64,
             rtf,
             language: Some(language.intent().to_string()),
@@ -1377,6 +1404,16 @@ struct BatchContext {
     settings: AppSettings,
     active_model: String,
     setup: RunSetup,
+}
+
+/// Opaque handle holding an already-finalized live decode outcome so callers
+/// can overlap `finalize_live` with voiceprint verification before completion.
+pub struct LiveFinalizeResult(Option<RunOutcome>);
+
+impl LiveFinalizeResult {
+    pub fn empty() -> Self {
+        Self(None)
+    }
 }
 
 /// A finished transcription.
