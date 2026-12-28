@@ -1,10 +1,10 @@
 name: "Playwright"
 
 # 必需检查（分支保护）：故意不在 on.push / on.pull_request 上做 paths 过滤，
-# 让每个 PR 与每次 push main 都必然产生同名 check-run，避免必需检查因路径过滤
-# 永远停在 Expected，也保证 release preflight 能按同 commit 严格核验必需检查。
-# 正确性优先于节省少量机器时间（仅 3 个轻量必需 workflow 采用该策略）；未来若
-# 改走 required wrapper 或 scope 过滤，必须同步更新分支保护与协议文档。
+# 让每个 PR 与每次 push main 都必然产生同名 `playwright` check-run，避免必需检查因路径过滤
+# 永远停在 Expected，也保证 release preflight (P8) 能按同 commit 严格核验必需检查。
+# PR 阶段在 job 内通过 fail-safe `scripts/ci-scope.mjs` 跳过非前端改动；`push: main` 与
+# `workflow_dispatch` 始终全量运行。
 
 on:
   workflow_dispatch:
@@ -25,12 +25,31 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Determine CI scope
+        id: scope
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-scope.mjs --github-output
+
+      - name: Skip notice (non-frontend PR)
+        if: steps.scope.outputs.playwright != 'true'
+        env:
+          SCOPE_REASON: ${{ steps.scope.outputs.reason }}
+        run: |
+          printf 'PR does not touch frontend/Playwright scope (%s); skipping Playwright. Full suite always runs on push: main.\n' "$SCOPE_REASON"
 
       - uses: oven-sh/setup-bun@v2
+        if: steps.scope.outputs.playwright == 'true'
         with:
           bun-version: latest
 
       - name: Cache Bun dependencies
+        if: steps.scope.outputs.playwright == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -39,24 +58,27 @@ jobs:
             bun-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install dependencies
+        if: steps.scope.outputs.playwright == 'true'
         run: bun install --frozen-lockfile
 
       - name: Cache Playwright browsers
         id: cache-playwright
+        if: steps.scope.outputs.playwright == 'true'
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
 
       - name: Install Playwright browsers
-        if: steps.cache-playwright.outputs.cache-hit != 'true'
+        if: steps.scope.outputs.playwright == 'true' && steps.cache-playwright.outputs.cache-hit != 'true'
         run: bunx playwright install chromium
 
       - name: Run Playwright tests
+        if: steps.scope.outputs.playwright == 'true'
         run: bun run test:playwright
 
       - name: Upload test results
-        if: failure()
+        if: failure() && steps.scope.outputs.playwright == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: playwright-report

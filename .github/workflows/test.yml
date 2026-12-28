@@ -1,10 +1,10 @@
 name: "test"
 
 # 必需检查（分支保护）：故意不在 on.push / on.pull_request 上做 paths 过滤，
-# 让每个 PR 与每次 push main 都必然产生同名 check-run，避免必需检查因路径过滤
-# 永远停在 Expected，也保证 release preflight 能按同 commit 严格核验必需检查。
-# 正确性优先于节省少量机器时间（仅 3 个轻量必需 workflow 采用该策略）；未来若
-# 改走 required wrapper 或 scope 过滤，必须同步更新分支保护与协议文档。
+# 让每个 PR 与每次 push main 都必然产生同名 `rust-tests` check-run，避免必需检查因路径过滤
+# 永远停在 Expected，也保证 release preflight (P8) 能按同 commit 严格核验必需检查。
+# PR 阶段在 job 内通过 fail-safe `scripts/ci-scope.mjs` 跳过无关重编译；`push: main` 与
+# `workflow_dispatch` 始终全量运行。
 
 on:
   workflow_dispatch:
@@ -27,8 +27,38 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Determine CI scope
+        id: scope
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-scope.mjs --github-output
+
+      - name: Skip notice (non-Rust PR)
+        if: steps.scope.outputs.rust != 'true'
+        env:
+          SCOPE_REASON: ${{ steps.scope.outputs.reason }}
+        run: |
+          printf 'PR does not touch Rust/build scope (%s); skipping heavy Rust suite. Full suite always runs on push: main.\n' "$SCOPE_REASON"
+
+      # Fail-fast: check rustfmt BEFORE apt-get and rust-cache restoration (~15s feedback).
+      - name: Install Rust toolchain (rustfmt + clippy)
+        if: steps.scope.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check Rust formatting (fail-fast)
+        if: steps.scope.outputs.rust == 'true'
+        working-directory: src-tauri
+        run: cargo fmt -- --check
 
       - name: Install system dependencies
+        if: steps.scope.outputs.rust == 'true'
         run: |
           sudo apt-get update
           # libvulkan-dev + glslc + spirv-headers let transcribe-cpp-sys build
@@ -37,19 +67,96 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev libssl-dev libgtk-layer-shell-dev \
             libvulkan-dev glslc spirv-headers
 
-      - name: Install Rust toolchain with rustfmt
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
       - uses: swatinem/rust-cache@v2
+        if: steps.scope.outputs.rust == 'true'
         with:
           workspaces: "./src-tauri -> target"
 
-      - name: Check Rust formatting
-        working-directory: src-tauri
-        run: cargo fmt -- --check
+      - name: Install cargo-nextest
+        if: steps.scope.outputs.rust == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
 
-      - name: Run Rust tests
+      - name: Run Rust unit & integration tests (nextest)
+        if: steps.scope.outputs.rust == 'true'
         working-directory: src-tauri
-        run: cargo test
+        run: cargo nextest run --no-fail-fast
+
+      - name: Run Rust doc-tests
+        if: steps.scope.outputs.rust == 'true'
+        working-directory: src-tauri
+        run: cargo test --doc
+
+      # Advisory Clippy gate: reports warnings on every Rust PR/main push without
+      # blocking until existing warnings (if any) are verified clean on CI.
+      - name: Run Clippy (advisory)
+        if: steps.scope.outputs.rust == 'true'
+        continue-on-error: true
+        working-directory: src-tauri
+        run: cargo clippy --all-targets -- -D warnings
+
+  rust-windows-check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Enable long paths (Windows)
+        shell: pwsh
+        run: |
+          New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" `
+            -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
+          git config --system core.longpaths true
+
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Determine CI scope
+        id: scope
+        shell: bash
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-scope.mjs --github-output
+
+      - name: Skip notice (non-Rust PR)
+        if: steps.scope.outputs.windows_check != 'true'
+        shell: bash
+        run: |
+          echo "PR does not touch Rust/build scope; skipping Windows cargo check."
+
+      - name: Install Rust toolchain
+        if: steps.scope.outputs.windows_check == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        if: steps.scope.outputs.windows_check == 'true'
+        with:
+          workspaces: "./src-tauri -> target"
+          key: windows-check-x86_64-v1
+
+      - name: Install Vulkan SDK (Windows x64)
+        if: steps.scope.outputs.windows_check == 'true'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - name: Install SPIRV-Headers for transcribe-cpp Vulkan build (Windows x64)
+        if: steps.scope.outputs.windows_check == 'true'
+        shell: pwsh
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
+
+      - name: Check Windows Rust targets (cargo check --tests)
+        if: steps.scope.outputs.windows_check == 'true'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cd src-tauri
+          cargo check --tests
