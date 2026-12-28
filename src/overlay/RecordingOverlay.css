@@ -53,7 +53,7 @@
   @media (prefers-color-scheme: dark) {
     :root {
       --s-surface: rgba(242, 242, 247, 0.94);
-      --s-bubble-bg: rgba(242, 242, 247, 0.90);
+      --s-bubble-bg: rgba(242, 242, 247, 0.9);
     }
   }
 }
