@@ -5,7 +5,7 @@
 //!   valid user speech, but overlay preview text is held back (`pending_text`).
 //! - Stage 1 (~0.7 s of active speech, staggered ahead of 1.0 s first preview):
 //!   - In Hands-Free (`Balanced`/`Strict`): `score >= high_threshold` -> `Open`
-//!     immediately; `score < gray_floor` (`(low - 0.10).max(0.25)`) -> `Rejected`
+//!     immediately; `score < gray_floor` (`(low - 0.15).max(0.25)`) -> `Rejected`
 //!     immediately; gray zone (`gray_floor <= score < high`) -> `ContinueToStage2`.
 //!   - In PTT or `Relaxed`: `score >= low_threshold` -> `Open` immediately;
 //!     `score < gray_floor` -> `Rejected`; gray zone -> `ContinueToStage2`.
@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn hands_free_borderline_score_waits_for_stage2_instead_of_flashing() {
         let mut gate = StreamGateSession::default();
-        // Balanced Hands-Free: high=0.65, low=0.48, gray_floor=0.38, stage2_approve=0.60
+        // Balanced Hands-Free: high=0.65, low=0.48, gray_floor=0.33, stage2_approve=0.60
         gate.begin(true, 9, VoiceprintSensitivity::Balanced, true);
         let one_sec = vec![0.1_f32; PRE_STREAM_STAGE1_SAMPLES];
         let job1 = gate.push_audio(&one_sec).unwrap();
