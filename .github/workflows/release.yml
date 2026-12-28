@@ -363,7 +363,7 @@ jobs:
     name: Publish release
     needs: [create-release, wait-required-checks, publish-tauri]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
@@ -513,9 +513,34 @@ jobs:
             }
             fs.writeFileSync(p, JSON.stringify(m));
           ' "${workdir}/latest.json" "$MIRROR_URL_PREFIX"
+          # Avoid AWS CLI v2 CRT client aborting slow cross-region uploads with
+          # AWS_ERROR_HTTP_CHANNEL_THROUGHPUT_FAILURE; use classic s3transfer
+          # with low concurrency and bounded retries.
+          cat > "${workdir}/aws-config" <<'EOF'
+          [default]
+          retry_mode = standard
+          max_attempts = 5
+          s3 =
+            preferred_transfer_client = classic
+            max_concurrent_requests = 2
+            multipart_chunksize = 5MB
+          EOF
+          export AWS_CONFIG_FILE="${workdir}/aws-config"
           upload() {
-            aws --endpoint-url "$MIRROR_ENDPOINT" s3 cp "$1" "s3://${MIRROR_BUCKET}/$2" \
-              --only-show-errors --content-type "$3" --cache-control "$4"
+            local src="$1" key="$2" ctype="$3" cache="$4"
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if aws --endpoint-url "$MIRROR_ENDPOINT" \
+                --cli-connect-timeout 30 --cli-read-timeout 300 \
+                s3 cp "$src" "s3://${MIRROR_BUCKET}/${key}" \
+                --only-show-errors --content-type "$ctype" --cache-control "$cache"; then
+                return 0
+              fi
+              echo "::warning::upload of ${key} failed on attempt ${attempt}/5; retrying..."
+              sleep $((attempt * 5))
+            done
+            echo "::error::failed to upload ${key} to MinIO after 5 attempts"
+            return 1
           }
           for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig"; do
             upload "${workdir}/${name}" "$name" application/octet-stream "public, max-age=31536000, immutable"
