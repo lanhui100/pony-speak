@@ -1,20 +1,20 @@
 /**
  * GitHub Releases latest version check & local cache layer.
  * Modeled after pony-agent's update-check module:
- * - Treats network responses and localStorage cache as untrusted input.
+ * - Reads the updater manifest (`latest.json`) through Rust: GitHub serves
+ *   release assets without CORS headers, so the webview cannot fetch it.
+ * - Treats the manifest and localStorage cache as untrusted input.
  * - Always constructs release URLs from validated semver tags (never trusts remote html_url).
- * - Uses an 8s AbortController timeout covering both fetch and JSON body parsing.
- * - No automatic retries or setInterval timers; auto-check runs once per 24h on startup.
+ * - Transient manifest failures are retried in Rust; auto-check runs once per 24h on startup.
  */
+
+import { commands } from "@/bindings";
 
 export const GITHUB_OWNER = "lanhui100";
 export const GITHUB_REPO = "pony-speak";
-export const RELEASES_LATEST_URL = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`;
 
 /** Minimum interval between automatic background update checks (24 hours). */
 export const UPDATE_CHECK_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/** Timeout covering both network fetch and JSON body read. */
-export const UPDATE_CHECK_TIMEOUT_MS = 8_000;
 
 export const UPDATE_CHECK_STORAGE_KEY = "pony-speak.update-check.v1";
 
@@ -104,10 +104,9 @@ export function buildReleasePageUrl(tagName: unknown): string | null {
   return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/tag/${encodedTag}`;
 }
 
-interface GitHubLatestReleasePayload {
-  tag_name?: unknown;
-  name?: unknown;
-  published_at?: unknown;
+interface UpdaterManifestPayload {
+  version?: unknown;
+  pub_date?: unknown;
 }
 
 function toFiniteMs(value: unknown): number | null {
@@ -118,101 +117,82 @@ function toFiniteMs(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Fetch and validate the latest GitHub release metadata. */
-export async function fetchLatestRelease(
-  fetchImpl: typeof fetch = fetch,
-): Promise<AppReleaseInfo> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), UPDATE_CHECK_TIMEOUT_MS);
-
-  try {
-    let response: Response;
-    try {
-      response = await fetchImpl(RELEASES_LATEST_URL, {
-        method: "GET",
-        headers: { Accept: "application/vnd.github+json" },
-        credentials: "omit",
-        cache: "no-store",
-        signal: controller.signal,
-      });
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new UpdateCheckError(
-          "timeout",
-          "update check aborted by timeout",
-        );
-      }
-      throw new UpdateCheckError(
-        "network",
-        `update check fetch failed: ${String(error)}`,
-      );
-    }
-
-    if (response.status === 404) {
-      throw new UpdateCheckError("unpublished", "repository has no releases");
-    }
-    if (response.status === 403) {
-      throw new UpdateCheckError(
-        "rate-limited",
-        `github api rate limited (${response.status})`,
-      );
-    }
-    if (!response.ok) {
-      throw new UpdateCheckError(
-        "http-error",
-        `unexpected status ${response.status}`,
-      );
-    }
-
-    let payload: GitHubLatestReleasePayload;
-    try {
-      payload = (await response.json()) as GitHubLatestReleasePayload;
-    } catch (error) {
-      if (controller.signal.aborted) {
-        throw new UpdateCheckError(
-          "timeout",
-          "release body read aborted by timeout",
-        );
-      }
-      if (error instanceof TypeError) {
-        throw new UpdateCheckError(
-          "network",
-          `release body read failed: ${String(error)}`,
-        );
-      }
-      throw new UpdateCheckError(
-        "malformed",
-        `release payload is not json: ${String(error)}`,
-      );
-    }
-
-    if (payload === null || typeof payload !== "object") {
-      throw new UpdateCheckError(
-        "malformed",
-        "release payload is not an object",
-      );
-    }
-
-    const tagName =
-      typeof payload.tag_name === "string" ? payload.tag_name : null;
-    if (!tagName || parseVersionTag(tagName) === null) {
-      throw new UpdateCheckError(
-        "malformed",
-        `release tag is missing or malformed: ${String(payload.tag_name)}`,
-      );
-    }
-
-    return {
-      tagName,
-      name:
-        typeof payload.name === "string" && payload.name.trim().length > 0
-          ? payload.name
-          : null,
-      publishedAtMs: toFiniteMs(payload.published_at),
-    };
-  } finally {
-    clearTimeout(timer);
+/** Normalize the manifest's bare `X.Y.Z` into the `vX.Y.Z` release tag. */
+export function normalizeTagName(version: unknown): string | null {
+  if (typeof version !== "string") {
+    return null;
   }
+  const trimmed = version.trim();
+  if (parseVersionTag(trimmed) === null) {
+    return null;
+  }
+  return /^[vV]/.test(trimmed) ? `v${trimmed.slice(1)}` : `v${trimmed}`;
+}
+
+const UPDATE_CHECK_ERROR_CODES: readonly UpdateCheckErrorCode[] = [
+  "unpublished",
+  "rate-limited",
+  "http-error",
+  "malformed",
+  "timeout",
+  "network",
+];
+
+/** Map a Rust manifest error (`code: detail`) onto a check error code. */
+function toCheckError(message: string): UpdateCheckError {
+  const [rawCode] = message.split(":", 1);
+  const code =
+    UPDATE_CHECK_ERROR_CODES.find(
+      (candidate) => candidate === rawCode?.trim(),
+    ) ?? "network";
+  return new UpdateCheckError(code, `update manifest fetch failed: ${message}`);
+}
+
+/** Fetch and validate the latest release from the updater manifest (`latest.json`). */
+export async function fetchLatestRelease(): Promise<AppReleaseInfo> {
+  let result: Awaited<ReturnType<typeof commands.fetchLatestReleaseManifest>>;
+  try {
+    result = await commands.fetchLatestReleaseManifest();
+  } catch (error) {
+    throw new UpdateCheckError(
+      "network",
+      `update manifest fetch failed: ${String(error)}`,
+    );
+  }
+  if (result.status === "error") {
+    throw toCheckError(result.error);
+  }
+
+  let payload: UpdaterManifestPayload;
+  try {
+    payload = JSON.parse(result.data) as UpdaterManifestPayload;
+  } catch (error) {
+    throw new UpdateCheckError(
+      "malformed",
+      `update manifest is not json: ${String(error)}`,
+    );
+  }
+
+  if (payload === null || typeof payload !== "object") {
+    throw new UpdateCheckError(
+      "malformed",
+      "update manifest payload is not an object",
+    );
+  }
+
+  const tagName = normalizeTagName(payload.version);
+  if (tagName === null) {
+    throw new UpdateCheckError(
+      "malformed",
+      `update manifest version is missing or malformed: ${String(payload.version)}`,
+    );
+  }
+
+  return {
+    tagName,
+    name: null,
+    publishedAtMs: toFiniteMs(payload.pub_date),
+  };
 }
 
 function resolveStorage(explicit?: Storage | null): Storage | null {

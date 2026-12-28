@@ -5,6 +5,7 @@ import {
   buildReleasePageUrl,
   isNewerVersion,
   loadUpdateCache,
+  normalizeTagName,
   parseVersionTag,
   saveUpdateCache,
   UPDATE_CHECK_STORAGE_KEY,
@@ -52,6 +53,12 @@ assert.strictEqual(
   "https://github.com/lanhui100/pony-speak/releases/tag/v0.10.7",
 );
 assert.strictEqual(buildReleasePageUrl("https://evil.example/v1"), null);
+
+// 3b. Updater manifest versions (bare X.Y.Z) normalize to the v-prefixed tag
+assert.strictEqual(normalizeTagName("0.12.4"), "v0.12.4");
+assert.strictEqual(normalizeTagName("v0.12.4"), "v0.12.4");
+assert.strictEqual(normalizeTagName("0.12.4-beta.1"), null);
+assert.strictEqual(normalizeTagName(undefined), null);
 
 // 4. Cache round-trip and defensive rejection
 const storage = new MemoryStorage();
