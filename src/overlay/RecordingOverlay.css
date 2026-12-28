@@ -25,9 +25,9 @@
   --ov-rest-w: 112px; /* compact waveform-only pill */
   --ov-pill-w: 112px; /* Live pill before expanding */
   --ov-work-w: 112px; /* working compact pill keeps the same restrained footprint */
-  --ov-open-w: 360px; /* Live panel, expanded */
+  --ov-open-w: 480px; /* Live panel, expanded */
   --ov-base-h: 26px; /* ultra-slim capsule height */
-  --ov-cap-max-h: 64px; /* max height of scrolling live-text region */
+  --ov-cap-max-h: 156px; /* max height of scrolling live-text region (~6-7 lines) */
 }
 
 /* System Dark Mode: perceptually matched translucent pearl glass, borderless & glare-free */
@@ -104,8 +104,8 @@
   mask-image: none;
 }
 .ov-stage.top .stext-cap.overflowing {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
 }
 .ov-stage.top .stext-cap p {
   margin: 0;
@@ -308,17 +308,17 @@
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  padding: 8px 12px;
+  padding: 10px 14px;
   font-size: 13.5px;
-  line-height: 1.42;
+  line-height: 1.5;
   letter-spacing: -0.005em;
   color: var(--s-ink);
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
 .stext-cap.overflowing {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 16px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
 }
 .stext-cap::-webkit-scrollbar {
   display: none;

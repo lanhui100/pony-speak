@@ -55,9 +55,9 @@ const OVERLAY_HEIGHT: f64 = 62.0;
 const OVERLAY_DEACTIVATED_WIDTH: f64 = 66.0;
 const OVERLAY_DEACTIVATED_HEIGHT: f64 = 66.0;
 
-// Detached preview bubble (up to ~76px) + 8px gap + 26px pill + 28px padding.
-const OVERLAY_STREAM_WIDTH: f64 = 416.0;
-const OVERLAY_STREAM_HEIGHT: f64 = 152.0;
+// Detached preview bubble (up to 156px, ~6-7 lines) + 8px gap + 26px pill + 28px padding + shadow slack.
+const OVERLAY_STREAM_WIDTH: f64 = 536.0;
+const OVERLAY_STREAM_HEIGHT: f64 = 232.0;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
@@ -1632,10 +1632,7 @@ mod tests {
 
     #[test]
     fn capsule_hit_rect_captures_capsule_but_passes_through_preview_bubble() {
-        // Streaming window (416x152) bottom-centered at (500, 700).
-        // Pill sits at bottom: y in [700 + 152 - 14 - 26, 700 + 152 - 14] = [812, 838],
-        // x in [500 + (416 - 112)/2, 500 + (416 + 112)/2] = [652, 764].
-        // Preview bubble sits above the 8px gap: y <= 804.
+        // Streaming window bottom-centered at (500, 700).
         let bottom_stream = OverlayGeometry {
             x: 500.0,
             y: 700.0,
@@ -1646,24 +1643,30 @@ mod tests {
             hit_mode: HIT_MODE_COMPACT_PILL,
         };
         let rect = capsule_hit_rect(bottom_stream);
+        let center_x = bottom_stream.x + OVERLAY_STREAM_WIDTH / 2.0;
+        let bottom_pill_top =
+            bottom_stream.y + OVERLAY_STREAM_HEIGHT - OVERLAY_STAGE_PADDING - CAPSULE_PILL_HEIGHT;
+        let bottom_pill_cy = bottom_pill_top + CAPSULE_PILL_HEIGHT / 2.0;
 
         // Center of capsule pill -> HIT (draggable, non-click-through)
-        assert!(point_in_rect(708.0, 825.0, rect));
+        assert!(point_in_rect(center_x, bottom_pill_cy, rect));
         // Preview bubble area above the 8px gap -> MISS (click-through)
-        assert!(!point_in_rect(708.0, 760.0, rect));
-        assert!(!point_in_rect(708.0, 804.0, rect));
+        assert!(!point_in_rect(center_x, bottom_pill_top - 8.0, rect));
+        assert!(!point_in_rect(center_x, bottom_stream.y + 60.0, rect));
         // Transparent side margin -> MISS (click-through)
-        assert!(!point_in_rect(540.0, 825.0, rect));
+        assert!(!point_in_rect(bottom_stream.x + 40.0, bottom_pill_cy, rect));
 
-        // Top-anchored streaming window: pill sits at top y in [714, 740], preview bubble below y >= 748.
+        // Top-anchored streaming window: pill sits at top, preview bubble below the 8px gap.
         let top_stream = OverlayGeometry {
             position: OverlayPosition::Top,
             ..bottom_stream
         };
         let top_rect = capsule_hit_rect(top_stream);
-        assert!(point_in_rect(708.0, 727.0, top_rect));
-        assert!(!point_in_rect(708.0, 750.0, top_rect));
-        assert!(!point_in_rect(708.0, 800.0, top_rect));
+        let top_pill_bottom = top_stream.y + OVERLAY_STAGE_PADDING + CAPSULE_PILL_HEIGHT;
+        let top_pill_cy = top_stream.y + OVERLAY_STAGE_PADDING + CAPSULE_PILL_HEIGHT / 2.0;
+        assert!(point_in_rect(center_x, top_pill_cy, top_rect));
+        assert!(!point_in_rect(center_x, top_pill_bottom + 8.0, top_rect));
+        assert!(!point_in_rect(center_x, top_stream.y + 120.0, top_rect));
     }
 
     #[test]
