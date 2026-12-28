@@ -139,4 +139,4 @@ Windows 专项发布流水线，以及 Pony Speak 品牌改造。
 
 ## 许可证
 
-MIT，详见 [LICENSE](LICENSE)。保留原始版权声明。
+Pony Speak 源码采用 MIT 协议，详见 [LICENSE](LICENSE) 与 [LICENSE-MIT](LICENSE-MIT)（保留上游 Handy 原始版权声明）。启用可选编译特性 `--features tinyasr`（链接 [TinyASR](https://github.com/dkaraush/tinyasr) 及其量化模型）所构建和分发的产物整体遵循 GNU GPL v3.0 或更高版本协议，详见 [LICENSE-GPL-3.0](LICENSE-GPL-3.0)。
