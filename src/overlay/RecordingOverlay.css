@@ -5,56 +5,59 @@
     "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
     sans-serif;
 
-  /* System Light Mode (default): borderless smoked obsidian frosted glass */
-  --s-surface: rgba(10, 10, 14, 0.84);
-  --s-bubble-bg: rgba(10, 10, 14, 0.72);
+  /* System Light Mode (default): smoked obsidian frosted glass.
+   * When native OS Acrylic / HudWindow is active (Windows / macOS), CSS keeps
+   * a light glaze so the real-time OS blur shines through; platforms without
+   * native backdrop glass fall back to a high-opacity matte surface below. */
+  --s-surface: rgba(14, 14, 18, 0.92);
+  --s-bubble-bg: rgba(14, 14, 18, 0.92);
+  --s-rim: rgba(255, 255, 255, 0.14);
+  --s-preview-rim: rgba(255, 255, 255, 0.13);
+  --s-preview-radius: 12px;
   --s-ink: #f5f5f7;
   --s-accent: #c94a38;
   --s-accent-soft: color-mix(in srgb, var(--s-accent) 24%, transparent);
-  --s-wave-idle: rgba(255, 255, 255, 0.3);
-  --s-deact-ink: rgba(255, 255, 255, 0.78);
+  --s-wave-idle: rgba(255, 255, 255, 0.34);
+  --s-deact-ink: rgba(255, 255, 255, 0.84);
   --s-copied: #4ade80;
-  --s-muted: rgba(245, 245, 247, 0.68);
+  --s-muted: rgba(245, 245, 247, 0.72);
   --s-faint: #84848e;
-  --s-border: transparent;
-  --s-hair: var(--color-wash);
-  --s-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
-  --s-bubble-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
 
-  /* Ultra-slim restrained capsule geometry (kept untouched) */
-  --ov-rest-w: 112px; /* compact waveform-only pill */
-  --ov-pill-w: 112px; /* Live pill before expanding */
-  --ov-work-w: 112px; /* working compact pill keeps the same restrained footprint */
-  --ov-open-w: 480px; /* Live panel, expanded */
-  --ov-base-h: 26px; /* ultra-slim capsule height */
-  --ov-cap-max-h: 156px; /* max height of scrolling live-text region (~6-7 lines) */
+  --ov-open-w: 480px;
+  --ov-base-h: 26px;
+  --ov-preview-max-h: 156px;
 }
 
-/* System Dark Mode: perceptually matched translucent pearl glass, borderless & glare-free */
+:root[data-platform="windows"] {
+  /* Matches Windows 11 DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND (8px) */
+  --s-preview-radius: 8px;
+}
+
+:root[data-native-glass="true"] {
+  --s-surface: rgba(14, 14, 18, 0.14);
+  --s-bubble-bg: rgba(14, 14, 18, 0.14);
+}
+
+/* System Dark Mode: luminous frosted pearl glass, glare-free & high contrast */
 @media (prefers-color-scheme: dark) {
   :root {
-    --s-surface: rgba(242, 242, 247, 0.88);
-    --s-bubble-bg: rgba(242, 242, 247, 0.78);
+    --s-surface: rgba(242, 242, 247, 0.94);
+    --s-bubble-bg: rgba(242, 242, 247, 0.94);
+    --s-rim: rgba(10, 10, 14, 0.14);
+    --s-preview-rim: rgba(10, 10, 14, 0.12);
     --s-ink: #08080c;
-    --s-wave-idle: rgba(10, 10, 14, 0.34);
-    --s-deact-ink: rgba(10, 10, 14, 0.84);
+    --s-wave-idle: rgba(10, 10, 14, 0.36);
+    --s-deact-ink: rgba(10, 10, 14, 0.86);
     --s-copied: #15803d;
     --s-muted: rgba(8, 8, 12, 0.72);
     --s-faint: #4c4c56;
-    --s-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
-    --s-bubble-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
   }
-}
 
-/* Readability safeguard if a platform WebView lacks backdrop-filter support */
-@supports not (
-  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
-) {
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --s-surface: rgba(242, 242, 247, 0.94);
-      --s-bubble-bg: rgba(242, 242, 247, 0.9);
-    }
+  :root[data-native-glass="true"] {
+    --s-surface: rgba(245, 245, 250, 0.14);
+    --s-bubble-bg: rgba(245, 245, 250, 0.14);
+    --s-rim: rgba(255, 255, 255, 0.5);
+    --s-preview-rim: rgba(255, 255, 255, 0.48);
   }
 }
 
@@ -65,174 +68,62 @@
   }
 }
 
-.ov-stage {
+/* ---- Capsule window root (tight-fit 100% x 100%, zero outer shadow clip) ---- */
+.ov-capsule-root {
   position: fixed;
   inset: 0;
+  width: 100%;
+  height: 100%;
   display: flex;
+  align-items: center;
   justify-content: center;
-  align-items: flex-end;
   font-family: var(--s-font);
-  /* Generous symmetric inset keeps tight ambient shadows 100% unclipped */
-  padding: 14px;
   box-sizing: border-box;
-  pointer-events: none;
   user-select: none;
-}
-.ov-stage.top {
-  align-items: flex-start;
-}
-.ov-stage.align-left {
-  justify-content: flex-start;
-}
-.ov-stage.align-right {
-  justify-content: flex-end;
+  overflow: hidden;
 }
 
 .ov-fade {
   opacity: 0;
-  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .ov-fade.show {
   opacity: 1;
 }
 
-.ov-stage.top .scard {
-  transform-origin: top center;
-}
-.ov-stage.top .stext-cap {
-  -webkit-mask-image: none;
-  mask-image: none;
-}
-.ov-stage.top .stext-cap.overflowing {
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
-  mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
-}
-.ov-stage.top .stext-cap p {
-  margin: 0;
-}
-
-/* Detached floating preview bubble stacked above (or below when top-anchored) the fixed pill */
-.sstream-wrap {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: calc(100vw - 28px);
-  transition:
-    opacity 200ms ease,
-    transform 240ms ease;
-}
-.sstream-wrap.align-left {
-  align-items: flex-start;
-}
-.sstream-wrap.align-right {
-  align-items: flex-end;
-}
-.sstream-wrap.top {
-  flex-direction: column-reverse;
-}
-.sstream-wrap.leaving {
-  opacity: 0;
-  transform: scale(0.96);
-}
-.spreview-bubble {
-  width: fit-content;
-  max-width: min(var(--ov-open-w), calc(100vw - 28px));
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--s-bubble-bg);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  backdrop-filter: blur(22px) saturate(180%);
-  box-shadow: var(--s-bubble-shadow);
-  pointer-events: none;
-  animation: spreview-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-@keyframes spreview-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.sstream-wrap.top .spreview-bubble {
-  animation-name: spreview-in-top;
-}
-@keyframes spreview-in-top {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-/* Adaptive-contrast capsule with crisp, unclipped elevation halo */
+/* Frosted-glass capsule pill (fills tight-fit native rounded window) */
 .scard {
-  width: var(--ov-pill-w);
-  max-width: calc(100vw - 28px);
+  width: 100%;
+  height: 100%;
   border-radius: 9999px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  flex: none;
-  transform-origin: bottom center;
+  justify-content: center;
   background: var(--s-surface);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  backdrop-filter: blur(22px) saturate(180%);
-  border: none;
+  box-shadow: inset 0 0 0 1px var(--s-rim);
   pointer-events: auto;
   cursor: grab;
-  box-shadow: var(--s-shadow);
-  animation: scard-pop 280ms cubic-bezier(0.22, 1, 0.36, 1);
-  transition:
-    width 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 320ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 320ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, width, opacity;
-}
-@keyframes scard-pop {
-  from {
-    opacity: 0;
-    transform: scale(0.94);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.scard.compact {
-  animation: none;
-  width: var(--ov-rest-w);
-  border-radius: 9999px;
-}
-.scard.compact.cworking {
-  width: var(--ov-work-w);
+  box-sizing: border-box;
 }
 .scard:active {
   cursor: grabbing;
 }
 
-/* Hands-Free Deactivated microphone capsule (draggable, non-click-through, unclipped halo) */
+/* Hands-Free Deactivated circular microphone capsule (fills 34x34 tight-fit window) */
 .sdeact-indicator {
-  width: 34px;
-  height: 34px;
+  width: 100%;
+  height: 100%;
   border-radius: 9999px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--s-surface);
-  -webkit-backdrop-filter: blur(22px) saturate(180%);
-  backdrop-filter: blur(22px) saturate(180%);
+  box-shadow: inset 0 0 0 1px var(--s-rim);
   color: var(--s-deact-ink);
   pointer-events: auto;
   cursor: grab;
-  box-shadow: var(--s-shadow);
-  animation: scard-pop 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  box-sizing: border-box;
 }
 .sdeact-indicator:active {
   cursor: grabbing;
@@ -243,8 +134,9 @@
   display: block;
 }
 
-/* Focus-changed clipboard feedback pill */
-.scard.ccopied {
+/* Focus-changed clipboard feedback & notice pills */
+.scard.ccopied,
+.scard.cnotice {
   border-radius: 9999px;
 }
 .cglyph {
@@ -253,11 +145,6 @@
   height: 13px;
   flex: none;
   color: var(--s-copied);
-}
-
-/* Notice pill */
-.scard.cnotice {
-  border-radius: 9999px;
 }
 .scard.level-error {
   --notice: var(--color-error);
@@ -268,6 +155,7 @@
 .sbase.snotice {
   display: grid;
   grid-template-columns: auto minmax(0, max-content);
+  align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 0 12px;
@@ -288,22 +176,44 @@
   text-overflow: ellipsis;
 }
 .nlabel.nprobe {
-  position: absolute;
+  position: fixed;
+  top: 0;
+  left: 0;
   visibility: hidden;
+  pointer-events: none;
   overflow: visible;
 }
-.stext-cap .ndetail {
-  display: block;
-  color: var(--s-muted);
-  font-style: normal;
-  font-size: 12.5px;
-  line-height: 1.4;
+
+/* ---- Independent preview window (`recording_preview`, 100% click-through) ---- */
+.ov-preview-root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  font-family: var(--s-font);
+  box-sizing: border-box;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
 }
 
-/* Live streaming text region inside detached preview bubble */
+.spreview-surface {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--s-preview-radius);
+  overflow: hidden;
+  background: var(--s-bubble-bg);
+  box-shadow: inset 0 0 0 1px var(--s-preview-rim);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
 .stext-cap {
   box-sizing: border-box;
-  max-height: min(var(--ov-cap-max-h), calc(100vh - var(--ov-base-h) - 36px));
+  width: 100%;
+  height: 100%;
+  max-height: var(--ov-preview-max-h);
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
@@ -316,7 +226,27 @@
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
+.stext-cap.spreview-probe {
+  position: fixed;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  width: max-content;
+  height: auto;
+  max-width: var(--ov-open-w);
+  max-height: var(--ov-preview-max-h);
+  overflow: hidden;
+}
 .stext-cap.overflowing {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
+}
+.ov-preview-root.top .stext-cap {
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+.ov-preview-root.top .stext-cap.overflowing {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
   mask-image: linear-gradient(to bottom, transparent 0, #000 20px);
 }
@@ -326,9 +256,17 @@
 .stext-cap p {
   margin: auto 0 0;
 }
-.stext-cap .tentative {
-  color: var(--s-muted);
+.ov-preview-root.top .stext-cap p {
+  margin: 0;
 }
+.stext-cap .ndetail {
+  display: block;
+  color: var(--s-muted);
+  font-style: normal;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.stext-cap .tentative,
 .stext-cap .sloading {
   color: var(--s-muted);
 }
