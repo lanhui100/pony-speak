@@ -10,10 +10,10 @@ pub mod span;
 pub use config::{resolve_config, OtelConfig};
 pub use provider::{init, is_enabled, set_enabled, set_runtime_handle, shutdown};
 pub use span::{
-    gen_ai_system_for_provider, ContextMetrics, DictationTrace, LlmChatSpan, LlmUsage,
-    NearFieldMetrics, PasteCommitSpan, PreviewMetrics, PreviewSpan, TranscriptionMetadata,
-    TranscriptionSpan, TriggerMode, TurnDetectMetrics, TurnDetectSpan, VoiceprintMetrics,
-    VoiceprintSpan,
+    compute_polish_outcome_metrics, gen_ai_system_for_provider, ContextMetrics, DictationTrace,
+    LlmChatSpan, LlmUsage, NearFieldMetrics, PasteCommitSpan, PolishOutcomeMetrics, PreviewMetrics,
+    PreviewSpan, TranscriptionMetadata, TranscriptionSpan, TriggerMode, TurnDetectMetrics,
+    TurnDetectSpan, VoiceprintMetrics, VoiceprintSpan,
 };
 
 #[cfg(test)]
@@ -338,5 +338,53 @@ mod tests {
             payloads.lock().unwrap().is_empty(),
             "disabled observability must send zero requests"
         );
+    }
+
+    #[test]
+    fn compute_polish_outcome_metrics_captures_edits_and_guard_rejections() {
+        let noop = compute_polish_outcome_metrics("今天天气不错", "今天天气不错", "none");
+        assert!(!noop.text_changed);
+        assert_eq!(noop.edit_distance, 0);
+        assert!((noop.normalized_edit_distance - 0.0).abs() < 1e-6);
+        assert!((noop.length_ratio - 1.0).abs() < 1e-6);
+        assert_eq!(noop.guard_reject_reason, "none");
+
+        // Same char length with homophone fixed -> text_changed = true, edit_distance == 1
+        let fixed = compute_polish_outcome_metrics("打开流览器吧", "打开浏览器吧", "none");
+        assert!(fixed.text_changed);
+        assert_eq!(fixed.output_chars, 6);
+        assert_eq!(fixed.edit_distance, 1);
+        assert!((fixed.length_ratio - 1.0).abs() < 1e-6);
+
+        // Expansion rejection
+        let rejected = compute_polish_outcome_metrics(
+            "你好世界",
+            "你好世界这是一段很长的扩写",
+            "length_too_long",
+        );
+        assert!(rejected.text_changed);
+        assert!(rejected.length_ratio > 2.0);
+        assert_eq!(rejected.guard_reject_reason, "length_too_long");
+
+        // Empty / whitespace edge cases
+        let both_empty = compute_polish_outcome_metrics("", "   ", "empty_output");
+        assert!(!both_empty.text_changed);
+        assert_eq!(both_empty.output_chars, 0);
+        assert_eq!(both_empty.edit_distance, 0);
+        assert!((both_empty.length_ratio - 1.0).abs() < 1e-6);
+
+        let cleared = compute_polish_outcome_metrics("测试文本", "   ", "empty_output");
+        assert!(cleared.text_changed);
+        assert_eq!(cleared.output_chars, 0);
+        assert_eq!(cleared.edit_distance, 4);
+        assert!((cleared.length_ratio - 0.0).abs() < 1e-6);
+
+        // Tail-only edit beyond 512 chars still reports exact edit_distance == 1
+        let long_prefix = "测".repeat(600);
+        let long_draft = format!("{long_prefix}错字");
+        let long_out = format!("{long_prefix}正字");
+        let tail_edit = compute_polish_outcome_metrics(&long_draft, &long_out, "none");
+        assert!(tail_edit.text_changed);
+        assert_eq!(tail_edit.edit_distance, 1);
     }
 }

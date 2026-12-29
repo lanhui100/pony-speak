@@ -545,7 +545,7 @@ pub struct AppSettings {
     pub post_process_prompts: Vec<LLMPrompt>,
     #[serde(default)]
     pub post_process_selected_prompt_id: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_context_editor_enabled")]
     pub context_editor_enabled: bool,
     #[serde(default = "default_context_session_memory_enabled")]
     pub context_session_memory_enabled: bool,
@@ -756,7 +756,7 @@ fn default_model() -> String {
     "".to_string()
 }
 
-const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 4;
+const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 5;
 
 fn default_settings_schema_version() -> u32 {
     CURRENT_SETTINGS_SCHEMA_VERSION
@@ -1671,6 +1671,16 @@ fn apply_settings_migrations(
             settings.post_process_selected_prompt_id =
                 Some(DEFAULT_ZH_POLISH_PROMPT_ID.to_string());
         }
+        settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
+        updated = true;
+    }
+    if stored_schema_version < 5 {
+        // One-time migration for users upgraded through builds where
+        // `context_editor_enabled` used `#[serde(default)]` (false) instead of
+        // `default_context_editor_enabled()` (true), silently persisting `false`
+        // on first settings write. Re-enable once while preserving any explicit
+        // user opt-out on schema v5+.
+        settings.context_editor_enabled = default_context_editor_enabled();
         settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
         updated = true;
     }
@@ -2668,5 +2678,45 @@ mod tests {
             (resolve_near_field_baseline_with_voiceprint(&settings, Some(0.092)) - 0.11).abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn context_editor_enabled_defaults_to_true_when_missing_from_json() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "settings_schema_version": CURRENT_SETTINGS_SCHEMA_VERSION
+        }))
+        .expect("deserialize minimal settings");
+        assert!(settings.context_editor_enabled);
+        assert!(settings.context_session_memory_enabled);
+    }
+
+    #[test]
+    fn schema_v4_migration_restores_context_editor_enabled_once() {
+        let raw = serde_json::json!({
+            "settings_schema_version": 4,
+            "context_editor_enabled": false,
+            "overlay_style": "live"
+        });
+        let mut settings: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+        assert!(!settings.context_editor_enabled);
+
+        let updated = apply_settings_migrations(&mut settings, &raw);
+        assert!(updated);
+        assert!(settings.context_editor_enabled);
+        assert_eq!(
+            settings.settings_schema_version,
+            CURRENT_SETTINGS_SCHEMA_VERSION
+        );
+
+        // Once on schema v5, an explicit user opt-out is preserved.
+        let raw_v5 = serde_json::json!({
+            "settings_schema_version": CURRENT_SETTINGS_SCHEMA_VERSION,
+            "context_editor_enabled": false,
+            "overlay_style": "live"
+        });
+        let mut settings_v5: AppSettings = serde_json::from_value(raw_v5.clone()).unwrap();
+        let updated_v5 = apply_settings_migrations(&mut settings_v5, &raw_v5);
+        assert!(!updated_v5);
+        assert!(!settings_v5.context_editor_enabled);
     }
 }

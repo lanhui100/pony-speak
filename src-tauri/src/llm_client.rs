@@ -744,8 +744,36 @@ pub async fn send_chat_completion_with_system_image_and_telemetry(
     screenshot_jpeg_b64: Option<&str>,
     telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
+    send_chat_completion_with_system_image_and_span(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        disable_reasoning,
+        screenshot_jpeg_b64,
+        telemetry,
+    )
+    .await
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_chat_completion_with_system_image_and_span(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    disable_reasoning: bool,
+    screenshot_jpeg_b64: Option<&str>,
+    telemetry: Option<PolishTelemetry>,
+) -> (
+    Result<Option<String>, String>,
+    crate::observability::LlmChatSpan,
+) {
     if provider.api_format == PostProcessApiFormat::Anthropic {
-        return send_anthropic_message(
+        return send_anthropic_message_with_span(
             provider,
             api_key,
             model,
@@ -757,7 +785,7 @@ pub async fn send_chat_completion_with_system_image_and_telemetry(
         .await;
     }
 
-    send_chat_completion_with_schema_image_and_telemetry(
+    send_chat_completion_with_schema_image_and_span(
         provider,
         api_key,
         model,
@@ -841,7 +869,37 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
     screenshot_jpeg_b64: Option<&str>,
     telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
-    send_chat_completion_with_schema_image_timeout_and_telemetry(
+    send_chat_completion_with_schema_image_and_span(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        json_schema,
+        disable_reasoning,
+        screenshot_jpeg_b64,
+        telemetry,
+    )
+    .await
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_chat_completion_with_schema_image_and_span(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    json_schema: Option<Value>,
+    disable_reasoning: bool,
+    screenshot_jpeg_b64: Option<&str>,
+    telemetry: Option<PolishTelemetry>,
+) -> (
+    Result<Option<String>, String>,
+    crate::observability::LlmChatSpan,
+) {
+    send_chat_completion_with_schema_image_timeout_and_span(
         provider,
         api_key,
         model,
@@ -857,6 +915,7 @@ pub async fn send_chat_completion_with_schema_image_and_telemetry(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 async fn send_chat_completion_with_schema_image_timeout_and_telemetry(
     provider: &PostProcessProvider,
     api_key: String,
@@ -869,6 +928,38 @@ async fn send_chat_completion_with_schema_image_timeout_and_telemetry(
     vision_timeout: Duration,
     telemetry: Option<PolishTelemetry>,
 ) -> Result<Option<String>, String> {
+    send_chat_completion_with_schema_image_timeout_and_span(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        json_schema,
+        disable_reasoning,
+        screenshot_jpeg_b64,
+        vision_timeout,
+        telemetry,
+    )
+    .await
+    .0
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_chat_completion_with_schema_image_timeout_and_span(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    json_schema: Option<Value>,
+    disable_reasoning: bool,
+    screenshot_jpeg_b64: Option<&str>,
+    vision_timeout: Duration,
+    telemetry: Option<PolishTelemetry>,
+) -> (
+    Result<Option<String>, String>,
+    crate::observability::LlmChatSpan,
+) {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/chat/completions", base_url);
     let sanitized_endpoint = sanitized_url_for_log(&url);
@@ -894,6 +985,41 @@ async fn send_chat_completion_with_schema_image_timeout_and_telemetry(
         llm_span.record_context_metrics(&t.context);
     }
 
+    let result = execute_openai_chat_completion(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        json_schema,
+        disable_reasoning,
+        screenshot_jpeg_b64,
+        vision_timeout,
+        telemetry,
+        url,
+        &sanitized_endpoint,
+        &mut llm_span,
+    )
+    .await;
+    (result, llm_span)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_openai_chat_completion(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    json_schema: Option<Value>,
+    disable_reasoning: bool,
+    screenshot_jpeg_b64: Option<&str>,
+    vision_timeout: Duration,
+    telemetry: Option<PolishTelemetry>,
+    url: String,
+    sanitized_endpoint: &str,
+    llm_span: &mut crate::observability::LlmChatSpan,
+) -> Result<Option<String>, String> {
     debug!("Sending chat completion request to: {}", sanitized_endpoint);
 
     let client = match create_client(provider, &api_key) {
@@ -1207,7 +1333,7 @@ async fn send_chat_completion_with_schema_image_timeout_and_telemetry(
 /// provider and a custom provider set to it). None of them use structured
 /// output, and thinking is off unless requested, so no reasoning fields are
 /// needed.
-async fn send_anthropic_message(
+async fn send_anthropic_message_with_span(
     provider: &PostProcessProvider,
     api_key: String,
     model: &str,
@@ -1215,7 +1341,10 @@ async fn send_anthropic_message(
     system_prompt: Option<String>,
     screenshot_jpeg_b64: Option<&str>,
     telemetry: Option<PolishTelemetry>,
-) -> Result<Option<String>, String> {
+) -> (
+    Result<Option<String>, String>,
+    crate::observability::LlmChatSpan,
+) {
     let base_url = provider.base_url.trim_end_matches('/');
     let url = format!("{}/messages", base_url);
     let sanitized_endpoint = sanitized_url_for_log(&url);
@@ -1231,6 +1360,35 @@ async fn send_anthropic_message(
         llm_span.record_context_metrics(&t.context);
     }
 
+    let result = execute_anthropic_message(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        screenshot_jpeg_b64,
+        telemetry,
+        url,
+        &sanitized_endpoint,
+        &mut llm_span,
+    )
+    .await;
+    (result, llm_span)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_anthropic_message(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    screenshot_jpeg_b64: Option<&str>,
+    telemetry: Option<PolishTelemetry>,
+    url: String,
+    sanitized_endpoint: &str,
+    llm_span: &mut crate::observability::LlmChatSpan,
+) -> Result<Option<String>, String> {
     debug!(
         "Sending Anthropic Messages request to: {}",
         sanitized_endpoint

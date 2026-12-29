@@ -97,6 +97,11 @@ pub const ATTR_LLM_ACTIVE_APP_CATEGORY: &str = "pony.llm.active_app_category";
 pub const ATTR_LLM_DRAFT_CHARS: &str = "pony.llm.draft_chars";
 pub const ATTR_LLM_OUTPUT_CHARS: &str = "pony.llm.output_chars";
 pub const ATTR_LLM_SEGMENT_COUNT: &str = "pony.llm.segment_count";
+pub const ATTR_LLM_TEXT_CHANGED: &str = "pony.llm.text_changed";
+pub const ATTR_LLM_EDIT_DISTANCE: &str = "pony.llm.edit_distance";
+pub const ATTR_LLM_NORMALIZED_EDIT_DISTANCE: &str = "pony.llm.normalized_edit_distance";
+pub const ATTR_LLM_LENGTH_RATIO: &str = "pony.llm.length_ratio";
+pub const ATTR_LLM_GUARD_REJECT_REASON: &str = "pony.llm.guard_reject_reason";
 
 // Privacy-safe context collection & injection metrics (strictly outside `gen_ai.usage.*`).
 pub const ATTR_CONTEXT_EDITOR_ENABLED: &str = "pony.context.editor_enabled";
@@ -853,6 +858,36 @@ impl LlmChatSpan {
         }
     }
 
+    pub fn record_polish_outcome(&mut self, metrics: &PolishOutcomeMetrics) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_OUTPUT_CHARS,
+            i64::try_from(metrics.output_chars).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(ATTR_LLM_TEXT_CHANGED, metrics.text_changed));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_EDIT_DISTANCE,
+            i64::try_from(metrics.edit_distance).unwrap_or(i64::MAX),
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_NORMALIZED_EDIT_DISTANCE,
+            metrics.normalized_edit_distance,
+        ));
+        span.set_attribute(KeyValue::new(ATTR_LLM_LENGTH_RATIO, metrics.length_ratio));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_GUARD_REJECT_REASON,
+            metrics.guard_reject_reason,
+        ));
+        if metrics.guard_reject_reason != "none" {
+            // Keep guardrail rejections as WARNING without setting OTel Status::error,
+            // so Langfuse/Tempo dashboards distinguish guardrail fallbacks from hard
+            // HTTP/provider errors.
+            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "WARNING"));
+        }
+    }
+
     pub fn record_finish_reason(&mut self, reason: &str) {
         if let Some(span) = self.span.as_mut() {
             span.set_attribute(KeyValue::new(
@@ -924,5 +959,110 @@ mod tests {
             rejection_reason: None,
         });
         trace.finish();
+    }
+}
+
+/// Privacy-safe quality and guardrail outcome metrics attached to `llm.chat`
+/// after post-processing validation completes. Contains counts/ratios only —
+/// never raw transcript or polished text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PolishOutcomeMetrics {
+    pub output_chars: usize,
+    pub text_changed: bool,
+    pub edit_distance: usize,
+    pub normalized_edit_distance: f64,
+    pub length_ratio: f64,
+    pub guard_reject_reason: &'static str,
+}
+
+/// Cap per-side char length for Levenshtein calculation so worst-case memory
+/// and CPU remain bounded even on unusually long dictations.
+const MAX_EDIT_DISTANCE_CHARS: usize = 512;
+
+fn char_levenshtein(a: &[char], b: &[char]) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+/// Compute privacy-safe edit/ratio/guard metrics between the ASR draft and
+/// post-processed LLM output.
+pub fn compute_polish_outcome_metrics(
+    draft: &str,
+    output: &str,
+    guard_reject_reason: &'static str,
+) -> PolishOutcomeMetrics {
+    let draft_trimmed = draft.trim();
+    let output_trimmed = output.trim();
+    let draft_chars: Vec<char> = draft_trimmed.chars().collect();
+    let output_chars: Vec<char> = output_trimmed.chars().collect();
+    let draft_len = draft_chars.len();
+    let output_len = output_chars.len();
+    let text_changed = draft_trimmed != output_trimmed;
+
+    let edit_distance = if !text_changed {
+        0
+    } else {
+        // Trim common prefix and suffix in O(n) before bounding Levenshtein so
+        // tail-only edits on long (>512 char) dictations are measured accurately.
+        let prefix_len = draft_chars
+            .iter()
+            .zip(output_chars.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let draft_rem = &draft_chars[prefix_len..];
+        let output_rem = &output_chars[prefix_len..];
+        let suffix_len = draft_rem
+            .iter()
+            .rev()
+            .zip(output_rem.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let d_mid = &draft_rem[..draft_rem.len() - suffix_len];
+        let o_mid = &output_rem[..output_rem.len() - suffix_len];
+
+        if d_mid.len() <= MAX_EDIT_DISTANCE_CHARS && o_mid.len() <= MAX_EDIT_DISTANCE_CHARS {
+            char_levenshtein(d_mid, o_mid)
+        } else {
+            let d_cap = &d_mid[..d_mid.len().min(MAX_EDIT_DISTANCE_CHARS)];
+            let o_cap = &o_mid[..o_mid.len().min(MAX_EDIT_DISTANCE_CHARS)];
+            let dist = char_levenshtein(d_cap, o_cap) + d_mid.len().abs_diff(o_mid.len());
+            dist.max(1)
+        }
+    };
+
+    let denom = draft_len.max(output_len).max(1) as f64;
+    let normalized_edit_distance = (edit_distance as f64 / denom).min(1.0);
+    let length_ratio = if draft_len == 0 {
+        if output_len == 0 {
+            1.0
+        } else {
+            output_len as f64
+        }
+    } else {
+        output_len as f64 / draft_len as f64
+    };
+
+    PolishOutcomeMetrics {
+        output_chars: output_len,
+        text_changed,
+        edit_distance,
+        normalized_edit_distance,
+        length_ratio,
+        guard_reject_reason,
     }
 }

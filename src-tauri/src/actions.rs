@@ -555,22 +555,37 @@ fn has_unclosed_think_block(s: &str) -> bool {
 
 /// Deterministic length-ratio guardrail preventing extreme LLM truncation or
 /// hallucinated expansion from overwriting a valid ASR transcript.
-fn passes_polish_length_guard(draft: &str, output: &str, has_selected_text: bool) -> bool {
+fn evaluate_polish_length_guard(
+    draft: &str,
+    output: &str,
+    has_selected_text: bool,
+) -> Result<(), &'static str> {
     let output_trimmed = output.trim();
     if output_trimmed.is_empty() {
-        return false;
+        return Err("empty_output");
     }
     if has_selected_text {
-        return true;
+        return Ok(());
     }
     let draft_chars = draft.trim().chars().count();
     if draft_chars < 12 {
-        return true;
+        return Ok(());
     }
     let output_chars = output_trimmed.chars().count();
     // Reject >70% shrinkage (likely severe truncation) or >2x expansion (likely hallucination),
     // while allowing legitimate filler/self-correction cleanup (~35-50% retention).
-    output_chars * 100 >= draft_chars * 30 && output_chars <= draft_chars * 2
+    if output_chars * 100 < draft_chars * 30 {
+        return Err("length_too_short");
+    }
+    if output_chars > draft_chars * 2 {
+        return Err("length_too_long");
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn passes_polish_length_guard(draft: &str, output: &str, has_selected_text: bool) -> bool {
+    evaluate_polish_length_guard(draft, output, has_selected_text).is_ok()
 }
 
 const CUSTOM_WORDS_PLACEHOLDER: &str = "${custom_words}";
@@ -852,6 +867,7 @@ fn build_cache_friendly_prompts(
 ///   `<cursor_context>`, `<selected_text>`, `<reference_vocabulary>`) are
 ///   prepended to `user_content` even when the user's custom template contains
 ///   `${active_app}`.
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_cache_friendly_prompts_with_context(
     prompt_template: &str,
     transcription: &str,
@@ -859,6 +875,26 @@ fn build_cache_friendly_prompts_with_context(
     active_app: Option<&str>,
     window_title: Option<&str>,
     assembled: &crate::context::budget::AssembledContext,
+) -> (String, String) {
+    build_cache_friendly_prompts_with_context_and_rules(
+        prompt_template,
+        transcription,
+        custom_words,
+        active_app,
+        window_title,
+        assembled,
+        crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES,
+    )
+}
+
+fn build_cache_friendly_prompts_with_context_and_rules(
+    prompt_template: &str,
+    transcription: &str,
+    custom_words: &[String],
+    active_app: Option<&str>,
+    window_title: Option<&str>,
+    assembled: &crate::context::budget::AssembledContext,
+    context_rules: &str,
 ) -> (String, String) {
     if !assembled.has_structured_context {
         return build_cache_friendly_prompts(
@@ -877,7 +913,7 @@ fn build_cache_friendly_prompts_with_context(
         let stripped = strip_empty_transcript_wrapper(&prompt_template.replace("${output}", ""));
         apply_prompt_context(&stripped, custom_words, None)
     };
-    system_prompt.push_str(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES);
+    system_prompt.push_str(context_rules);
 
     let user_content = format!(
         "{}
@@ -1094,9 +1130,12 @@ async fn post_process_transcription_with_telemetry(
     let scene_hint = effective_window.and_then(|w| {
         crate::active_app::infer_window_style_hint(w.app_name.as_deref(), w.window_title.as_deref())
     });
-    let editor_ctx = desktop_context.and_then(|d| d.editor.as_ref());
+    let editor_ctx = settings
+        .context_editor_enabled
+        .then(|| desktop_context.and_then(|d| d.editor.as_ref()))
+        .flatten();
     // Apple Intelligence disables L2 screen vocabulary to preserve on-device token headroom.
-    let screen_terms: &[String] = if is_apple_intelligence {
+    let screen_terms: &[String] = if is_apple_intelligence || !settings.context_screen_ocr_enabled {
         &[]
     } else {
         desktop_context
@@ -1105,20 +1144,29 @@ async fn post_process_transcription_with_telemetry(
             .unwrap_or(&[])
     };
     // L3 multimodal screenshot is cloud-only; Apple Intelligence never receives screenshots.
-    let mut screenshot_jpeg_b64: Option<&str> = if is_apple_intelligence {
-        None
-    } else {
-        desktop_context
-            .and_then(|d| d.screenshot_jpeg_b64.as_deref())
-            .filter(|s| !s.is_empty())
-    };
+    let mut screenshot_jpeg_b64: Option<&str> =
+        if is_apple_intelligence || !settings.context_multimodal_screenshot_enabled {
+            None
+        } else {
+            desktop_context
+                .and_then(|d| d.screenshot_jpeg_b64.as_deref())
+                .filter(|s| !s.is_empty())
+        };
     let empty_slice: &[String] = &[];
-    let recent_utterances = session_recall
-        .map(|r| r.recent_utterances.as_slice())
-        .unwrap_or(empty_slice);
-    let session_terms = session_recall
-        .map(|r| r.session_terms.as_slice())
-        .unwrap_or(empty_slice);
+    let recent_utterances = if settings.context_session_memory_enabled {
+        session_recall
+            .map(|r| r.recent_utterances.as_slice())
+            .unwrap_or(empty_slice)
+    } else {
+        empty_slice
+    };
+    let session_terms = if settings.context_session_memory_enabled {
+        session_recall
+            .map(|r| r.session_terms.as_slice())
+            .unwrap_or(empty_slice)
+    } else {
+        empty_slice
+    };
 
     let effective_app_name = effective_window.and_then(|w| w.app_name.as_deref());
     let has_rich_context = editor_ctx.is_some()
@@ -1130,10 +1178,17 @@ async fn post_process_transcription_with_telemetry(
         .is_some_and(|s| !s.trim().is_empty());
     let context_features_enabled = settings.context_editor_enabled
         || settings.context_session_memory_enabled
-        || settings.context_screen_ocr_enabled
-        || settings.context_multimodal_screenshot_enabled;
+        || (!is_apple_intelligence
+            && (settings.context_screen_ocr_enabled
+                || settings.context_multimodal_screenshot_enabled));
     let use_structured_xml = has_rich_context
         || (context_features_enabled && (effective_app_name.is_some() || scene_hint.is_some()));
+
+    let context_rules = crate::context::budget::build_context_handling_system_rules(
+        settings.context_editor_enabled,
+        settings.context_session_memory_enabled,
+        settings.context_screen_ocr_enabled && !is_apple_intelligence,
+    );
 
     let mut assembled_estimated_tokens = 0usize;
     let (mut system_prompt, user_content) = if use_structured_xml {
@@ -1155,13 +1210,14 @@ async fn post_process_transcription_with_telemetry(
             "Assembled structured polish context (est_tokens={}, budget={})",
             assembled.estimated_tokens, token_budget
         );
-        build_cache_friendly_prompts_with_context(
+        build_cache_friendly_prompts_with_context_and_rules(
             &prompt,
             transcription,
             &settings.custom_words,
             effective_app_name,
             effective_window.and_then(|w| w.window_title.as_deref()),
             &assembled,
+            &context_rules,
         )
     } else {
         build_cache_friendly_prompts(
@@ -1213,9 +1269,9 @@ async fn post_process_transcription_with_telemetry(
     // utterance lacks desktop/session context (skip on on-device Apple Intelligence).
     if context_features_enabled
         && !is_apple_intelligence
-        && !system_prompt.ends_with(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES)
+        && !system_prompt.ends_with(context_rules.as_str())
     {
-        system_prompt.push_str(crate::context::budget::CONTEXT_HANDLING_SYSTEM_RULES);
+        system_prompt.push_str(&context_rules);
     }
 
     if provider.supports_structured_output {
@@ -1278,21 +1334,30 @@ async fn post_process_transcription_with_telemetry(
             "additionalProperties": false
         });
 
-        match crate::llm_client::send_chat_completion_with_schema_image_and_telemetry(
-            &provider,
-            api_key.clone(),
-            &model,
-            user_content.clone(),
-            (!system_prompt.trim().is_empty()).then(|| system_prompt.clone()),
-            Some(json_schema),
-            disable_reasoning,
-            screenshot_jpeg_b64,
-            telemetry,
-        )
-        .await
-        {
+        let (structured_res, mut llm_span) =
+            crate::llm_client::send_chat_completion_with_schema_image_and_span(
+                &provider,
+                api_key.clone(),
+                &model,
+                user_content.clone(),
+                (!system_prompt.trim().is_empty()).then(|| system_prompt.clone()),
+                Some(json_schema),
+                disable_reasoning,
+                screenshot_jpeg_b64,
+                telemetry,
+            )
+            .await;
+        match structured_res {
             Ok(Some(content)) => {
                 if has_unclosed_think_block(&content) {
+                    let metrics = crate::observability::compute_polish_outcome_metrics(
+                        transcription,
+                        &content,
+                        "unclosed_think",
+                    );
+                    if telemetry.is_some() {
+                        llm_span.record_polish_outcome(&metrics);
+                    }
                     warn!("Structured output returned unclosed <think> block; falling back to raw transcript");
                     return PostProcessOutcome::Failed;
                 }
@@ -1304,17 +1369,34 @@ async fn post_process_transcription_with_telemetry(
                             json.get(TRANSCRIPTION_FIELD).and_then(|t| t.as_str())
                         {
                             let result = strip_invisible_chars(transcription_value);
-                            if !passes_polish_length_guard(
+                            if let Err(reason) = evaluate_polish_length_guard(
                                 transcription,
                                 &result,
                                 has_selected_text,
                             ) {
+                                let metrics = crate::observability::compute_polish_outcome_metrics(
+                                    transcription,
+                                    &result,
+                                    reason,
+                                );
+                                if telemetry.is_some() {
+                                    llm_span.record_polish_outcome(&metrics);
+                                }
                                 warn!(
-                                    "Structured output rejected by length guard (draft={} chars, output={} chars); falling back to raw transcript",
+                                    "Structured output rejected by length guard ({}, draft={} chars, output={} chars); falling back to raw transcript",
+                                    reason,
                                     transcription.chars().count(),
                                     result.chars().count()
                                 );
                                 return PostProcessOutcome::Failed;
+                            }
+                            let metrics = crate::observability::compute_polish_outcome_metrics(
+                                transcription,
+                                &result,
+                                "none",
+                            );
+                            if telemetry.is_some() {
+                                llm_span.record_polish_outcome(&metrics);
                             }
                             debug!(
                                 "Structured output post-processing succeeded for provider '{}'. Output length: {} chars",
@@ -1323,11 +1405,27 @@ async fn post_process_transcription_with_telemetry(
                             );
                             return PostProcessOutcome::Done(result);
                         } else {
+                            let metrics = crate::observability::compute_polish_outcome_metrics(
+                                transcription,
+                                content,
+                                "missing_transcription_field",
+                            );
+                            if telemetry.is_some() {
+                                llm_span.record_polish_outcome(&metrics);
+                            }
                             error!("Structured output response missing 'transcription' field; falling back to raw transcript");
                             return PostProcessOutcome::Failed;
                         }
                     }
                     Err(e) => {
+                        let metrics = crate::observability::compute_polish_outcome_metrics(
+                            transcription,
+                            content,
+                            "json_parse_error",
+                        );
+                        if telemetry.is_some() {
+                            llm_span.record_polish_outcome(&metrics);
+                        }
                         error!(
                             "Failed to parse structured output JSON: {}. Falling back to raw transcript.",
                             e
@@ -1337,6 +1435,14 @@ async fn post_process_transcription_with_telemetry(
                 }
             }
             Ok(None) => {
+                let metrics = crate::observability::compute_polish_outcome_metrics(
+                    transcription,
+                    "",
+                    "empty_response",
+                );
+                if telemetry.is_some() {
+                    llm_span.record_polish_outcome(&metrics);
+                }
                 error!("LLM API response has no content");
                 return PostProcessOutcome::Failed;
             }
@@ -1360,31 +1466,59 @@ async fn post_process_transcription_with_telemetry(
         user_content.len()
     );
 
-    match crate::llm_client::send_chat_completion_with_system_image_and_telemetry(
-        &provider,
-        api_key,
-        &model,
-        user_content,
-        (!system_prompt.trim().is_empty()).then_some(system_prompt),
-        disable_reasoning,
-        screenshot_jpeg_b64,
-        telemetry,
-    )
-    .await
-    {
+    let (chat_res, mut llm_span) =
+        crate::llm_client::send_chat_completion_with_system_image_and_span(
+            &provider,
+            api_key,
+            &model,
+            user_content,
+            (!system_prompt.trim().is_empty()).then_some(system_prompt),
+            disable_reasoning,
+            screenshot_jpeg_b64,
+            telemetry,
+        )
+        .await;
+    match chat_res {
         Ok(Some(content)) => {
             if has_unclosed_think_block(&content) {
+                let metrics = crate::observability::compute_polish_outcome_metrics(
+                    transcription,
+                    &content,
+                    "unclosed_think",
+                );
+                if telemetry.is_some() {
+                    llm_span.record_polish_outcome(&metrics);
+                }
                 warn!("Chat post-processing returned unclosed <think> block; falling back to raw transcript");
                 return PostProcessOutcome::Failed;
             }
             let content = strip_invisible_chars(strip_think_block(&content));
-            if !passes_polish_length_guard(transcription, &content, has_selected_text) {
+            if let Err(reason) =
+                evaluate_polish_length_guard(transcription, &content, has_selected_text)
+            {
+                let metrics = crate::observability::compute_polish_outcome_metrics(
+                    transcription,
+                    &content,
+                    reason,
+                );
+                if telemetry.is_some() {
+                    llm_span.record_polish_outcome(&metrics);
+                }
                 warn!(
-                    "Chat post-processing rejected by length guard (draft={} chars, output={} chars); falling back to raw transcript",
+                    "Chat post-processing rejected by length guard ({}, draft={} chars, output={} chars); falling back to raw transcript",
+                    reason,
                     transcription.chars().count(),
                     content.chars().count()
                 );
                 return PostProcessOutcome::Failed;
+            }
+            let metrics = crate::observability::compute_polish_outcome_metrics(
+                transcription,
+                &content,
+                "none",
+            );
+            if telemetry.is_some() {
+                llm_span.record_polish_outcome(&metrics);
             }
             debug!(
                 "LLM post-processing succeeded for provider '{}'. Output length: {} chars",
@@ -1394,6 +1528,14 @@ async fn post_process_transcription_with_telemetry(
             PostProcessOutcome::Done(content)
         }
         Ok(None) => {
+            let metrics = crate::observability::compute_polish_outcome_metrics(
+                transcription,
+                "",
+                "empty_response",
+            );
+            if telemetry.is_some() {
+                llm_span.record_polish_outcome(&metrics);
+            }
             error!("LLM API response has no content");
             PostProcessOutcome::Failed
         }
