@@ -2981,7 +2981,7 @@ mod tests {
         assert!(clean.contains("<redacted-key>"));
         assert!(clean.contains("<redacted-transcript>"));
 
-        let huge = "x".repeat(2000);
+        let huge = "error detail! ".repeat(100);
         let bounded = sanitize_error_body(&huge);
         assert!(bounded.ends_with("...(truncated)"));
         assert!(bounded.chars().count() <= MAX_SANITIZED_ERROR_BODY_CHARS + 20);
