@@ -5250,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "pony-speak"
-version = "0.13.4"
+version = "0.13.5"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5284,6 +5284,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "opusic-sys",
+ "pony-speak-core",
  "rdev",
  "regex",
  "reqwest 0.12.28",
@@ -5320,8 +5321,10 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-specta",
  "tempfile",
+ "thiserror 2.0.18",
  "tinyasr",
  "tokio",
+ "tokio-util",
  "tract-onnx",
  "transcribe-cpp",
  "uuid",
@@ -5330,6 +5333,15 @@ dependencies = [
  "whatlang",
  "windows 0.61.3",
  "winreg 0.55.0",
+]
+
+[[package]]
+name = "pony-speak-core"
+version = "0.13.5"
+dependencies = [
+ "once_cell",
+ "regex",
+ "thiserror 2.0.18",
 ]
 
 [[package]]

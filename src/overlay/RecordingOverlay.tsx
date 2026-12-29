@@ -386,6 +386,27 @@ const CapsuleOverlay: React.FC = () => {
  * Renders live transcription text inside a tight-fit native OS frosted-glass
  * surface and reports its exact intrinsic size to the Rust backend.
  */
+const NO_SPACE_SCRIPT_END =
+  /[\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3100-\u312F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2EBEF}\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u1780-\u17FF]$/u;
+const NO_SPACE_SCRIPT_START =
+  /^[\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3100-\u312F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2EBEF}\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u1780-\u17FF]/u;
+const CLOSING_OR_STOP_PUNCT_START = /^[,.;:!?\])\}，。！？：；、）】》」』]/u;
+const OPENING_BRACKET_END = /[(\[\{（【《「『]$/u;
+
+const needsPreviewSpace = (committed: string, tentative: string): boolean => {
+  if (!committed || !tentative) return false;
+  if (/\s$/.test(committed) || /^\s/.test(tentative)) return false;
+  if (CLOSING_OR_STOP_PUNCT_START.test(tentative)) return false;
+  if (OPENING_BRACKET_END.test(committed)) return false;
+  if (
+    NO_SPACE_SCRIPT_END.test(committed) &&
+    NO_SPACE_SCRIPT_START.test(tentative)
+  ) {
+    return false;
+  }
+  return true;
+};
+
 const PreviewOverlay: React.FC = () => {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
@@ -547,7 +568,10 @@ const PreviewOverlay: React.FC = () => {
       )}
       {noticeText && <span className="ndetail">{noticeText}</span>}
       <span className="committed">
-        {streamText.committed ? streamText.committed + " " : ""}
+        {streamText.committed}
+        {needsPreviewSpace(streamText.committed, streamText.tentative)
+          ? " "
+          : ""}
       </span>
       <span className="tentative">{streamText.tentative}</span>
       {!working && !loadingNotice && !liveNotice && <span className="scaret" />}

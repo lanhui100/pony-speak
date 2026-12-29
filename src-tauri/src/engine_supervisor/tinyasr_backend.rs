@@ -18,6 +18,34 @@ use transcribe_cpp::{
 const SAMPLE_RATE: i32 = 16_000;
 const MAX_TINYASR_THREADS: usize = 4;
 
+/// Maximum buffered PCM length (~120 s at 16 kHz, ~7.3 MiB) kept by `TinyAsrStream`
+/// so `finalize()` can run a full-context `tinyasr::Transcription` pass that avoids
+/// streaming `Session` premature 1.6 s `end_sentence()` cuts and `gap` throttling.
+const MAX_STREAM_BUFFER_SAMPLES: usize = (SAMPLE_RATE as usize) * 120;
+
+/// Longest buffered utterance (s) still worth that full-context pass. `finalize`
+/// runs under a deadline sized from the *uncommitted* tail, whose CPU floor is
+/// 120 s; a clip this short at beam=4 stays inside it, while a longer one could
+/// be killed as hung and needlessly re-run as a batch. Longer dictation keeps
+/// the streaming result instead.
+const FULL_CONTEXT_MAX_SECS: f32 = 30.0;
+
+/// 20 ms frame size at 16 kHz for spike-resistant active-frame RMS estimation.
+const RMS_FRAME_SAMPLES: usize = (SAMPLE_RATE as usize) / 50;
+/// Minimum clip duration (s) before checking sparse output for quiet-audio VAD rescue,
+/// chosen above typical upstream VAD prefill + hangover padding (0.45 s + 1.65 s = 2.10 s).
+const QUIET_VAD_RESCUE_MIN_SECS: f32 = 2.8;
+/// Minimum active-frame (p90) RMS required to consider the clip speech rather than hiss.
+const QUIET_VAD_RESCUE_MIN_RMS: f32 = 0.006;
+/// Active-frame (p90) RMS threshold below which speech is quiet enough to be
+/// worth a boosted re-decode. This is a linear-amplitude heuristic (not a
+/// Silero speech probability) chosen so stationary room noise stays out of
+/// the rescue path.
+const QUIET_VAD_RESCUE_MAX_RMS: f32 = 0.08;
+const QUIET_VAD_RESCUE_TARGET_RMS: f32 = 0.15;
+/// Cap gain at 4x (+12 dB) to rescue quiet mics without over-amplifying room noise.
+const QUIET_VAD_RESCUE_MAX_GAIN: f32 = 4.0;
+
 /// Valid uncompressed TinyASR model magic prefixes (`TZF1`..=`TZF7`).
 const TZF_MAGICS: &[[u8; 4]] = &[
     *b"TZF1", *b"TZF2", *b"TZF3", *b"TZF4", *b"TZF5", *b"TZF6", *b"TZF7",
@@ -47,6 +75,113 @@ fn read_maybe_gzip(path: &Path) -> Result<Vec<u8>, String> {
             .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
     }
     Ok(out)
+}
+
+fn run_transcription_pass(
+    models: &tinyasr::Models,
+    lang: &str,
+    pcm: &[f32],
+) -> Result<Vec<tinyasr::Word>, String> {
+    let mut transcription = tinyasr::Transcription::new(models, lang, tinyasr::DEFAULT_BEAM)?;
+    transcription.push(pcm);
+    transcription.finish();
+
+    let mut all_words: Vec<tinyasr::Word> = Vec::new();
+    for chunk in transcription {
+        all_words.extend(chunk);
+    }
+    Ok(all_words)
+}
+
+fn non_whitespace_char_count(words: &[tinyasr::Word]) -> usize {
+    words
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .count()
+}
+
+/// Computes the 90th-percentile 20 ms frame RMS so a single keyboard click or
+/// mic pop cannot mask genuinely quiet speech, while pure silence/hiss stays
+/// below `QUIET_VAD_RESCUE_MIN_RMS`.
+fn p90_frame_rms(pcm: &[f32]) -> f32 {
+    if pcm.is_empty() {
+        return 0.0;
+    }
+    let mut rms_values: Vec<f32> = pcm
+        .chunks(RMS_FRAME_SAMPLES)
+        .map(|frame| {
+            let energy: f32 = frame.iter().map(|&s| s * s).sum();
+            (energy / frame.len() as f32).sqrt()
+        })
+        .collect();
+    rms_values.sort_by(|a, b| a.total_cmp(b));
+    let idx = ((rms_values.len().saturating_sub(1)) * 9) / 10;
+    rms_values[idx]
+}
+
+/// Returns a gain-boosted copy of `pcm` when active-frame (p90) RMS indicates
+/// quiet speech that TinyASR's stricter internal Silero VAD (`vad_on = 0.50`)
+/// may have missed after passing upstream VAD (`0.45`). Returns `None` for
+/// silence/hiss or already-loud audio.
+fn normalize_quiet_pcm_for_vad(pcm: &[f32]) -> Option<Vec<f32>> {
+    let active_rms = p90_frame_rms(pcm);
+    if !(QUIET_VAD_RESCUE_MIN_RMS..QUIET_VAD_RESCUE_MAX_RMS).contains(&active_rms) {
+        return None;
+    }
+    let gain = (QUIET_VAD_RESCUE_TARGET_RMS / active_rms).min(QUIET_VAD_RESCUE_MAX_GAIN);
+    Some(pcm.iter().map(|&s| (s * gain).clamp(-1.0, 1.0)).collect())
+}
+
+/// Compares the first pass and a boosted re-decode by text, not just length: a
+/// boost that merely yields more characters (e.g. a longer hallucination on
+/// amplified noise) must not replace the first pass. The rescued text is
+/// adopted only when the first pass already produced words and the boosted
+/// pass extends them (ignoring whitespace).
+fn rescued_extends(base: &[tinyasr::Word], rescued: &[tinyasr::Word]) -> bool {
+    let base_text: String = base
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let rescued_text: String = rescued
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    !base_text.is_empty()
+        && rescued_text.len() > base_text.len()
+        && rescued_text.starts_with(&base_text)
+}
+
+/// Runs a full-context `tinyasr::Transcription` pass (`DEFAULT_BEAM`, 3.0 s
+/// silence window). When `allow_rescue` is set and a longer clip's output is
+/// suspiciously sparse relative to duration, retries once on gain-boosted audio
+/// and adopts the result only if it extends the first pass's text.
+fn decode_full_context(
+    models: &tinyasr::Models,
+    lang: &str,
+    pcm: &[f32],
+    allow_rescue: bool,
+) -> Result<Vec<tinyasr::Word>, String> {
+    let words = run_transcription_pass(models, lang, pcm)?;
+    let audio_secs = pcm.len() as f32 / SAMPLE_RATE as f32;
+    let chars = non_whitespace_char_count(&words);
+
+    if allow_rescue
+        && audio_secs >= QUIET_VAD_RESCUE_MIN_SECS
+        && (chars as f32) < (audio_secs * 1.5)
+    {
+        if let Some(boosted) = normalize_quiet_pcm_for_vad(pcm) {
+            if let Ok(rescued) = run_transcription_pass(models, lang, &boosted) {
+                if rescued_extends(&words, &rescued) {
+                    return Ok(rescued);
+                }
+            }
+        }
+    }
+
+    Ok(words)
 }
 
 pub struct TinyAsrSession {
@@ -113,16 +248,7 @@ impl TinyAsrSession {
     pub fn run(&self, pcm: &[f32], options: &RunOptions) -> Result<Transcript, String> {
         let started = Instant::now();
         let lang = self.resolve_language(options.language.as_deref())?;
-
-        let mut transcription =
-            tinyasr::Transcription::new(&self.models, &lang, tinyasr::DEFAULT_BEAM)?;
-        transcription.push(pcm);
-        transcription.finish();
-
-        let mut all_words: Vec<tinyasr::Word> = Vec::new();
-        for chunk in transcription {
-            all_words.extend(chunk);
-        }
+        let all_words = decode_full_context(&self.models, &lang, pcm, false)?;
 
         let text = format_words(&all_words);
         let words: Vec<Word> = all_words
@@ -177,11 +303,14 @@ impl TinyAsrSession {
         let lang = self.resolve_language(options.language.as_deref())?;
         let session = tinyasr::Session::new(&self.models, &lang, tinyasr::Options::default())?;
         Ok(TinyAsrStream {
+            models: &self.models,
             session,
             lang,
             committed_words: Vec::new(),
             open_words: Vec::new(),
             tail_words: Vec::new(),
+            recorded_pcm: Vec::new(),
+            pcm_truncated: false,
             prev_committed: String::new(),
             prev_tentative: String::new(),
             revision: 0,
@@ -193,11 +322,14 @@ impl TinyAsrSession {
 }
 
 pub struct TinyAsrStream<'a> {
+    models: &'a tinyasr::Models,
     session: tinyasr::Session<'a>,
     lang: String,
     committed_words: Vec<tinyasr::Word>,
     open_words: Vec<tinyasr::Word>,
     tail_words: Vec<tinyasr::Word>,
+    recorded_pcm: Vec<f32>,
+    pcm_truncated: bool,
     prev_committed: String,
     prev_tentative: String,
     revision: i32,
@@ -210,14 +342,79 @@ impl<'a> TinyAsrStream<'a> {
     pub fn feed(&mut self, pcm: &[f32]) -> (StreamUpdate, Option<StreamText>) {
         self.input_samples = self.input_samples.saturating_add(pcm.len() as i64);
         self.input_received_ms = self.input_samples.saturating_mul(1000) / SAMPLE_RATE as i64;
+        if !self.pcm_truncated {
+            if self.recorded_pcm.len().saturating_add(pcm.len()) <= MAX_STREAM_BUFFER_SAMPLES {
+                self.recorded_pcm.extend_from_slice(pcm);
+            } else {
+                self.recorded_pcm.clear();
+                self.recorded_pcm.shrink_to_fit();
+                self.pcm_truncated = true;
+            }
+        }
         let events = self.session.push(pcm);
         self.apply_events(events);
         self.build_update(false)
     }
 
     pub fn finalize(&mut self, want_language: bool) -> (StreamUpdate, StreamText, Option<String>) {
-        let events = self.session.finish();
-        self.apply_events(events);
+        // Drain the buffered PCM immediately so memory is released on exit and
+        // any accidental repeat `finalize()` does not re-decode.
+        let recorded_pcm = std::mem::take(&mut self.recorded_pcm);
+        let mut finalized_by_full_pass = false;
+
+        // Prefer a single full-context `tinyasr::Transcription` pass over the
+        // buffered utterance when available (3.0 s silence window, beam=4, no
+        // 1.6 s `end_sentence()` cutoff or wall-clock `gap` throttling). Only
+        // short utterances qualify: the pass runs under a finalize deadline
+        // sized from the uncommitted tail, so an unbounded re-decode of a
+        // minute-long recording could be killed as hung. When it yields words,
+        // skip `session.finish()` to avoid redundant double decoding.
+        let recorded_secs = recorded_pcm.len() as f32 / SAMPLE_RATE as f32;
+        if !self.pcm_truncated && !recorded_pcm.is_empty() && recorded_secs <= FULL_CONTEXT_MAX_SECS
+        {
+            if let Ok(full_words) =
+                decode_full_context(self.models, &self.lang, &recorded_pcm, true)
+            {
+                if non_whitespace_char_count(&full_words) > 0 {
+                    self.committed_words = full_words;
+                    finalized_by_full_pass = true;
+                }
+            }
+        }
+
+        if !finalized_by_full_pass {
+            let prev_open = self.open_words.clone();
+            let prev_tail = self.tail_words.clone();
+            let prev_audio_committed_ms = self.audio_committed_ms;
+
+            let events = self.session.finish();
+            let saw_commit = events.iter().any(|event| match event {
+                tinyasr::Event::Commit(words) | tinyasr::Event::Replace(words) => !words.is_empty(),
+                _ => false,
+            });
+            self.apply_events(events);
+
+            // If `finish()` produced no committed result despite live partial
+            // words being present (e.g. `compress()` stripped unvoiced trailing
+            // frames on a multi-sentence utterance), rescue the last partial
+            // words; when `finish()` emitted a fresh partial, prefer it.
+            if !saw_commit
+                && self.audio_committed_ms == prev_audio_committed_ms
+                && (!prev_open.is_empty() || !prev_tail.is_empty())
+            {
+                let rescue = if !self.open_words.is_empty() || !self.tail_words.is_empty() {
+                    let mut words = std::mem::take(&mut self.open_words);
+                    words.extend(std::mem::take(&mut self.tail_words));
+                    words
+                } else {
+                    let mut words = prev_open;
+                    words.extend(prev_tail);
+                    words
+                };
+                self.committed_words.extend(rescue);
+            }
+        }
+
         self.open_words.clear();
         self.tail_words.clear();
         self.audio_committed_ms = self.input_received_ms;
@@ -312,15 +509,93 @@ impl<'a> TinyAsrStream<'a> {
     }
 }
 
+/// Returns `true` for scripts and fullwidth forms written without inter-word
+/// ASCII spaces (CJK ideographs, kana, Bopomofo, Thai, Lao, Myanmar, Khmer,
+/// and CJK/fullwidth punctuation). Excludes Hangul (space-delimited) and shared
+/// Western curly quotes/ellipsis so English typography is unaffected.
+fn is_no_space_script(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2E80}'..='\u{2EFF}' // CJK Radicals Supplement
+            | '\u{2F00}'..='\u{2FDF}' // Kangxi Radicals
+            | '\u{3000}'..='\u{303F}' // CJK Symbols and Punctuation
+            | '\u{3040}'..='\u{309F}' // Hiragana
+            | '\u{30A0}'..='\u{30FF}' // Katakana
+            | '\u{3100}'..='\u{312F}' // Bopomofo
+            | '\u{3400}'..='\u{4DBF}' // CJK Unified Ideographs Extension A
+            | '\u{4E00}'..='\u{9FFF}' // CJK Unified Ideographs
+            | '\u{F900}'..='\u{FAFF}' // CJK Compatibility Ideographs
+            | '\u{FF00}'..='\u{FFEF}' // Halfwidth and Fullwidth Forms
+            | '\u{20000}'..='\u{2EBEF}' // CJK Unified Ideographs Extensions B-F
+            | '\u{0E00}'..='\u{0E7F}' // Thai
+            | '\u{0E80}'..='\u{0EFF}' // Lao
+            | '\u{1000}'..='\u{109F}' // Myanmar
+            | '\u{1780}'..='\u{17FF}' // Khmer
+    )
+}
+
+fn is_closing_or_stop_punct(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.'
+            | ';'
+            | ':'
+            | '!'
+            | '?'
+            | ')'
+            | ']'
+            | '}'
+            | '，'
+            | '。'
+            | '！'
+            | '？'
+            | '：'
+            | '；'
+            | '、'
+            | '）'
+            | '】'
+            | '》'
+            | '」'
+            | '』'
+    )
+}
+
+fn is_opening_bracket(c: char) -> bool {
+    matches!(c, '(' | '[' | '{' | '（' | '【' | '《' | '「' | '『')
+}
+
+/// Decides whether an ASCII space should separate `prev_char` and `word`.
+///
+/// `tinyasr::text::words()` marks every SentencePiece `▁`-prefixed piece (and
+/// every sentence-initial CJK unit) with `join = false`, which would otherwise
+/// inject spaces between Chinese characters/words. Suppress spaces when both
+/// sides belong to a no-space script (or across attached punctuation/brackets)
+/// while preserving normal spacing for Latin and mixed-script text.
+fn should_insert_space(prev_char: Option<char>, word: &tinyasr::Word) -> bool {
+    let Some(prev) = prev_char else {
+        return false;
+    };
+    let Some(next) = word.text.chars().next() else {
+        return false;
+    };
+    if word.join || prev.is_whitespace() || next.is_whitespace() {
+        return false;
+    }
+    if is_closing_or_stop_punct(next) || is_opening_bracket(prev) {
+        return false;
+    }
+    !(is_no_space_script(prev) && is_no_space_script(next))
+}
+
 /// Join `tinyasr::Word` tokens into readable text, respecting `Word::join`
-/// (which is `true` when no leading space should be inserted, e.g. CJK or punctuation).
+/// and suppressing spurious ASCII spaces between no-space CJK characters.
 pub fn format_words(words: &[tinyasr::Word]) -> String {
     let mut out = String::new();
     for word in words {
         if word.text.is_empty() {
             continue;
         }
-        if !out.is_empty() && !word.join {
+        if should_insert_space(out.chars().next_back(), word) {
             out.push(' ');
         }
         out.push_str(&word.text);
@@ -329,20 +604,24 @@ pub fn format_words(words: &[tinyasr::Word]) -> String {
 }
 
 /// Format tentative words relative to an existing committed prefix, preserving
-/// a leading space if the first tentative word does not `join` onto committed text.
+/// a leading space if the first tentative word does not `join` onto committed
+/// text (except across no-space CJK character boundaries).
 fn format_words_after(committed: &[tinyasr::Word], tentative: &[tinyasr::Word]) -> String {
     let mut out = String::new();
-    let has_committed = committed.iter().any(|w| !w.text.is_empty());
+    let last_committed_char = committed
+        .iter()
+        .rev()
+        .find_map(|w| w.text.chars().next_back());
     for word in tentative {
         if word.text.is_empty() {
             continue;
         }
-        let need_space = if out.is_empty() {
-            has_committed && !word.join
+        let prev = if out.is_empty() {
+            last_committed_char
         } else {
-            !word.join
+            out.chars().next_back()
         };
-        if need_space {
+        if should_insert_space(prev, word) {
             out.push(' ');
         }
         out.push_str(&word.text);
@@ -434,6 +713,43 @@ mod tests {
     }
 
     #[test]
+    fn format_words_suppresses_spurious_spaces_between_cjk_char_units() {
+        // `zh.tzf.gz` emits `join: false` on `▁`-prefixed CJK pieces and
+        // sentence-initial characters; Chinese output must stay contiguous.
+        let zh_chars = vec![
+            w("我", false),
+            w("们", true),
+            w("今", false),
+            w("天", true),
+            w("去", false),
+            w("。", true),
+            w("好", false),
+            w("的", true),
+        ];
+        assert_eq!(format_words(&zh_chars), "我们今天去。好的");
+
+        // Mixed CJK + Latin retains natural spacing around ASCII words.
+        let mixed = vec![
+            w("今天", false),
+            w("用", false),
+            w("Rust", false),
+            w("写", false),
+            w("代码", false),
+        ];
+        assert_eq!(format_words(&mixed), "今天用 Rust 写代码");
+
+        // English curly quotes & ellipsis must retain inter-word spaces.
+        let quoted = vec![w("“Hello.”", false), w("“World”", false)];
+        assert_eq!(format_words(&quoted), "“Hello.” “World”");
+        let ellipsis = vec![w("Wait…", false), w("“really?”", false)];
+        assert_eq!(format_words(&ellipsis), "Wait… “really?”");
+
+        // Fullwidth stop after Latin attaches without a spurious space.
+        let latin_stop = vec![w("Hello", false), w("。", false)];
+        assert_eq!(format_words(&latin_stop), "Hello。");
+    }
+
+    #[test]
     fn format_words_after_preserves_boundary_space_when_not_joining() {
         let committed = vec![w("Hello", false)];
         let tentative = vec![w("world", false)];
@@ -442,6 +758,44 @@ mod tests {
         let zh_committed = vec![w("你好", true)];
         let zh_tentative = vec![w("世界", true)];
         assert_eq!(format_words_after(&zh_committed, &zh_tentative), "世界");
+
+        // Even when `tinyasr` emits `join: false` across a CJK sentence or
+        // `▁`-prefixed boundary, no ASCII space should be inserted.
+        let zh_sentence_end = vec![w("你好。", false)];
+        let zh_next = vec![w("我", false), w("来", true), w("了", true)];
+        assert_eq!(format_words_after(&zh_sentence_end, &zh_next), "我来了");
+    }
+
+    #[test]
+    fn normalize_quiet_pcm_for_vad_rescues_only_quiet_speech_even_with_click_spike() {
+        // Silence / noise floor is untouched.
+        assert!(normalize_quiet_pcm_for_vad(&vec![0.001; RMS_FRAME_SAMPLES * 10]).is_none());
+        // Already-loud speech is untouched.
+        assert!(normalize_quiet_pcm_for_vad(&vec![0.25; RMS_FRAME_SAMPLES * 10]).is_none());
+        // Quiet speech (RMS = 0.03) with a single keyboard click spike (0.85) is still rescued.
+        let mut quiet_with_spike = vec![0.03; RMS_FRAME_SAMPLES * 10];
+        quiet_with_spike[0] = 0.85;
+        let boosted = normalize_quiet_pcm_for_vad(&quiet_with_spike).expect("should boost");
+        assert!((boosted[RMS_FRAME_SAMPLES] - 0.12).abs() < 1e-4);
+        assert_eq!(boosted[0], 1.0);
+    }
+
+    #[test]
+    fn rescued_extends_requires_first_pass_prefix_and_longer_text() {
+        let base = vec![w("你好", false)];
+        let rescued = vec![w("你好", false), w("世界", false)];
+        assert!(rescued_extends(&base, &rescued));
+
+        // A boost that yields unrelated text is not a better transcript.
+        let unrelated = vec![w("张王李赵", false)];
+        assert!(!rescued_extends(&base, &unrelated));
+
+        // An empty first pass cannot be validated by text, so it is not rescued.
+        assert!(!rescued_extends(&[], &rescued));
+
+        // Shorter or equal output never replaces the first pass.
+        assert!(!rescued_extends(&rescued, &base));
+        assert!(!rescued_extends(&base, &base));
     }
 
     #[test]

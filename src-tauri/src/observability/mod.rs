@@ -8,7 +8,7 @@ pub mod provider;
 pub mod span;
 
 pub use config::{resolve_config, OtelConfig};
-pub use provider::{init, is_enabled, set_enabled, shutdown};
+pub use provider::{init, is_enabled, set_enabled, set_runtime_handle, shutdown};
 pub use span::{
     gen_ai_system_for_provider, ContextMetrics, DictationTrace, LlmChatSpan, LlmUsage,
     NearFieldMetrics, PasteCommitSpan, PreviewMetrics, PreviewSpan, TranscriptionMetadata,
