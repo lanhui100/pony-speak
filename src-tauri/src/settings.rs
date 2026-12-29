@@ -2709,11 +2709,8 @@ mod tests {
         );
 
         // Once on schema v5, an explicit user opt-out is preserved.
-        let raw_v5 = serde_json::json!({
-            "settings_schema_version": CURRENT_SETTINGS_SCHEMA_VERSION,
-            "context_editor_enabled": false,
-            "overlay_style": "live"
-        });
+        settings.context_editor_enabled = false;
+        let raw_v5 = serde_json::to_value(&settings).unwrap();
         let mut settings_v5: AppSettings = serde_json::from_value(raw_v5.clone()).unwrap();
         let updated_v5 = apply_settings_migrations(&mut settings_v5, &raw_v5);
         assert!(!updated_v5);
