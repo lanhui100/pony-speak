@@ -334,7 +334,8 @@ fn should_windows_capsule_click_through(app_handle: &AppHandle) -> bool {
     if in_drag_grace {
         return false;
     }
-    if let Some(bounds) = CURRENT_CAPSULE_BOUNDS.lock().ok().and_then(|g| *g) {
+    let bounds = CURRENT_CAPSULE_BOUNDS.lock().ok().and_then(|g| *g);
+    if let Some(bounds) = bounds {
         if let Some((mx, my)) = input::get_cursor_position(app_handle) {
             return !point_in_capsule_bounds(mx as f64, my as f64, bounds);
         }
@@ -364,7 +365,8 @@ fn ensure_windows_capsule_hit_watcher(app_handle: &AppHandle) {
             let h = handle.clone();
             let _ = handle.run_on_main_thread(move || {
                 if let Some(window) = h.get_webview_window(CAPSULE_WINDOW_LABEL) {
-                    set_windows_capsule_click_through(&window, should_click_through);
+                    let current = WINDOWS_CAPSULE_CLICK_THROUGH.load(Ordering::SeqCst);
+                    set_windows_capsule_click_through(&window, current);
                 }
             });
         }
@@ -772,7 +774,7 @@ fn apply_windows_noactivate(window: &tauri::webview::WebviewWindow, click_throug
 /// Forces an overlay window to remain topmost in the Win32 Z-order without
 /// activating or stealing focus.
 #[cfg(target_os = "windows")]
-fn force_window_topmost(window: &tauri::webview::WebviewWindow, click_through: bool) {
+fn force_window_topmost(window: &tauri::webview::WebviewWindow) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_SHOWWINDOW,
@@ -782,6 +784,10 @@ fn force_window_topmost(window: &tauri::webview::WebviewWindow, click_through: b
     let _ = window.run_on_main_thread(move || {
         if let Ok(hwnd) = win.hwnd() {
             unsafe {
+                // Read the latest desired state inside the main-thread closure so a
+                // cursor watcher update queued after show cannot be overwritten by a
+                // stale captured value.
+                let click_through = WINDOWS_CAPSULE_CLICK_THROUGH.load(Ordering::SeqCst);
                 let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
                 if ensure_windows_noactivate_hwnd(hwnd, click_through) {
                     flags |= SWP_FRAMECHANGED;
@@ -2014,9 +2020,8 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             {
                 ensure_windows_capsule_hit_watcher(app_handle);
                 let click_through = should_windows_capsule_click_through(app_handle);
-                WINDOWS_CAPSULE_CLICK_THROUGH.store(click_through, Ordering::SeqCst);
-                let _ = capsule_window.set_ignore_cursor_events(click_through);
-                force_window_topmost(&capsule_window, click_through);
+                set_windows_capsule_click_through(&capsule_window, click_through);
+                force_window_topmost(&capsule_window);
                 // Re-assert bounds only on initial show() (crossing DPI boundary
                 // can trigger WM_DPICHANGED reflow on first map). Skipping the
                 // redundant second SetWindowPos when already visible prevents
