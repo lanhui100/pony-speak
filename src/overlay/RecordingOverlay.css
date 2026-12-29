@@ -30,11 +30,6 @@
   --ov-preview-max-h: 156px;
 }
 
-:root[data-platform="windows"] {
-  /* Matches Windows 11 DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND (8px) */
-  --s-preview-radius: 8px;
-}
-
 :root[data-native-glass="true"] {
   --s-surface: rgba(14, 14, 18, 0.14);
   --s-bubble-bg: rgba(14, 14, 18, 0.14);
@@ -231,6 +226,40 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
+}
+
+/* Windows detached preview stays at a fixed full-capacity transparent HWND
+ * with 14px outer shadow padding; CSS sizes and anchors the bubble smoothly
+ * at 60fps without resizing the native HWND per token. */
+:root[data-platform="windows"][data-native-glass="false"] .ov-preview-root {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  overflow: visible;
+}
+:root[data-platform="windows"][data-native-glass="false"] .ov-preview-root.top {
+  justify-content: flex-start;
+}
+:root[data-platform="windows"][data-native-glass="false"]
+  .ov-preview-root.align-left {
+  align-items: flex-start;
+}
+:root[data-platform="windows"][data-native-glass="false"]
+  .ov-preview-root.align-right {
+  align-items: flex-end;
+}
+:root[data-platform="windows"][data-native-glass="false"] .spreview-surface {
+  width: fit-content;
+  max-width: var(--ov-open-w);
+  height: auto;
+  max-height: var(--ov-preview-max-h);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+}
+:root[data-platform="windows"][data-native-glass="false"] .stext-cap {
+  height: auto;
+  max-height: var(--ov-preview-max-h);
 }
 
 .stext-cap {

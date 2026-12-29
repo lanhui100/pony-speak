@@ -443,6 +443,12 @@ const PreviewOverlay: React.FC = () => {
 
   const direction = getLanguageDirection(i18n.language);
   const verticalClass = isTopPosition(dockPosition) ? "top" : "bottom";
+  const horizontalClass =
+    dockPosition === "top_left" || dockPosition === "bottom_left"
+      ? "align-left"
+      : dockPosition === "top_right" || dockPosition === "bottom_right"
+        ? "align-right"
+        : "";
 
   useEffect(() => {
     let mounted = true;
@@ -645,7 +651,7 @@ const PreviewOverlay: React.FC = () => {
   ]);
 
   return (
-    <div dir="ltr" className={`ov-preview-root ${verticalClass}`}>
+    <div dir="ltr" className={`ov-preview-root ${verticalClass} ${horizontalClass}`}>
       {showPreviewBubble && (
         <div
           ref={probeRef}

@@ -86,8 +86,6 @@ const PREVIEW_MIN_HEIGHT: f64 = 38.0;
 const PREVIEW_MAX_HEIGHT: f64 = 156.0;
 const PREVIEW_GAP: f64 = 8.0;
 const PREVIEW_MONITOR_MARGIN: f64 = 8.0;
-#[cfg(target_os = "windows")]
-const PREVIEW_CORNER_RADIUS_LOGICAL: f64 = 10.0;
 #[cfg(target_os = "macos")]
 const PREVIEW_CORNER_RADIUS_MACOS: f64 = 12.0;
 
@@ -241,9 +239,6 @@ static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_LISTENERS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
-static LAST_PREVIEW_RGN_SIZE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-
-#[cfg(target_os = "windows")]
 const WINDOWS_OVERLAY_MODE_COMPACT: u8 = 0;
 #[cfg(target_os = "windows")]
 const WINDOWS_OVERLAY_MODE_DEACTIVATED: u8 = 1;
@@ -375,99 +370,6 @@ fn compute_preview_position(
     (x, raw_y.clamp(min_y, max_y))
 }
 
-/// Adaptive native Acrylic tint `(R, G, B, A)` for Windows.
-/// - System Light mode (`is_dark == false`): dark smoked obsidian frosted glass
-///   so the floating UI pops cleanly over bright white documents/web pages.
-/// - System Dark mode (`is_dark == true`): luminous frosted pearl glass so the
-///   floating UI separates cleanly from dark editors/terminals without glare.
-#[cfg(any(test, target_os = "windows"))]
-#[allow(dead_code)]
-fn windows_acrylic_tint(is_preview: bool, is_dark: bool) -> (u8, u8, u8, u8) {
-    match (is_preview, is_dark) {
-        (false, false) => (14, 14, 18, 178),
-        (true, false) => (14, 14, 18, 196),
-        (false, true) => (242, 242, 247, 198),
-        (true, true) => (242, 242, 247, 212),
-    }
-}
-
-/// Reads whether Windows apps are using Dark Mode (`AppsUseLightTheme == 0`),
-/// matching WebView2's `@media (prefers-color-scheme: dark)` evaluation.
-#[cfg(target_os = "windows")]
-fn windows_system_is_dark() -> bool {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
-        .map(|v| v == 0)
-        .unwrap_or(false)
-}
-
-/// Enables always-active Windows Acrylic blur behind `hwnd` via
-/// `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)`.
-///
-/// Unlike Win11's `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_TRANSIENTWINDOW`),
-/// `ACCENT_ENABLE_ACRYLICBLURBEHIND` stays live frosted glass even when the
-/// window has `WS_EX_NOACTIVATE` and never receives focus, and accepts our
-/// exact adaptive obsidian/pearl ABGR tint color on both Win10 1809+ and Win11.
-#[cfg(target_os = "windows")]
-unsafe fn apply_windows_acrylic_hwnd(
-    hwnd: windows::Win32::Foundation::HWND,
-    is_preview: bool,
-    is_dark: bool,
-) {
-    use std::ffi::c_void;
-    use windows::core::{s, w, BOOL};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: u32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
-    #[repr(C)]
-    struct WindowCompositionAttribData {
-        attrib: u32,
-        pv_data: *mut c_void,
-        cb_data: usize,
-    }
-
-    type SetWindowCompositionAttributeFn =
-        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
-
-    const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-
-    let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
-        return;
-    };
-    let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
-        return;
-    };
-    let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
-
-    let (r, g, b, a) = windows_acrylic_tint(is_preview, is_dark);
-    let alpha = a.max(1);
-    let gradient_color =
-        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | ((alpha as u32) << 24);
-
-    let mut policy = AccentPolicy {
-        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-        accent_flags: 0,
-        gradient_color,
-        animation_id: 0,
-    };
-    let mut data = WindowCompositionAttribData {
-        attrib: WCA_ACCENT_POLICY,
-        pv_data: &mut policy as *mut _ as *mut c_void,
-        cb_data: std::mem::size_of::<AccentPolicy>(),
-    };
-    let _ = set_wca(hwnd, &mut data);
-}
-
 #[cfg(target_os = "windows")]
 unsafe fn set_windows_dwm_u32(
     hwnd: windows::Win32::Foundation::HWND,
@@ -496,58 +398,11 @@ unsafe fn set_windows_dwm_u32(
     ) == 0
 }
 
+/// Disables DWM's rectangular border and corner rounding on transparent
+/// Windows overlay HWNDs so WebView2's transparent compositor and CSS
+/// `border-radius` + ambient shadow render cleanly without clipping or lag.
 #[cfg(target_os = "windows")]
-unsafe fn apply_windows_round_rect_region(
-    hwnd: windows::Win32::Foundation::HWND,
-    width: i32,
-    height: i32,
-    ellipse_diameter: i32,
-) {
-    use std::ffi::c_void;
-    use windows::core::{s, w, BOOL};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-
-    type CreateRoundRectRgnFn =
-        unsafe extern "system" fn(i32, i32, i32, i32, i32, i32) -> *mut c_void;
-    type SetWindowRgnFn = unsafe extern "system" fn(HWND, *mut c_void, BOOL) -> i32;
-
-    let (Ok(gdi32), Ok(user32)) = (
-        GetModuleHandleW(w!("gdi32.dll")),
-        GetModuleHandleW(w!("user32.dll")),
-    ) else {
-        return;
-    };
-    let (Some(create_proc), Some(set_proc)) = (
-        GetProcAddress(gdi32, s!("CreateRoundRectRgn")),
-        GetProcAddress(user32, s!("SetWindowRgn")),
-    ) else {
-        return;
-    };
-    let create_rgn: CreateRoundRectRgnFn = std::mem::transmute(create_proc);
-    let set_rgn: SetWindowRgnFn = std::mem::transmute(set_proc);
-
-    let d = ellipse_diameter.max(1);
-    let rgn = create_rgn(0, 0, width + 1, height + 1, d, d);
-    if !rgn.is_null() {
-        // Windows takes ownership of `rgn` when SetWindowRgn succeeds (non-zero).
-        if set_rgn(hwnd, rgn, BOOL(1)) == 0 {
-            let _ = DeleteObject(HGDIOBJ(rgn));
-        }
-    }
-}
-
-/// Disables DWM's rectangular border color on the capsule window.
-///
-/// On Windows 11, `ACCENT_ENABLE_ACRYLICBLURBEHIND` ignores GDI `SetWindowRgn`
-/// and renders a sharp rectangular/square backdrop across the full HWND, turning
-/// the stadium pill into a rectangle and the deactivated circle into a square.
-/// Leaving the capsule HWND free of Acrylic and HRGN lets WebView2's transparent
-/// compositor and CSS `border-radius: 9999px` render clean, anti-aliased pill
-/// and circular shapes.
-#[cfg(target_os = "windows")]
-unsafe fn disable_windows_capsule_dwm_border(hwnd: windows::Win32::Foundation::HWND) {
+unsafe fn disable_windows_dwm_border(hwnd: windows::Win32::Foundation::HWND) {
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
@@ -555,40 +410,6 @@ unsafe fn disable_windows_capsule_dwm_border(hwnd: windows::Win32::Foundation::H
 
     let _ = set_windows_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
     let _ = set_windows_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-}
-
-/// Applies Win11 hardware-antialiased rounded corners (`DWMWCP_ROUND`) and
-/// live Acrylic blur to the detached preview bubble, falling back to a rounded
-/// HRGN on Windows 10 where `DWMWA_WINDOW_CORNER_PREFERENCE` is unsupported.
-#[cfg(target_os = "windows")]
-unsafe fn apply_windows_preview_shape_and_glass(
-    hwnd: windows::Win32::Foundation::HWND,
-    width: i32,
-    height: i32,
-    content_scale: f64,
-) {
-    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-    const DWMWCP_ROUND: u32 = 2;
-    const DWMWA_BORDER_COLOR: u32 = 34;
-    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
-
-    let _ = set_windows_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-    let rounded_by_dwm = set_windows_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-    if !rounded_by_dwm {
-        let needs_rgn = LAST_PREVIEW_RGN_SIZE
-            .lock()
-            .map(|g| *g != Some((width, height)))
-            .unwrap_or(true);
-        if needs_rgn {
-            let diameter = ((PREVIEW_CORNER_RADIUS_LOGICAL * 2.0 * content_scale).round() as i32)
-                .clamp(2, height.max(2));
-            apply_windows_round_rect_region(hwnd, width, height, diameter);
-            if let Ok(mut guard) = LAST_PREVIEW_RGN_SIZE.lock() {
-                *guard = Some((width, height));
-            }
-        }
-    }
-    apply_windows_acrylic_hwnd(hwnd, true, windows_system_is_dark());
 }
 
 #[cfg(target_os = "macos")]
@@ -612,16 +433,6 @@ fn apply_macos_frosted_glass(window: &tauri::webview::WebviewWindow, radius: f64
 pub fn refresh_overlay_theme(app_handle: &AppHandle) {
     let handle = app_handle.clone();
     let _ = app_handle.run_on_main_thread(move || {
-        #[cfg(target_os = "windows")]
-        {
-            let is_dark = windows_system_is_dark();
-            if let Some(preview) = handle.get_webview_window(PREVIEW_WINDOW_LABEL) {
-                if let Ok(hwnd) = preview.hwnd() {
-                    unsafe { apply_windows_acrylic_hwnd(hwnd, true, is_dark) };
-                }
-            }
-        }
-
         #[cfg(target_os = "macos")]
         {
             let state = CURRENT_OVERLAY_STATE
@@ -642,7 +453,7 @@ pub fn refresh_overlay_theme(app_handle: &AppHandle) {
             }
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         {
             let _ = handle;
         }
@@ -1233,7 +1044,7 @@ fn place_windows_capsule(
             SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .map_err(|error| format!("failed to set capsule bounds: {error}"))?;
-        disable_windows_capsule_dwm_border(hwnd);
+        disable_windows_dwm_border(hwnd);
     }
 
     let bounds = CapsuleBounds {
@@ -1264,46 +1075,58 @@ fn place_windows_capsule(
     Ok(bounds)
 }
 
+/// Positions the fixed-size transparent click-through preview HWND relative to
+/// the visible capsule bounds and synchronously asserts `HWND_TOPMOST` without
+/// stealing focus. Keeping the Windows preview HWND at full `(PREVIEW_MAX_WIDTH
+/// x PREVIEW_MAX_HEIGHT) + outer pad` eliminates per-token WebView2 swapchain
+/// resize lag / single-char clipping while CSS `fit-content` grows the bubble.
 #[cfg(target_os = "windows")]
 fn place_windows_preview(
     app_handle: &AppHandle,
     preview_window: &tauri::webview::WebviewWindow,
     capsule: CapsuleBounds,
-    logical_width: f64,
-    logical_height: f64,
+    show_window: bool,
 ) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
 
     let overlay_position = settings::get_settings(app_handle).overlay_position;
     let is_custom = CUSTOM_OVERLAY_ANCHOR.lock().ok().and_then(|g| *g).is_some();
 
-    let width = (logical_width * capsule.content_scale).round().max(1.0) as i32;
-    let height = (logical_height * capsule.content_scale).round().max(1.0) as i32;
+    let vis_w = (PREVIEW_MAX_WIDTH * capsule.content_scale).round().max(1.0) as i32;
+    let vis_h = (PREVIEW_MAX_HEIGHT * capsule.content_scale)
+        .round()
+        .max(1.0) as i32;
     let (px, py) = compute_preview_position(
         capsule,
-        width as f64,
-        height as f64,
+        vis_w as f64,
+        vis_h as f64,
         overlay_position,
         is_custom,
     );
-    let x = px.round() as i32;
-    let y = py.round() as i32;
+    let (win_x, win_y, win_w, win_h) = windows_pad_capsule_rect(
+        px.round() as i32,
+        py.round() as i32,
+        vis_w,
+        vis_h,
+        capsule.content_scale,
+    );
 
     let hwnd = preview_window
         .hwnd()
         .map_err(|error| format!("failed to get preview window handle: {error}"))?;
     unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        )
-        .map_err(|error| format!("failed to set preview bounds: {error}"))?;
-        apply_windows_preview_shape_and_glass(hwnd, width, height, capsule.content_scale);
+        let mut flags = SWP_NOACTIVATE;
+        if show_window {
+            flags |= SWP_SHOWWINDOW;
+        }
+        if ensure_windows_noactivate_hwnd(hwnd, true) {
+            flags |= SWP_FRAMECHANGED;
+        }
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), win_x, win_y, win_w, win_h, flags)
+            .map_err(|error| format!("failed to set preview bounds: {error}"))?;
+        disable_windows_dwm_border(hwnd);
     }
     Ok(())
 }
@@ -1371,20 +1194,9 @@ fn apply_preview_layout_on_main(app_handle: &AppHandle, visible: bool, width: f6
 
     #[cfg(target_os = "windows")]
     {
-        if let Err(error) =
-            place_windows_preview(app_handle, &preview_window, capsule, clamped_w, clamped_h)
-        {
+        let _ = (was_visible, clamped_w, clamped_h);
+        if let Err(error) = place_windows_preview(app_handle, &preview_window, capsule, true) {
             log::error!("Failed to place preview overlay: {error}");
-            return;
-        }
-        if !was_visible {
-            let _ = preview_window.show();
-            force_window_topmost(&preview_window, true);
-            if let Err(error) =
-                place_windows_preview(app_handle, &preview_window, capsule, clamped_w, clamped_h)
-            {
-                log::error!("Failed to re-assert preview overlay position: {error}");
-            }
         }
     }
 
@@ -1605,7 +1417,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             {
                 apply_windows_noactivate(&window, false);
                 if let Ok(hwnd) = window.hwnd() {
-                    unsafe { disable_windows_capsule_dwm_border(hwnd) };
+                    unsafe { disable_windows_dwm_border(hwnd) };
                 }
             }
 
@@ -1633,13 +1445,9 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     }
 
     // ---- 2. Detached live-preview window (`recording_preview`) ----
-    // Uses native DWM rounded corners + shadow on Windows 11 (`shadow(true)`)
-    // and is permanently 100% OS-level click-through.
-    #[cfg(target_os = "windows")]
-    let preview_shadow = true;
-    #[cfg(not(target_os = "windows"))]
-    let preview_shadow = false;
-
+    // Permanently 100% OS-level click-through. On Windows it stays at a fixed
+    // full-capacity transparent size with 14px outer shadow padding so CSS
+    // grows the bubble at 60fps without per-token HWND/WebView2 resize lag.
     let mut preview_builder = WebviewWindowBuilder::new(
         app_handle,
         PREVIEW_WINDOW_LABEL,
@@ -1647,8 +1455,29 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     )
     .title("Recording Preview")
     .resizable(resizable)
-    .inner_size(PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
-    .shadow(preview_shadow)
+    .inner_size(
+        {
+            #[cfg(target_os = "windows")]
+            {
+                PREVIEW_MAX_WIDTH + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                PREVIEW_MAX_WIDTH
+            }
+        },
+        {
+            #[cfg(target_os = "windows")]
+            {
+                PREVIEW_MAX_HEIGHT + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                PREVIEW_MAX_HEIGHT
+            }
+        },
+    )
+    .shadow(false)
     .maximizable(false)
     .minimizable(false)
     .closable(false)
@@ -1672,8 +1501,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             {
                 apply_windows_noactivate(&window, true);
                 if let Ok(hwnd) = window.hwnd() {
-                    let is_dark = windows_system_is_dark();
-                    unsafe { apply_windows_acrylic_hwnd(hwnd, true, is_dark) };
+                    unsafe { disable_windows_dwm_border(hwnd) };
                 }
             }
 
@@ -1918,10 +1746,26 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             #[cfg(target_os = "windows")]
             let set_pos_elapsed = {
                 let set_pos_started = std::time::Instant::now();
-                if let Err(error) =
-                    place_windows_capsule(app_handle, &capsule_window, width, height)
-                {
-                    log::error!("Failed to place recording capsule: {error}");
+                match place_windows_capsule(app_handle, &capsule_window, width, height) {
+                    Ok(capsule_bounds) => {
+                        if is_live_state(state) {
+                            if let Some(preview_window) =
+                                app_handle.get_webview_window(PREVIEW_WINDOW_LABEL)
+                            {
+                                if let Err(error) = place_windows_preview(
+                                    app_handle,
+                                    &preview_window,
+                                    capsule_bounds,
+                                    true,
+                                ) {
+                                    log::error!("Failed to show preview overlay: {error}");
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        log::error!("Failed to place recording capsule: {error}");
+                    }
                 }
                 set_pos_started.elapsed()
             };
@@ -2528,17 +2372,6 @@ mod tests {
         );
         assert_eq!(rx, rx_top);
         assert_eq!(by, expected_by);
-    }
-
-    #[test]
-    fn windows_acrylic_tint_uses_adaptive_obsidian_and_pearl_alpha() {
-        let (r_l, g_l, b_l, a_l) = windows_acrylic_tint(true, false);
-        assert!(r_l < 30 && g_l < 30 && b_l < 30);
-        assert!(a_l >= 170);
-
-        let (r_d, g_d, b_d, a_d) = windows_acrylic_tint(true, true);
-        assert!(r_d > 220 && g_d > 220 && b_d > 220);
-        assert!(a_d >= 190);
     }
 
     #[test]
