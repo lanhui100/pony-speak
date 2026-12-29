@@ -38,7 +38,9 @@ pub use gate::{
 pub use profile::{
     validate_enrollment_audio, EnrollmentQuality, VoiceprintProfile, RECOMMENDED_ENROLLMENT_SAMPLES,
 };
-pub use stream_gate::{ApplyScoreAction, PreStreamCheckJob, PreviewGateState, StreamGateSession};
+pub use stream_gate::{
+    ApplyScoreAction, PreStreamCheckJob, PreStreamCheckStage, PreviewGateState, StreamGateSession,
+};
 
 const MODEL_SUBDIR: &str = "models/voiceprint";
 const PROFILE_FILENAME: &str = "voiceprint_profile.json";
@@ -144,6 +146,15 @@ impl VoiceprintManager {
         fs::metadata(&self.model_path)
             .map(|m| m.is_file() && m.len() == VOICEPRINT_MODEL_SIZE_BYTES)
             .unwrap_or(false)
+    }
+
+    /// Return the enrolled voiceprint profile's median sample RMS without
+    /// loading the ONNX model, for bootstrapping the near-field energy baseline.
+    pub fn median_enrolled_rms(&self) -> Option<f32> {
+        let guard = self.profile.try_read().ok()?;
+        guard
+            .as_ref()
+            .and_then(VoiceprintProfile::effective_near_field_rms)
     }
 
     pub fn status(&self) -> VoiceprintStatus {
@@ -509,27 +520,33 @@ impl VoiceprintManager {
     /// session starts. Immediately opens the gate if voiceprint is disabled,
     /// out of scope, unready, or within the 4.5s confirmed speaker-lock window.
     pub fn begin_stream_gate(&self, settings: &AppSettings, worker_id: u64, is_hands_free: bool) {
+        let (has_profile_samples, enrolled_rms) = {
+            let guard = self.profile.read().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(p) => (!p.samples.is_empty(), p.effective_near_field_rms()),
+                None => (false, None),
+            }
+        };
         let should_gate = settings.voiceprint_enabled
             && (settings.voiceprint_scope != VoiceprintScope::HandsFreeOnly || is_hands_free)
             && self.is_model_downloaded()
-            && self
-                .profile
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .is_some_and(|p| !p.samples.is_empty())
+            && has_profile_samples
             && !self
                 .lock_state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_locked(Instant::now());
 
+        let near_field_baseline_rms = settings.near_field_gate_enabled.then(|| {
+            crate::settings::resolve_near_field_baseline_with_voiceprint(settings, enrolled_rms)
+        });
         let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
-        gate.begin(
+        gate.begin_with_baseline(
             should_gate,
             worker_id,
             settings.voiceprint_sensitivity,
             is_hands_free,
+            near_field_baseline_rms,
         );
         self.stream_gate_pending
             .store(should_gate, Ordering::Release);
@@ -613,14 +630,30 @@ impl VoiceprintManager {
                 Ok(score) if score.is_finite() => {
                     let infer_ms = started.elapsed().as_millis();
                     let next_or_cancel = {
+                        let energy_ratio_db = if job.stage == PreStreamCheckStage::Stage1 {
+                            job.near_field_baseline_rms.and_then(|base| {
+                                crate::audio_toolkit::CaptureRmsStats::stage1_energy_ratio_db(
+                                    &job.pcm, 512, base,
+                                )
+                            })
+                        } else {
+                            None
+                        };
                         let mut gate = vp.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
-                        let action = gate.apply_score(job.session_id, job.stage, score);
-                        let still_pending = matches!(
-                            action,
-                            ApplyScoreAction::WaitForStage2 | ApplyScoreAction::RunStage2Now(_)
+                        let action = gate.apply_score_with_energy(
+                            job.session_id,
+                            job.stage,
+                            score,
+                            energy_ratio_db,
                         );
-                        vp.stream_gate_pending
-                            .store(still_pending, Ordering::Release);
+                        if !matches!(action, ApplyScoreAction::Ignore) {
+                            let still_pending = matches!(
+                                action,
+                                ApplyScoreAction::WaitForStage2 | ApplyScoreAction::RunStage2Now(_)
+                            );
+                            vp.stream_gate_pending
+                                .store(still_pending, Ordering::Release);
+                        }
 
                         match action {
                             ApplyScoreAction::Ignore => None,

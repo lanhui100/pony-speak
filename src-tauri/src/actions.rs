@@ -1880,6 +1880,14 @@ impl ShortcutAction for TranscribeAction {
                 if samples.is_empty() {
                     debug!("Recording produced no audio samples; skipping persistence");
                     if let Some(trace) = captured_trace {
+                        trace.record_near_field(&crate::observability::NearFieldMetrics {
+                            enabled: get_settings(&ah).near_field_gate_enabled,
+                            baseline_rms: capture_rms_stats.baseline_rms as f64,
+                            energy_ratio_db: capture_rms_stats.energy_ratio_db().map(|v| v as f64),
+                            rejected_frames: capture_rms_stats.rejected_voiced_frames as i64,
+                            acoustic_penalty_db: capture_rms_stats.mean_acoustic_penalty_db as f64,
+                            rejection_reason: None,
+                        });
                         let outcome_label = if input_silent { "silent" } else { "empty" };
                         trace.record_outcome(outcome_label, post_process, false);
                         trace.finish();
@@ -1997,6 +2005,21 @@ impl ShortcutAction for TranscribeAction {
                                     vp_outcome.low_threshold,
                                     vp_outcome.infer_ms
                                 );
+                                dictation_trace.record_near_field(
+                                    &crate::observability::NearFieldMetrics {
+                                        enabled: vp_settings.near_field_gate_enabled,
+                                        baseline_rms: capture_rms_stats.baseline_rms as f64,
+                                        energy_ratio_db: capture_rms_stats
+                                            .energy_ratio_db()
+                                            .map(|v| v as f64),
+                                        rejected_frames: capture_rms_stats.rejected_voiced_frames
+                                            as i64,
+                                        acoustic_penalty_db: capture_rms_stats
+                                            .mean_acoustic_penalty_db
+                                            as f64,
+                                        rejection_reason: None,
+                                    },
+                                );
                                 dictation_trace.record_outcome(
                                     "voiceprint_rejected",
                                     post_process,
@@ -2024,11 +2047,15 @@ impl ShortcutAction for TranscribeAction {
                                     let _ = live_handle.await;
                                 }
                                 tm.cancel_stream();
+                                let prev_rejected = capture_rms_stats.rejected_voiced_frames;
+                                let prev_penalty = capture_rms_stats.mean_acoustic_penalty_db;
                                 capture_rms_stats = crate::audio_toolkit::CaptureRmsStats::from_pcm(
                                     &filtered,
                                     512,
                                     capture_rms_stats.baseline_rms,
                                 );
+                                capture_rms_stats.rejected_voiced_frames = prev_rejected;
+                                capture_rms_stats.mean_acoustic_penalty_db = prev_penalty;
                                 samples = filtered;
                             }
 
@@ -2165,6 +2192,21 @@ impl ShortcutAction for TranscribeAction {
                                 if wav_saved {
                                     let _ = std::fs::remove_file(&wav_path_for_verify);
                                 }
+                                dictation_trace.record_near_field(
+                                    &crate::observability::NearFieldMetrics {
+                                        enabled: get_settings(&ah).near_field_gate_enabled,
+                                        baseline_rms: capture_rms_stats.baseline_rms as f64,
+                                        energy_ratio_db: capture_rms_stats
+                                            .energy_ratio_db()
+                                            .map(|v| v as f64),
+                                        rejected_frames: capture_rms_stats.rejected_voiced_frames
+                                            as i64,
+                                        acoustic_penalty_db: capture_rms_stats
+                                            .mean_acoustic_penalty_db
+                                            as f64,
+                                        rejection_reason: None,
+                                    },
+                                );
                                 dictation_trace.record_outcome(
                                     "noise_filtered",
                                     effective_post_process,
@@ -2176,7 +2218,7 @@ impl ShortcutAction for TranscribeAction {
                             }
 
                             let nf_settings = get_settings(&ah);
-                            if let Some(reason) = crate::audio_toolkit::evaluate_post_asr_near_field(
+                            let nf_rejection = crate::audio_toolkit::evaluate_post_asr_near_field(
                                 crate::audio_toolkit::PostAsrNearFieldInput {
                                     enabled: nf_settings.near_field_gate_enabled,
                                     sensitivity: nf_settings.near_field_gate_sensitivity,
@@ -2187,7 +2229,22 @@ impl ShortcutAction for TranscribeAction {
                                     voiceprint_borderline,
                                     is_hands_free: is_hands_free_session,
                                 },
-                            ) {
+                            );
+                            dictation_trace.record_near_field(
+                                &crate::observability::NearFieldMetrics {
+                                    enabled: nf_settings.near_field_gate_enabled,
+                                    baseline_rms: capture_rms_stats.baseline_rms as f64,
+                                    energy_ratio_db: capture_rms_stats
+                                        .energy_ratio_db()
+                                        .map(|v| v as f64),
+                                    rejected_frames: capture_rms_stats.rejected_voiced_frames
+                                        as i64,
+                                    acoustic_penalty_db: capture_rms_stats.mean_acoustic_penalty_db
+                                        as f64,
+                                    rejection_reason: nf_rejection.map(|r| r.as_str()),
+                                },
+                            );
+                            if let Some(reason) = nf_rejection {
                                 info!(
                                     "Dropping far-field utterance post-ASR (reason={:?}, ratio_db={:?}, conf={:?}, vp_borderline={}, duration_ms={})",
                                     reason,

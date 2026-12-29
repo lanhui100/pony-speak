@@ -29,6 +29,15 @@ const SEGMENT_WINDOW_SAMPLES: usize = SAMPLE_RATE * 2;
 const SEGMENT_HOP_SAMPLES: usize = SAMPLE_RATE;
 /// Minimum RMS energy for a segment window to be considered active speech.
 const SEGMENT_ACTIVE_RMS: f32 = 0.005;
+/// Minimum utterance length (2.0 s) where energy-valley bimodal splitting can
+/// isolate concatenated far-field + near-field speech shorter than 4.5 s.
+pub const BIMODAL_SPLIT_MIN_SAMPLES: usize = SAMPLE_RATE * 2;
+/// Minimum length (0.75 s) of each half produced by an energy-valley split so
+/// both halves remain reliably scoreable by the speaker embedder.
+const MIN_BIMODAL_SEGMENT_SAMPLES: usize = (SAMPLE_RATE * 3) / 4;
+/// Minimum linear RMS contrast (2.5x ~= 8.0 dB) between the louder and quieter
+/// halves required to trigger bimodal energy-valley splitting.
+const BIMODAL_ENERGY_CONTRAST_RATIO: f32 = 2.5;
 
 /// Where voiceprint gating applies.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Type)]
@@ -179,6 +188,113 @@ fn slice_rms(pcm: &[f32]) -> f32 {
         })
         .sum();
     (sum_sq / pcm.len() as f64).sqrt() as f32
+}
+
+/// Detect whether a 2.0–4.5 s utterance exhibits a clear bimodal energy split
+/// (e.g. distant colleague speaking followed by or preceded by the near-field
+/// user) and return the sample index of the optimal energy boundary together
+/// with whether a genuine pause valley sits there. Callers must require the
+/// valley before truncating: one speaker getting louder without a pause has
+/// energy contrast but must never lose half an utterance.
+///
+/// Returns `None` for uniform-energy monologues so single-speaker utterances
+/// incur zero extra embedding inference.
+pub fn find_bimodal_energy_split(pcm_16k: &[f32]) -> Option<(usize, bool)> {
+    if pcm_16k.len() < BIMODAL_SPLIT_MIN_SAMPLES || pcm_16k.len() >= SEGMENT_FILTER_MIN_SAMPLES {
+        return None;
+    }
+
+    let step = SAMPLE_RATE / 10; // 100 ms frames
+    let min_frames = MIN_BIMODAL_SEGMENT_SAMPLES.div_ceil(step); // 8 frames (12,800 >= 12,000 samples)
+    let frame_count = pcm_16k.len() / step;
+    let max_split = pcm_16k.len().saturating_sub(MIN_BIMODAL_SEGMENT_SAMPLES) / step;
+    if frame_count < min_frames * 2 || min_frames > max_split {
+        return None;
+    }
+
+    // Compute 85 Hz HPF-filtered 100 ms frame RMS profile.
+    let mut hpf = crate::audio_toolkit::audio::HighPassFilter2ndOrder::speech_default();
+    let mut frame_rms = Vec::with_capacity(frame_count);
+    for i in 0..frame_count {
+        let start = i * step;
+        let end = (start + step).min(pcm_16k.len());
+        frame_rms.push(hpf.frame_rms(&pcm_16k[start..end]));
+    }
+
+    // Prefix sums of active frame RMS and active frame count so each candidate
+    // split evaluates in O(1).
+    let mut active_sum = Vec::with_capacity(frame_count + 1);
+    let mut active_cnt = Vec::with_capacity(frame_count + 1);
+    active_sum.push(0.0_f64);
+    active_cnt.push(0_usize);
+    for &r in &frame_rms {
+        let is_active = r >= SEGMENT_ACTIVE_RMS;
+        active_sum.push(
+            active_sum.last().copied().unwrap_or(0.0) + if is_active { r as f64 } else { 0.0 },
+        );
+        active_cnt.push(active_cnt.last().copied().unwrap_or(0) + usize::from(is_active));
+    }
+
+    let mut best_split_frame: Option<usize> = None;
+    let mut best_ratio = 0.0_f32;
+    let mut best_lo_mean = 0.0_f32;
+    // Match `MIN_SCOREABLE_SAMPLES` (500 ms) so neither half is scored on an
+    // unreliable sub-500 ms syllable surrounded by silence.
+    let min_active_per_side = 5usize; // >= 500 ms of active speech on each side
+
+    for split in min_frames..=max_split {
+        let left_cnt = active_cnt[split];
+        let right_cnt = active_cnt[frame_count] - left_cnt;
+        if left_cnt < min_active_per_side || right_cnt < min_active_per_side {
+            continue;
+        }
+        let left_mean = (active_sum[split] / left_cnt as f64) as f32;
+        let right_mean = ((active_sum[frame_count] - active_sum[split]) / right_cnt as f64) as f32;
+        let (hi, lo) = if left_mean >= right_mean {
+            (left_mean, right_mean)
+        } else {
+            (right_mean, left_mean)
+        };
+        if lo <= 1e-6 {
+            continue;
+        }
+        let ratio = hi / lo;
+        if ratio >= BIMODAL_ENERGY_CONTRAST_RATIO && ratio > best_ratio {
+            best_ratio = ratio;
+            best_lo_mean = lo;
+            best_split_frame = Some(split);
+        }
+    }
+
+    let raw_split = best_split_frame?;
+    // Nudge the split into a genuine inter-speaker pause valley (< 60% of the
+    // weaker side's mean RMS) within ±200 ms (2 frames), preserving the minimum
+    // segment length on both sides. When no such valley exists the strongest
+    // frame in that window is still used as the cut point, but `valley_found`
+    // stays false so callers fall back to whole-utterance verification instead of
+    // truncating continuous (single-speaker) speech.
+    let lo_bound = raw_split.saturating_sub(2).max(min_frames);
+    let hi_bound = (raw_split + 2).min(max_split);
+    let valley_threshold = best_lo_mean * 0.6;
+    let mut valley_frame = raw_split;
+    let mut valley_rms = f32::INFINITY;
+    for f in lo_bound..=hi_bound {
+        let r = frame_rms[f.min(frame_count - 1)];
+        if r < valley_rms {
+            valley_rms = r;
+            valley_frame = f;
+        }
+    }
+    let valley_found = valley_rms < valley_threshold;
+
+    let sample_idx = valley_frame * step;
+    if sample_idx >= MIN_BIMODAL_SEGMENT_SAMPLES
+        && pcm_16k.len().saturating_sub(sample_idx) >= MIN_BIMODAL_SEGMENT_SAMPLES
+    {
+        Some((sample_idx, valley_found))
+    } else {
+        None
+    }
 }
 
 /// Evaluate an utterance against the enrolled profile with dual-threshold gating,
@@ -346,6 +462,77 @@ pub fn evaluate_utterance(
                 segments_dropped: 0,
                 filtered_pcm: None,
             });
+        }
+    }
+
+    // 2b. Energy-valley bimodal splitting for 2.0–4.5 s recordings containing
+    //     concatenated far-field + near-field speech (e.g. colleague + user).
+    if segment_filter_enabled {
+        if let Some((split_idx, valley_found)) = find_bimodal_energy_split(pcm_16k) {
+            let left = &pcm_16k[..split_idx];
+            let right = &pcm_16k[split_idx..];
+            let left_emb = embedder.embed(left)?;
+            let right_emb = embedder.embed(right)?;
+            let left_score = profile.score_embedding(&left_emb);
+            let right_score = profile.score_embedding(&right_emb);
+            let strict_hf =
+                is_hands_free && !locked && sensitivity != VoiceprintSensitivity::Relaxed;
+            let keep_threshold = if strict_hf {
+                (high_threshold - 0.05).max(low_threshold)
+            } else if is_hands_free {
+                low_threshold
+            } else {
+                (low_threshold - 0.05).max(0.25)
+            };
+            let left_keep = left_score >= keep_threshold;
+            let right_keep = right_score >= keep_threshold;
+            let max_score = left_score.max(right_score);
+            let min_score = left_score.min(right_score);
+            let infer_ms = started.elapsed().as_millis() as u32;
+
+            // Half-utterance decisions require a genuine pause valley. Without
+            // one this is a single speaker changing volume, so Step 3 must score
+            // the whole utterance rather than truncating or rejecting a half.
+            if valley_found {
+                // Only drop the weaker half when there is a decisive speaker gap
+                // (>= 0.15) so a quiet same-speaker clause is never truncated.
+                if left_keep != right_keep && (max_score - min_score) >= 0.15 {
+                    let kept_slice = if left_keep { left } else { right };
+                    if max_score >= high_threshold {
+                        lock_state.mark_confirmed(now);
+                    }
+                    return Ok(VoiceprintOutcome {
+                        decision: VoiceprintDecisionKind::AcceptFiltered,
+                        score: max_score.max(0.0),
+                        high_threshold,
+                        low_threshold,
+                        audio_ms,
+                        infer_ms,
+                        locked_window_used: false,
+                        segments_kept: 1,
+                        segments_dropped: 1,
+                        filtered_pcm: Some(kept_slice.to_vec()),
+                    });
+                }
+                if !left_keep && !right_keep && max_score < low_threshold {
+                    return Ok(VoiceprintOutcome {
+                        decision: VoiceprintDecisionKind::Reject,
+                        score: max_score.max(0.0),
+                        high_threshold,
+                        low_threshold,
+                        audio_ms,
+                        infer_ms,
+                        locked_window_used: false,
+                        segments_kept: 0,
+                        segments_dropped: 2,
+                        filtered_pcm: None,
+                    });
+                }
+            }
+            // Both halves matched, score gap was small, no real pause split the
+            // utterance, or short-slice scores stayed above `low_threshold`
+            // (e.g., same speaker with dynamic volume): fall through to Step 3
+            // so the full utterance is verified.
         }
     }
 
@@ -575,5 +762,235 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ptt_out.decision, VoiceprintDecisionKind::Skipped);
+    }
+
+    #[test]
+    fn bimodal_energy_split_isolates_near_field_user_from_far_field_colleague_under_4_5s() {
+        // 3.2 s recording with a 0.2 s inter-speaker pause: first 1.5 s far-field
+        // impostor (0.015 RMS, 300 Hz), 0.2 s silence, then 1.5 s near-field
+        // target speaker (0.08 RMS, 300 Hz).
+        let mut pcm = Vec::with_capacity((SAMPLE_RATE * 32) / 10);
+        for i in 0..(SAMPLE_RATE * 3 / 2) {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            pcm.push(0.015 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        pcm.extend(vec![0.0_f32; (SAMPLE_RATE * 2) / 10]);
+        for i in 0..(SAMPLE_RATE * 3 / 2) {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            pcm.push(0.08 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+
+        let (split, valley_found) =
+            find_bimodal_energy_split(&pcm).expect("should detect 8+ dB bimodal split");
+        assert!(
+            valley_found,
+            "pause valley between speakers must be detected"
+        );
+        assert!(
+            (split as isize - (SAMPLE_RATE * 3 / 2) as isize).abs() <= (SAMPLE_RATE / 10) as isize,
+            "split should be within 100ms of 1.5s boundary, got sample {}",
+            split
+        );
+
+        struct RmsEmbedder;
+        impl SpeakerEmbedder for RmsEmbedder {
+            fn embed(&mut self, pcm_16k: &[f32]) -> anyhow::Result<Vec<f32>> {
+                let mut v = if slice_rms(pcm_16k) >= 0.04 {
+                    vec![1.0, 0.0, 0.0]
+                } else {
+                    vec![0.0, 1.0, 0.0]
+                };
+                l2_normalize_in_place(&mut v)?;
+                Ok(v)
+            }
+            fn dim(&self) -> usize {
+                3
+            }
+        }
+        let profile = make_profile();
+        let mut embedder = RmsEmbedder;
+        let mut lock = SpeakerLockState::default();
+        let out = evaluate_utterance(
+            &mut embedder,
+            &profile,
+            &mut lock,
+            &pcm,
+            VoiceprintSensitivity::Balanced,
+            true,
+            true,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(out.decision, VoiceprintDecisionKind::AcceptFiltered);
+        assert_eq!(out.segments_kept, 1);
+        assert_eq!(out.segments_dropped, 1);
+        let filtered = out.filtered_pcm.expect("filtered pcm should be returned");
+        assert!(filtered.len() < pcm.len());
+        assert!(
+            slice_rms(&filtered) > 0.06,
+            "filtered slice must keep the near-field half, got rms {:.4}",
+            slice_rms(&filtered)
+        );
+
+        // Near-field first, far-field second should keep the leading near-field half.
+        let mut near_then_far = Vec::with_capacity((SAMPLE_RATE * 32) / 10);
+        for i in 0..(SAMPLE_RATE * 3 / 2) {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            near_then_far.push(0.08 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        near_then_far.extend(vec![0.0_f32; (SAMPLE_RATE * 2) / 10]);
+        for i in 0..(SAMPLE_RATE * 3 / 2) {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            near_then_far.push(0.015 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        let mut lock2 = SpeakerLockState::default();
+        let out2 = evaluate_utterance(
+            &mut embedder,
+            &profile,
+            &mut lock2,
+            &near_then_far,
+            VoiceprintSensitivity::Balanced,
+            true,
+            true,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(out2.decision, VoiceprintDecisionKind::AcceptFiltered);
+        let kept2 = out2.filtered_pcm.expect("kept leading near-field half");
+        assert!(slice_rms(&kept2) > 0.06);
+    }
+
+    #[test]
+    fn bimodal_dynamic_volume_same_speaker_falls_back_to_step3_and_dual_impostor_rejects() {
+        // 2.4 s dynamic-volume utterance: 1.0 s softer (0.025 RMS) + 1.4 s louder (0.075 RMS).
+        let mut pcm = Vec::with_capacity((SAMPLE_RATE * 24) / 10);
+        for i in 0..SAMPLE_RATE {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            pcm.push(0.025 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        for i in 0..((SAMPLE_RATE * 14) / 10) {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            pcm.push(0.075 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+
+        // Short slices score in [low_threshold=0.48, keep_threshold=0.60) (0.54 / 0.59),
+        // while the full 2.4 s utterance scores 0.78 >= high_threshold (0.65).
+        struct DynamicSameSpeakerEmbedder;
+        impl SpeakerEmbedder for DynamicSameSpeakerEmbedder {
+            fn embed(&mut self, pcm_16k: &[f32]) -> anyhow::Result<Vec<f32>> {
+                let cos_target = if pcm_16k.len() >= SAMPLE_RATE * 2 {
+                    0.78_f32
+                } else if slice_rms(pcm_16k) >= 0.05 {
+                    0.59_f32
+                } else {
+                    0.54_f32
+                };
+                let sin_other = (1.0 - cos_target * cos_target).max(0.0).sqrt();
+                Ok(vec![cos_target, sin_other, 0.0])
+            }
+            fn dim(&self) -> usize {
+                3
+            }
+        }
+
+        let profile = make_profile();
+        let mut same_embedder = DynamicSameSpeakerEmbedder;
+        let mut lock = SpeakerLockState::default();
+        let out = evaluate_utterance(
+            &mut same_embedder,
+            &profile,
+            &mut lock,
+            &pcm,
+            VoiceprintSensitivity::Balanced,
+            true,
+            true,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            out.decision,
+            VoiceprintDecisionKind::Accept,
+            "same-speaker dynamic-volume utterance should fall back to Step 3 and accept"
+        );
+
+        // Both halves clearly below low_threshold (< 0.48) -> reject immediately in
+        // Step 2b. Bimodal splitting only applies when a real pause separates the
+        // halves, so this fixture carries a 0.2 s inter-speaker silence.
+        let mut paused_pcm = Vec::with_capacity((SAMPLE_RATE * 26) / 10);
+        for i in 0..SAMPLE_RATE {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            paused_pcm.push(0.025 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        paused_pcm.extend(vec![0.0_f32; (SAMPLE_RATE * 2) / 10]);
+        for i in 0..((SAMPLE_RATE * 14) / 10) {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            paused_pcm.push(0.075 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        struct DualImpostorEmbedder;
+        impl SpeakerEmbedder for DualImpostorEmbedder {
+            fn embed(&mut self, _pcm_16k: &[f32]) -> anyhow::Result<Vec<f32>> {
+                Ok(vec![0.20, (1.0_f32 - 0.04).sqrt(), 0.0])
+            }
+            fn dim(&self) -> usize {
+                3
+            }
+        }
+        let mut imp_embedder = DualImpostorEmbedder;
+        let mut lock2 = SpeakerLockState::default();
+        let imp_out = evaluate_utterance(
+            &mut imp_embedder,
+            &profile,
+            &mut lock2,
+            &paused_pcm,
+            VoiceprintSensitivity::Balanced,
+            true,
+            true,
+            Instant::now(),
+        )
+        .unwrap();
+        assert_eq!(imp_out.decision, VoiceprintDecisionKind::Reject);
+        assert_eq!(imp_out.segments_dropped, 2);
+    }
+
+    #[test]
+    fn uniform_energy_monologue_does_not_trigger_bimodal_split() {
+        let pcm: Vec<f32> = (0..(SAMPLE_RATE * 3))
+            .map(|i| {
+                let t = i as f32 / SAMPLE_RATE as f32;
+                0.06 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+            })
+            .collect();
+        assert!(find_bimodal_energy_split(&pcm).is_none());
+    }
+
+    #[test]
+    fn bimodal_energy_split_handles_boundaries_zeros_nans_and_dc() {
+        assert!(find_bimodal_energy_split(&vec![0.05; BIMODAL_SPLIT_MIN_SAMPLES - 1]).is_none());
+        assert!(find_bimodal_energy_split(&vec![0.05; SEGMENT_FILTER_MIN_SAMPLES]).is_none());
+        assert!(find_bimodal_energy_split(&vec![0.0; SAMPLE_RATE * 3]).is_none());
+        let mut dc = vec![0.02_f32; SAMPLE_RATE * 3 / 2];
+        dc.extend(vec![0.40_f32; SAMPLE_RATE * 3 / 2]);
+        assert!(find_bimodal_energy_split(&dc).is_none());
+        let mut dirty = vec![f32::NAN; SAMPLE_RATE];
+        dirty.extend(vec![f32::INFINITY; SAMPLE_RATE * 2]);
+        assert!(find_bimodal_energy_split(&dirty).is_none());
+
+        let mut exact_2s = Vec::with_capacity(SAMPLE_RATE * 2);
+        for i in 0..SAMPLE_RATE {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            exact_2s.push(0.012 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        for i in 0..SAMPLE_RATE {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            exact_2s.push(0.08 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        let (split, valley_found) =
+            find_bimodal_energy_split(&exact_2s).expect("2.0s bimodal should split");
+        assert!(split >= MIN_BIMODAL_SEGMENT_SAMPLES);
+        assert!(exact_2s.len() - split >= MIN_BIMODAL_SEGMENT_SAMPLES);
+        assert!(
+            !valley_found,
+            "continuous amplitude step without a pause must not report a valley"
+        );
     }
 }

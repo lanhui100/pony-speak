@@ -1,6 +1,9 @@
 use anyhow::Result;
 
-use crate::audio_toolkit::{audio::NearFieldGateConfig, constants};
+use crate::audio_toolkit::{
+    audio::{NearFieldGateConfig, NearFieldGateTelemetry},
+    constants,
+};
 
 pub const VAD_PREFILL_MS: u64 = 450;
 pub const VAD_OFFLINE_HANGOVER_MS: u64 = 450;
@@ -54,6 +57,18 @@ pub trait VoiceActivityDetector: Send + Sync {
     /// Detectors without smoothing state return None.
     fn tail_report(&self) -> Option<VadTailReport> {
         None
+    }
+
+    /// End-of-recording near-field gate telemetry snapshot, if near-field
+    /// gating is active on this detector.
+    fn near_field_telemetry(&self) -> Option<NearFieldGateTelemetry> {
+        None
+    }
+
+    /// Returns `true` while the detector is actively accumulating voiced onset
+    /// frames that have not yet been emitted as `VadFrame::Speech`.
+    fn is_in_onset(&self) -> bool {
+        false
     }
 
     fn reset(&mut self) {}

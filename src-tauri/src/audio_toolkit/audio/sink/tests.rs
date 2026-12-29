@@ -321,16 +321,235 @@ fn near_field_gate_in_sink_blocks_distant_and_records_near_rms_stats() {
 
     // Distant speech (RMS = 0.006, inner VAD marks as voice since sample[0] != 0)
     for _ in 0..4 {
-        sink.process_chunk(chunk(&[0.006; FRAME], FRAME));
+        sink.process_chunk(chunk(&[0.006, -0.006, 0.006, -0.006], FRAME));
     }
     assert!(fed.lock().unwrap().is_empty());
 
     // Near-field speech (RMS = 0.08) — enough frames for p75 stats
     for _ in 0..16 {
-        sink.process_chunk(chunk(&[0.08; FRAME], FRAME));
+        sink.process_chunk(chunk(&[0.08, -0.08, 0.08, -0.08], FRAME));
     }
     let captured = sink.finish();
     assert!(!captured.samples.is_empty());
     assert!(captured.rms_stats.active_speech_frames > 0);
     assert!(captured.rms_stats.speech_p75_rms.unwrap() > 0.05);
+}
+
+#[test]
+fn disabled_vad_hpf_rejects_dc_from_rms_stats_and_records_speech_tone() {
+    let vad = ScriptedVad {
+        frame_samples: 512,
+        ..Default::default()
+    };
+    let on_audio: AudioFrameCallback = Arc::new(|_: &[f32]| {});
+    let on_levels: LevelCallback = Arc::new(|_| {});
+    let (ready_tx, _ready) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(vad), 2, 4),
+        VadPolicy::Disabled,
+        false,
+        None,
+        None,
+        on_levels,
+        on_audio,
+        ready_tx,
+    );
+
+    // Pure DC offset of 0.30 must not register as active speech in rms_stats.
+    let dc = vec![0.30f32; 512];
+    for _ in 0..16 {
+        sink.process_chunk(chunk(&dc, 512));
+    }
+    let captured_dc = sink.finish();
+    assert_eq!(captured_dc.rms_stats.active_speech_frames, 0);
+    assert!(captured_dc.rms_stats.speech_p75_rms.is_none());
+
+    // 300 Hz speech-band tone at RMS 0.06 registers cleanly in rms_stats.
+    let vad2 = ScriptedVad {
+        frame_samples: 512,
+        ..Default::default()
+    };
+    let (ready_tx2, _ready2) = mpsc::channel();
+    let mut sink2 = CaptureSink::new(
+        CaptureVad::new(Box::new(vad2), 2, 4),
+        VadPolicy::Disabled,
+        false,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_: &[f32]| {}),
+        ready_tx2,
+    );
+    let amp = 0.06f32 * std::f32::consts::SQRT_2;
+    for frame_idx in 0..16 {
+        let frame: Vec<f32> = (0..512)
+            .map(|i| {
+                let t = (frame_idx * 512 + i) as f32 / 16_000.0;
+                amp * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+            })
+            .collect();
+        sink2.process_chunk(chunk(&frame, 512));
+    }
+    let captured_speech = sink2.finish();
+    assert_eq!(captured_speech.rms_stats.active_speech_frames, 16);
+    assert!(captured_speech.rms_stats.speech_p75_rms.unwrap() > 0.05);
+}
+
+#[test]
+fn disabled_vad_after_near_field_session_does_not_leak_stale_telemetry() {
+    use crate::audio_toolkit::audio::{NearFieldGateConfig, NearFieldSensitivity};
+    use crate::audio_toolkit::vad::SmoothedVad;
+
+    let inner = ScriptedVad {
+        frame_samples: FRAME,
+        ..Default::default()
+    };
+    let smoothed = SmoothedVad::new(Box::new(inner), 2, 2, 1);
+    let vad = CaptureVad::new(Box::new(smoothed), 2, 4);
+    let nf_cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, FRAME);
+    let (tx1, _rx1) = mpsc::channel();
+    let mut sink1 = CaptureSink::new(
+        vad,
+        VadPolicy::Offline,
+        false,
+        Some(nf_cfg),
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx1,
+    );
+    let far_frame = [0.008_f32, -0.008, 0.008, -0.008];
+    for _ in 0..6 {
+        sink1.process_chunk(chunk(&far_frame, FRAME));
+    }
+    let cap1 = sink1.finish();
+    assert!(cap1.rms_stats.rejected_voiced_frames > 0);
+    let vad = cap1.vad;
+
+    let (tx2, _rx2) = mpsc::channel();
+    let mut sink2 = CaptureSink::new(
+        vad,
+        VadPolicy::Disabled,
+        false,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx2,
+    );
+    sink2.process_chunk(chunk(&far_frame, FRAME));
+    let cap2 = sink2.finish();
+    assert_eq!(cap2.rms_stats.rejected_voiced_frames, 0);
+    assert_eq!(cap2.rms_stats.mean_acoustic_penalty_db, 0.0);
+}
+
+#[test]
+fn capture_sink_spectral_suppressor_attenuates_noise_and_preserves_sample_count() {
+    use crate::audio_toolkit::audio::{safe_frame_rms, NearFieldGateConfig, NearFieldSensitivity};
+    use crate::audio_toolkit::vad::SmoothedVad;
+
+    const LARGE_FRAME: usize = 512;
+    let inner = ScriptedVad {
+        frame_samples: LARGE_FRAME,
+        ..Default::default()
+    };
+    let smoothed = SmoothedVad::new(Box::new(inner), 2, 2, 1);
+    let vad = CaptureVad::new(Box::new(smoothed), 2, 4);
+    let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, LARGE_FRAME);
+    let (tx, _rx) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        vad,
+        VadPolicy::Offline,
+        false,
+        Some(cfg),
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx,
+    );
+
+    // 1. Feed broadband noise frames (first sample = 0.0 -> ScriptedVad marks Noise -> observe_noise)
+    let mut seed = 0x1234_5678u32;
+    let mut noise_frame = |amp: f32, first_nonzero: bool| -> Vec<f32> {
+        let mut v: Vec<f32> = (0..LARGE_FRAME)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0) * amp
+            })
+            .collect();
+        v[0] = if first_nonzero { amp } else { 0.0 };
+        v
+    };
+    for _ in 0..16 {
+        let nf = noise_frame(0.03, false);
+        sink.process_chunk(chunk(&nf, LARGE_FRAME));
+    }
+
+    // 2. Feed 10 near-field speech frames (350 Hz tone + overlapping noise)
+    for f in 0..10 {
+        let mut frame = noise_frame(0.02, true);
+        for (i, slot) in frame.iter_mut().enumerate() {
+            let t = (f * LARGE_FRAME + i) as f32 / 16_000.0;
+            *slot += 0.15 * (2.0 * std::f32::consts::PI * 350.0 * t).sin();
+        }
+        frame[0] = 0.15; // ensure ScriptedVad marks voice
+        sink.process_chunk(chunk(&frame, LARGE_FRAME));
+    }
+
+    let captured = sink.finish();
+    // Prefill (2 frames) + 10 speech frames = 12 frames = 6144 samples exactly preserved after flush
+    assert_eq!(captured.samples.len(), 12 * LARGE_FRAME);
+    assert!(captured.samples.iter().all(|s| s.is_finite()));
+    assert!(safe_frame_rms(&captured.samples[2 * LARGE_FRAME..]) > 0.08);
+
+    // Run an identical unsuppressed control sink (near_field_config = None) and verify
+    // the spectral suppressor attenuated the noise-only prefill frames.
+    let inner_ctrl = ScriptedVad {
+        frame_samples: LARGE_FRAME,
+        ..Default::default()
+    };
+    let smoothed_ctrl = SmoothedVad::new(Box::new(inner_ctrl), 2, 2, 1);
+    let vad_ctrl = CaptureVad::new(Box::new(smoothed_ctrl), 2, 4);
+    let (tx_ctrl, _rx_ctrl) = mpsc::channel();
+    let mut ctrl_sink = CaptureSink::new(
+        vad_ctrl,
+        VadPolicy::Offline,
+        false,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx_ctrl,
+    );
+    let mut seed2 = 0x1234_5678u32;
+    let mut noise_frame2 = |amp: f32, first_nonzero: bool| -> Vec<f32> {
+        let mut v: Vec<f32> = (0..LARGE_FRAME)
+            .map(|_| {
+                seed2 = seed2.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed2 >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0) * amp
+            })
+            .collect();
+        v[0] = if first_nonzero { amp } else { 0.0 };
+        v
+    };
+    for _ in 0..16 {
+        let nf = noise_frame2(0.03, false);
+        ctrl_sink.process_chunk(chunk(&nf, LARGE_FRAME));
+    }
+    for f in 0..10 {
+        let mut frame = noise_frame2(0.02, true);
+        for (i, slot) in frame.iter_mut().enumerate() {
+            let t = (f * LARGE_FRAME + i) as f32 / 16_000.0;
+            *slot += 0.15 * (2.0 * std::f32::consts::PI * 350.0 * t).sin();
+        }
+        frame[0] = 0.15;
+        ctrl_sink.process_chunk(chunk(&frame, LARGE_FRAME));
+    }
+    let ctrl_captured = ctrl_sink.finish();
+    let suppressed_prefill_rms = safe_frame_rms(&captured.samples[..2 * LARGE_FRAME]);
+    let control_prefill_rms = safe_frame_rms(&ctrl_captured.samples[..2 * LARGE_FRAME]);
+    assert!(
+        suppressed_prefill_rms < control_prefill_rms * 0.70,
+        "L4 suppressor should attenuate noise-only prefill frames (suppressed={suppressed_prefill_rms:.4}, control={control_prefill_rms:.4})"
+    );
 }
