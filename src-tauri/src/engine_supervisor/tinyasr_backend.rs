@@ -23,6 +23,13 @@ const MAX_TINYASR_THREADS: usize = 4;
 /// streaming `Session` premature 1.6 s `end_sentence()` cuts and `gap` throttling.
 const MAX_STREAM_BUFFER_SAMPLES: usize = (SAMPLE_RATE as usize) * 120;
 
+/// Longest buffered utterance (s) still worth that full-context pass. `finalize`
+/// runs under a deadline sized from the *uncommitted* tail, whose CPU floor is
+/// 120 s; a clip this short at beam=4 stays inside it, while a longer one could
+/// be killed as hung and needlessly re-run as a batch. Longer dictation keeps
+/// the streaming result instead.
+const FULL_CONTEXT_MAX_SECS: f32 = 30.0;
+
 /// 20 ms frame size at 16 kHz for spike-resistant active-frame RMS estimation.
 const RMS_FRAME_SAMPLES: usize = (SAMPLE_RATE as usize) / 50;
 /// Minimum clip duration (s) before checking sparse output for quiet-audio VAD rescue,
@@ -30,9 +37,10 @@ const RMS_FRAME_SAMPLES: usize = (SAMPLE_RATE as usize) / 50;
 const QUIET_VAD_RESCUE_MIN_SECS: f32 = 2.8;
 /// Minimum active-frame (p90) RMS required to consider the clip speech rather than hiss.
 const QUIET_VAD_RESCUE_MIN_RMS: f32 = 0.006;
-/// Active-frame (p90) RMS threshold below which speech is quiet enough that TinyASR's
-/// stricter internal Silero VAD (`vad_on = 0.50`) may have missed frames that passed
-/// Pony Speak's upstream VAD (`0.45`).
+/// Active-frame (p90) RMS threshold below which speech is quiet enough to be
+/// worth a boosted re-decode. This is a linear-amplitude heuristic (not a
+/// Silero speech probability) chosen so stationary room noise stays out of
+/// the rescue path.
 const QUIET_VAD_RESCUE_MAX_RMS: f32 = 0.08;
 const QUIET_VAD_RESCUE_TARGET_RMS: f32 = 0.15;
 /// Cap gain at 4x (+12 dB) to rescue quiet mics without over-amplifying room noise.
@@ -125,22 +133,48 @@ fn normalize_quiet_pcm_for_vad(pcm: &[f32]) -> Option<Vec<f32>> {
     Some(pcm.iter().map(|&s| (s * gain).clamp(-1.0, 1.0)).collect())
 }
 
+/// Compares the first pass and a boosted re-decode by text, not just length: a
+/// boost that merely yields more characters (e.g. a longer hallucination on
+/// amplified noise) must not replace the first pass. The rescued text is
+/// adopted only when the first pass already produced words and the boosted
+/// pass extends them (ignoring whitespace).
+fn rescued_extends(base: &[tinyasr::Word], rescued: &[tinyasr::Word]) -> bool {
+    let base_text: String = base
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let rescued_text: String = rescued
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    !base_text.is_empty()
+        && rescued_text.len() > base_text.len()
+        && rescued_text.starts_with(&base_text)
+}
+
 /// Runs a full-context `tinyasr::Transcription` pass (`DEFAULT_BEAM`, 3.0 s
-/// silence window) with automatic quiet-audio VAD rescue when a longer clip's
-/// output is suspiciously sparse relative to duration.
+/// silence window). When `allow_rescue` is set and a longer clip's output is
+/// suspiciously sparse relative to duration, retries once on gain-boosted audio
+/// and adopts the result only if it extends the first pass's text.
 fn decode_full_context(
     models: &tinyasr::Models,
     lang: &str,
     pcm: &[f32],
+    allow_rescue: bool,
 ) -> Result<Vec<tinyasr::Word>, String> {
     let words = run_transcription_pass(models, lang, pcm)?;
     let audio_secs = pcm.len() as f32 / SAMPLE_RATE as f32;
     let chars = non_whitespace_char_count(&words);
 
-    if audio_secs >= QUIET_VAD_RESCUE_MIN_SECS && (chars as f32) < (audio_secs * 1.5) {
+    if allow_rescue
+        && audio_secs >= QUIET_VAD_RESCUE_MIN_SECS
+        && (chars as f32) < (audio_secs * 1.5)
+    {
         if let Some(boosted) = normalize_quiet_pcm_for_vad(pcm) {
             if let Ok(rescued) = run_transcription_pass(models, lang, &boosted) {
-                if non_whitespace_char_count(&rescued) > chars {
+                if rescued_extends(&words, &rescued) {
                     return Ok(rescued);
                 }
             }
@@ -214,7 +248,7 @@ impl TinyAsrSession {
     pub fn run(&self, pcm: &[f32], options: &RunOptions) -> Result<Transcript, String> {
         let started = Instant::now();
         let lang = self.resolve_language(options.language.as_deref())?;
-        let all_words = decode_full_context(&self.models, &lang, pcm)?;
+        let all_words = decode_full_context(&self.models, &lang, pcm, false)?;
 
         let text = format_words(&all_words);
         let words: Vec<Word> = all_words
@@ -330,11 +364,17 @@ impl<'a> TinyAsrStream<'a> {
 
         // Prefer a single full-context `tinyasr::Transcription` pass over the
         // buffered utterance when available (3.0 s silence window, beam=4, no
-        // 1.6 s `end_sentence()` cutoff or wall-clock `gap` throttling). When
-        // it yields words, skip `session.finish()` to avoid redundant double
-        // decoding at finalize time.
-        if !self.pcm_truncated && !recorded_pcm.is_empty() {
-            if let Ok(full_words) = decode_full_context(self.models, &self.lang, &recorded_pcm) {
+        // 1.6 s `end_sentence()` cutoff or wall-clock `gap` throttling). Only
+        // short utterances qualify: the pass runs under a finalize deadline
+        // sized from the uncommitted tail, so an unbounded re-decode of a
+        // minute-long recording could be killed as hung. When it yields words,
+        // skip `session.finish()` to avoid redundant double decoding.
+        let recorded_secs = recorded_pcm.len() as f32 / SAMPLE_RATE as f32;
+        if !self.pcm_truncated && !recorded_pcm.is_empty() && recorded_secs <= FULL_CONTEXT_MAX_SECS
+        {
+            if let Ok(full_words) =
+                decode_full_context(self.models, &self.lang, &recorded_pcm, true)
+            {
                 if non_whitespace_char_count(&full_words) > 0 {
                     self.committed_words = full_words;
                     finalized_by_full_pass = true;
@@ -343,21 +383,35 @@ impl<'a> TinyAsrStream<'a> {
         }
 
         if !finalized_by_full_pass {
-            let prev_committed_len = self.committed_words.len();
             let prev_open = self.open_words.clone();
             let prev_tail = self.tail_words.clone();
+            let prev_audio_committed_ms = self.audio_committed_ms;
 
             let events = self.session.finish();
+            let saw_commit = events.iter().any(|event| match event {
+                tinyasr::Event::Commit(words) | tinyasr::Event::Replace(words) => !words.is_empty(),
+                _ => false,
+            });
             self.apply_events(events);
 
-            // If `finish()` committed no new words despite live partial words
-            // being present (e.g. `compress()` stripped unvoiced trailing frames
-            // on a multi-sentence utterance), rescue the last partial words.
-            if self.committed_words.len() == prev_committed_len
+            // If `finish()` produced no committed result despite live partial
+            // words being present (e.g. `compress()` stripped unvoiced trailing
+            // frames on a multi-sentence utterance), rescue the last partial
+            // words; when `finish()` emitted a fresh partial, prefer it.
+            if !saw_commit
+                && self.audio_committed_ms == prev_audio_committed_ms
                 && (!prev_open.is_empty() || !prev_tail.is_empty())
             {
-                self.committed_words.extend(prev_open);
-                self.committed_words.extend(prev_tail);
+                let rescue = if !self.open_words.is_empty() || !self.tail_words.is_empty() {
+                    let mut words = std::mem::take(&mut self.open_words);
+                    words.extend(std::mem::take(&mut self.tail_words));
+                    words
+                } else {
+                    let mut words = prev_open;
+                    words.extend(prev_tail);
+                    words
+                };
+                self.committed_words.extend(rescue);
             }
         }
 
@@ -724,6 +778,24 @@ mod tests {
         let boosted = normalize_quiet_pcm_for_vad(&quiet_with_spike).expect("should boost");
         assert!((boosted[RMS_FRAME_SAMPLES] - 0.12).abs() < 1e-4);
         assert_eq!(boosted[0], 1.0);
+    }
+
+    #[test]
+    fn rescued_extends_requires_first_pass_prefix_and_longer_text() {
+        let base = vec![w("你好", false)];
+        let rescued = vec![w("你好", false), w("世界", false)];
+        assert!(rescued_extends(&base, &rescued));
+
+        // A boost that yields unrelated text is not a better transcript.
+        let unrelated = vec![w("张王李赵", false)];
+        assert!(!rescued_extends(&base, &unrelated));
+
+        // An empty first pass cannot be validated by text, so it is not rescued.
+        assert!(!rescued_extends(&[], &rescued));
+
+        // Shorter or equal output never replaces the first pass.
+        assert!(!rescued_extends(&rescued, &base));
+        assert!(!rescued_extends(&base, &base));
     }
 
     #[test]
