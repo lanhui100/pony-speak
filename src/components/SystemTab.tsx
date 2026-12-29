@@ -5,6 +5,7 @@ import { SettingsGroup } from "./ui/SettingsGroup";
 import { ShowOverlay } from "./settings/ShowOverlay";
 import { MicrophoneSelector } from "./settings/MicrophoneSelector";
 import { NoiseSuppression } from "./settings/NoiseSuppression";
+import { NearFieldGate } from "./settings/NearFieldGate";
 import { AudioFeedback } from "./settings/AudioFeedback";
 import { OutputDeviceSelector } from "./settings/OutputDeviceSelector";
 import { VolumeSlider } from "./settings/VolumeSlider";
@@ -27,6 +28,7 @@ export const SystemTab: React.FC = () => {
       <SettingsGroup title={t("settings.sound.title")}>
         <MicrophoneSelector descriptionMode="tooltip" grouped={true} />
         <NoiseSuppression descriptionMode="tooltip" grouped={true} />
+        <NearFieldGate descriptionMode="tooltip" grouped={true} />
         <AudioFeedback descriptionMode="tooltip" grouped={true} />
         {audioFeedbackEnabled && (
           <>

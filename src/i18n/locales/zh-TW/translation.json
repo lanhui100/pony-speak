@@ -497,6 +497,30 @@
       "noiseSuppression": {
         "label": "環境降噪",
         "description": "在語音偵測與辨識前即時抑制風扇、冷氣、鍵盤敲擊等環境底噪，減少誤辨識。"
+      },
+      "nearFieldGate": {
+        "label": "近場收音過濾",
+        "description": "根據目前麥克風自適應學習你的近場音量基線，在語音偵測與辨識後雙重攔截遠處人聲與電視聲等遠場干擾。",
+        "sensitivity": {
+          "title": "近場過濾靈敏度",
+          "description": "控制過濾遠處低音量人聲的嚴格程度。",
+          "options": {
+            "relaxed": "寬鬆",
+            "balanced": "平衡",
+            "strict": "嚴格"
+          },
+          "descriptions": {
+            "relaxed": "容錯較寬，適合說話聲音較輕或麥克風距離較遠的情境。",
+            "balanced": "推薦日常使用，兼顧自然輕聲尾音與遠處人聲攔截。",
+            "strict": "強力抑制遠場干擾，適合開放辦公或吵雜環境中近距離說話。"
+          }
+        },
+        "resetBaseline": {
+          "title": "重設近場音量基線",
+          "description": "清除目前麥克風已學習的近場音量基線，後續說話時將自動重新校準。",
+          "button": "重設基線",
+          "done": "已重設"
+        }
       }
     },
     "advanced": {

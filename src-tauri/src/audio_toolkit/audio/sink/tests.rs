@@ -63,6 +63,7 @@ fn harness(policy: VadPolicy) -> Harness {
         policy,
         false,
         None,
+        None,
         on_levels,
         on_audio,
         ready_tx,
@@ -197,6 +198,7 @@ fn noise_suppression_flushes_aligned_frames_and_preserves_sample_count() {
         VadPolicy::Disabled,
         true,
         None,
+        None,
         on_levels,
         on_audio,
         ready_tx,
@@ -284,4 +286,51 @@ fn auto_send_tracker_respects_semantic_and_fallback_windows() {
         relaxed.observe(false, 512, t0 + Duration::from_millis(4050), false),
         (true, false)
     );
+}
+
+#[test]
+fn near_field_gate_in_sink_blocks_distant_and_records_near_rms_stats() {
+    use crate::audio_toolkit::audio::{NearFieldGateConfig, NearFieldSensitivity};
+    use crate::audio_toolkit::vad::SmoothedVad;
+
+    let inner = ScriptedVad {
+        frame_samples: FRAME,
+        ..Default::default()
+    };
+    // prefill=2, hangover=2, onset=2
+    let smoothed = SmoothedVad::new(Box::new(inner), 2, 2, 2);
+    let fed = Arc::new(Mutex::new(Vec::new()));
+    let on_audio: AudioFrameCallback = {
+        let fed = Arc::clone(&fed);
+        Arc::new(move |frame: &[f32]| fed.lock().unwrap().extend_from_slice(frame))
+    };
+    let on_levels: LevelCallback = Arc::new(|_| {});
+    let (ready_tx, _ready) = mpsc::channel();
+    let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, FRAME);
+
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(smoothed), 2, 4),
+        VadPolicy::Offline,
+        false,
+        Some(cfg),
+        None,
+        on_levels,
+        on_audio,
+        ready_tx,
+    );
+
+    // Distant speech (RMS = 0.006, inner VAD marks as voice since sample[0] != 0)
+    for _ in 0..4 {
+        sink.process_chunk(chunk(&[0.006; FRAME], FRAME));
+    }
+    assert!(fed.lock().unwrap().is_empty());
+
+    // Near-field speech (RMS = 0.08) — enough frames for p75 stats
+    for _ in 0..16 {
+        sink.process_chunk(chunk(&[0.08; FRAME], FRAME));
+    }
+    let captured = sink.finish();
+    assert!(!captured.samples.is_empty());
+    assert!(captured.rms_stats.active_speech_frames > 0);
+    assert!(captured.rms_stats.speech_p75_rms.unwrap() > 0.05);
 }

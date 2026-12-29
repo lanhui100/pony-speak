@@ -47,6 +47,7 @@ impl TranscriptionManager {
                 text: String::new(),
                 language: None,
                 metrics: None,
+                mean_token_confidence: None,
             }));
         }
 
@@ -107,6 +108,7 @@ impl TranscriptionManager {
 
         debug!("Transcribed {} chunks in the background", transcripts.len());
         let language = setup.spoken_language(agreed_language(&transcripts).as_deref());
+        let mean_token_confidence = super::mean_token_confidence(&transcripts);
         let paragraphs: Vec<String> = transcripts
             .into_iter()
             .map(|t| {
@@ -135,6 +137,7 @@ impl TranscriptionManager {
             text: paragraphs.join("\n\n"),
             language: Some(language),
             metrics: None,
+            mean_token_confidence,
         }))
     }
 }
