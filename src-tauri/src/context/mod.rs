@@ -164,6 +164,28 @@ fn is_incognito_or_sensitive_title(lower_title: &str, check_auth_markers: bool) 
     if INCOGNITO_MARKERS.iter().any(|m| lower_title.contains(m)) {
         return true;
     }
+    // Sensitive credential/key file titles must be skipped in ALL app categories
+    // (including IDEs & terminals) so `.env` or private key buffers never leave the device.
+    const SENSITIVE_FILE_MARKERS: &[&str] = &[
+        ".env",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "credentials.json",
+        "secrets.yaml",
+        "secrets.yml",
+        "secrets.json",
+        ".pem",
+        ".p12",
+        ".pfx",
+        ".kdbx",
+    ];
+    if SENSITIVE_FILE_MARKERS
+        .iter()
+        .any(|m| lower_title.contains(m))
+    {
+        return true;
+    }
     if !check_auth_markers {
         return false;
     }
@@ -311,7 +333,6 @@ impl ContextCollector {
 
     /// Clear all in-memory session data (e.g., when user disables session
     /// memory).
-    #[allow(dead_code)]
     pub fn clear_memory(&self) {
         if let Ok(mut guard) = self.memory.lock() {
             guard.clear_all();
@@ -409,5 +430,30 @@ mod tests {
         assert!(!dbg.contains("SECRET_SELECTED"));
         assert!(!dbg.contains("SECRET_TERM"));
         assert!(!dbg.contains("BASE64_SECRET_PAYLOAD"));
+    }
+
+    #[test]
+    fn skips_sensitive_file_titles_in_ide() {
+        let excluded = default_excluded_apps();
+        let env_ide = ActiveWindowContext {
+            app_name: Some("Code".to_string()),
+            window_title: Some(".env.local - pony-speak - Visual Studio Code".to_string()),
+            window_handle: Some(1),
+        };
+        assert!(should_skip_context(&env_ide, &excluded));
+
+        let key_ide = ActiveWindowContext {
+            app_name: Some("Cursor".to_string()),
+            window_title: Some("id_rsa - Cursor".to_string()),
+            window_handle: Some(2),
+        };
+        assert!(should_skip_context(&key_ide, &excluded));
+
+        let normal_ide = ActiveWindowContext {
+            app_name: Some("Cursor".to_string()),
+            window_title: Some("login_handler.rs - pony-speak - Cursor".to_string()),
+            window_handle: Some(3),
+        };
+        assert!(!should_skip_context(&normal_ide, &excluded));
     }
 }

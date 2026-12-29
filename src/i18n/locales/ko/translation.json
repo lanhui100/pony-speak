@@ -732,6 +732,25 @@
         "cancel": "취소",
         "selectToEdit": "세부 정보를 보고 편집하려면 위에서 프롬프트를 선택하세요.",
         "createFirst": "첫 번째 후처리 프롬프트를 만들려면 위의 '새 프롬프트 만들기'를 클릭하세요."
+      },
+      "context": {
+        "title": "Context Awareness",
+        "editor": {
+          "label": "Active Editor & Cursor Context",
+          "description": "Read text around the cursor and any selection in the active app to improve terminology and continuity. Password fields and secret files (.env, keys) are automatically skipped."
+        },
+        "sessionMemory": {
+          "label": "Window Session Memory",
+          "description": "Remember your recent polished utterances and domain terms in memory for the current window to keep phrasing consistent."
+        },
+        "screenOcr": {
+          "label": "On-Device Screen Vocabulary (OCR)",
+          "description": "Extract technical terms visible in the active window locally via on-device OCR to fix homophones. No screenshots leave your device."
+        },
+        "multimodal": {
+          "label": "Attach Window Screenshot (Cloud Vision)",
+          "description": "Send a compressed screenshot of the active window to your cloud LLM provider for richer visual context. Automatically skipped on password fields or detected secrets."
+        }
       }
     },
     "history": {

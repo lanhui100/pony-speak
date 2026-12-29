@@ -363,17 +363,17 @@ fn collect_ax_focused_window_title() -> Option<String> {
 fn is_ax_focused_element_sensitive() -> bool {
     unsafe {
         if !AXIsProcessTrusted() {
-            return false;
+            return true;
         }
         let sys_wide = AXUIElementCreateSystemWide();
         if sys_wide.is_null() {
-            return false;
+            return true;
         }
         let _sys_guard = CfGuard(sys_wide);
         AXUIElementSetMessagingTimeout(sys_wide, AX_MESSAGING_TIMEOUT_SECS);
 
         let Some(focused) = copy_ax_attr(sys_wide, "AXFocusedUIElement") else {
-            return false;
+            return true;
         };
         AXUIElementSetMessagingTimeout(focused.0, AX_MESSAGING_TIMEOUT_SECS);
 

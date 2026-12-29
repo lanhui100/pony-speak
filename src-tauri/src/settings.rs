@@ -804,6 +804,10 @@ fn default_theme() -> Theme {
     Theme::System
 }
 
+fn default_context_editor_enabled() -> bool {
+    true
+}
+
 fn default_context_session_memory_enabled() -> bool {
     true
 }
@@ -1246,7 +1250,7 @@ pub fn get_default_settings() -> AppSettings {
         post_process_models: default_post_process_models(),
         post_process_prompts: default_post_process_prompts(),
         post_process_selected_prompt_id: Some(DEFAULT_ZH_POLISH_PROMPT_ID.to_string()),
-        context_editor_enabled: false,
+        context_editor_enabled: default_context_editor_enabled(),
         context_session_memory_enabled: default_context_session_memory_enabled(),
         context_screen_ocr_enabled: false,
         context_multimodal_screenshot_enabled: false,

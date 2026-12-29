@@ -732,6 +732,25 @@
         "cancel": "रद्द करें",
         "selectToEdit": "जानकारी देखने और बदलाव करने के लिए, ऊपर कोई प्रॉम्प्ट चुनें.",
         "createFirst": "अपना पहला पोस्ट-प्रोसेसिंग प्रॉम्प्ट बनाने के लिए, ऊपर 'नया प्रॉम्प्ट बनाएं' पर क्लिक करें."
+      },
+      "context": {
+        "title": "Context Awareness",
+        "editor": {
+          "label": "Active Editor & Cursor Context",
+          "description": "Read text around the cursor and any selection in the active app to improve terminology and continuity. Password fields and secret files (.env, keys) are automatically skipped."
+        },
+        "sessionMemory": {
+          "label": "Window Session Memory",
+          "description": "Remember your recent polished utterances and domain terms in memory for the current window to keep phrasing consistent."
+        },
+        "screenOcr": {
+          "label": "On-Device Screen Vocabulary (OCR)",
+          "description": "Extract technical terms visible in the active window locally via on-device OCR to fix homophones. No screenshots leave your device."
+        },
+        "multimodal": {
+          "label": "Attach Window Screenshot (Cloud Vision)",
+          "description": "Send a compressed screenshot of the active window to your cloud LLM provider for richer visual context. Automatically skipped on password fields or detected secrets."
+        }
       }
     },
     "history": {

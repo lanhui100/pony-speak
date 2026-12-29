@@ -186,6 +186,14 @@ const settingUpdaters: {
       throw new Error(result.error);
     }
   },
+  context_editor_enabled: (value) =>
+    commands.changeContextEditorEnabledSetting(value as boolean),
+  context_session_memory_enabled: (value) =>
+    commands.changeContextSessionMemoryEnabledSetting(value as boolean),
+  context_screen_ocr_enabled: (value) =>
+    commands.changeContextScreenOcrEnabledSetting(value as boolean),
+  context_multimodal_screenshot_enabled: (value) =>
+    commands.changeContextMultimodalScreenshotEnabledSetting(value as boolean),
   lazy_stream_close: (value) =>
     commands.changeLazyStreamCloseSetting(value as boolean),
   airpods_mode: async (value) => {
