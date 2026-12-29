@@ -35,18 +35,13 @@ const role: OverlayRole =
 document.documentElement.dataset.overlayRole = role;
 
 // macOS supplies native `NSVisualEffectView` for both the pill/circle capsule
-// and the preview bubble. On Windows 11, DWM Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`)
-// ignores GDI `SetWindowRgn`, so applying it to the capsule turns the stadium
-// pill into a rectangle and the deactivated circle into a square; only the
-// detached preview bubble (clipped natively via `DWMWCP_ROUND`) uses native
-// Acrylic on Windows, while the capsule renders its rounded surface via CSS
-// over a transparent WebView2 HWND.
+// and the preview bubble. On Windows and Linux, both overlay windows render
+// crisp CSS rounded surfaces with unclipped ambient shadows over transparent
+// WebView2/WebKit HWNDs (avoiding DWM Acrylic shape clipping and resize lag).
 const platform = osType();
 document.documentElement.dataset.platform = platform;
 document.documentElement.dataset.nativeGlass =
-  platform === "macos" || (platform === "windows" && role === "preview")
-    ? "true"
-    : "false";
+  platform === "macos" ? "true" : "false";
 
 // The overlay floats over other apps, so a stray right-click must not open the
 // webview's default menu (Reload, Save as, Print, ...). Kept in dev for Inspect.

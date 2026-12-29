@@ -2,7 +2,7 @@ use crate::input;
 use crate::notices::Notice;
 use crate::settings;
 use crate::settings::{OverlayPosition, OverlayStyle};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 #[cfg(target_os = "windows")]
 use std::sync::atomic::AtomicU8;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -54,24 +54,33 @@ tauri_panel! {
 pub const CAPSULE_WINDOW_LABEL: &str = "recording_overlay";
 pub const PREVIEW_WINDOW_LABEL: &str = "recording_preview";
 
-// Tight-fit native overlay window sizes (logical points).
+// Native overlay window sizes (logical points).
 //
-// The overlay is split into two independent native frosted-glass windows:
-//   1. `recording_overlay` (capsule): sized tightly to the exact circle/pill
-//      shape (zero transparent shadow padding → zero clipped bottom shadow line)
-//      and always directly draggable without stealing focus.
+// The overlay is split into two independent overlay windows:
+//   1. `recording_overlay` (capsule): tight-fit on macOS/Linux; on Windows it
+//      adds 14px symmetric transparent outer padding so CSS pill/circle arcs
+//      and ambient shadows never clip, with a cursor hit watcher toggling
+//      OS click-through (`WS_EX_TRANSPARENT`) outside the visible capsule.
 //   2. `recording_preview` (detached live-preview bubble): permanently 100%
-//      click-through, sized tightly to the live text bubble, positioned 8px
-//      above/below the capsule with native OS frosted glass and rounded corners.
+//      click-through, positioned 8px above/below the capsule. On Windows it
+//      keeps a fixed full-capacity transparent HWND so CSS grows the bubble
+//      at 60fps without per-token WebView2 swapchain resize lag.
 //
 // On Windows these logical dimensions are multiplied by `scale * text_scale`
 // (see `windows_text_scale_factor`), which WebView2 applies as a document zoom.
-const CAPSULE_PILL_WIDTH: f64 = 112.0;
+const CAPSULE_PILL_WIDTH: f64 = 128.0;
 const CAPSULE_PILL_HEIGHT: f64 = 26.0;
 const CAPSULE_DEACT_SIZE: f64 = 34.0;
 const CAPSULE_NOTICE_DEFAULT_WIDTH: f64 = 196.0;
-const CAPSULE_NOTICE_MIN_WIDTH: f64 = 112.0;
+const CAPSULE_NOTICE_MIN_WIDTH: f64 = 128.0;
 const CAPSULE_NOTICE_MAX_WIDTH: f64 = 252.0;
+
+/// Symmetric transparent outer padding (logical px on each side) added to the
+/// Windows capsule HWND so CSS `border-radius: 9999px` arcs and ambient shadow
+/// render with full anti-aliasing and zero edge clipping at any DPI scale.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+const WINDOWS_CAPSULE_OUTER_PAD: f64 = 14.0;
 
 const PREVIEW_MIN_WIDTH: f64 = 72.0;
 const PREVIEW_MAX_WIDTH: f64 = 480.0;
@@ -79,8 +88,6 @@ const PREVIEW_MIN_HEIGHT: f64 = 38.0;
 const PREVIEW_MAX_HEIGHT: f64 = 156.0;
 const PREVIEW_GAP: f64 = 8.0;
 const PREVIEW_MONITOR_MARGIN: f64 = 8.0;
-#[cfg(target_os = "windows")]
-const PREVIEW_CORNER_RADIUS_LOGICAL: f64 = 10.0;
 #[cfg(target_os = "macos")]
 const PREVIEW_CORNER_RADIUS_MACOS: f64 = 12.0;
 
@@ -192,6 +199,27 @@ struct PreviewLayoutPayload {
     height: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PreviewVerticalPlacement {
+    Above,
+    Below,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PreviewHorizontalPlacement {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+struct PreviewPlacementPayload {
+    vertical: PreviewVerticalPlacement,
+    horizontal: PreviewHorizontalPlacement,
+}
+
 #[derive(Debug, Deserialize)]
 struct CapsuleWidthPayload {
     width: f64,
@@ -234,9 +262,6 @@ static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_LISTENERS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
-static LAST_PREVIEW_RGN_SIZE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-
-#[cfg(target_os = "windows")]
 const WINDOWS_OVERLAY_MODE_COMPACT: u8 = 0;
 #[cfg(target_os = "windows")]
 const WINDOWS_OVERLAY_MODE_DEACTIVATED: u8 = 1;
@@ -245,6 +270,110 @@ const WINDOWS_OVERLAY_MODE_WIDE: u8 = 2;
 
 #[cfg(target_os = "windows")]
 static WINDOWS_OVERLAY_MODE: AtomicU8 = AtomicU8::new(WINDOWS_OVERLAY_MODE_COMPACT);
+
+#[cfg(target_os = "windows")]
+const WINDOWS_CURSOR_POLL_MS: u64 = 25;
+#[cfg(target_os = "windows")]
+const WINDOWS_CURSOR_IDLE_POLL_MS: u64 = 120;
+#[cfg(target_os = "windows")]
+const WINDOWS_DRAG_GRACE_MS: u64 = 250;
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+const WINDOWS_CAPSULE_HIT_SLACK: f64 = 2.0;
+
+#[cfg(target_os = "windows")]
+static WINDOWS_CAPSULE_CLICK_THROUGH: AtomicBool = AtomicBool::new(true);
+#[cfg(target_os = "windows")]
+static WINDOWS_HIT_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static LAST_USER_DRAG_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_os = "windows")]
+static WINDOWS_PREVIEW_VISIBLE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "windows")]
+static LAST_WINDOWS_PREVIEW_STATE: Mutex<Option<(i32, i32, i32, i32, PreviewPlacementPayload)>> =
+    Mutex::new(None);
+
+/// Exact rounded-capsule (stadium / circle) hit test against the visible
+/// Windows capsule bounds (physical pixels), with a tiny grab slack so users
+/// can drag easily while the 14px transparent outer padding stays click-through.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+fn point_in_capsule_bounds(px: f64, py: f64, bounds: CapsuleBounds) -> bool {
+    let slack = WINDOWS_CAPSULE_HIT_SLACK * bounds.content_scale;
+    let left = bounds.x - slack;
+    let top = bounds.y - slack;
+    let width = bounds.width + slack * 2.0;
+    let height = bounds.height + slack * 2.0;
+    if px < left || px > left + width || py < top || py > top + height {
+        return false;
+    }
+    let radius = (width.min(height) / 2.0).max(1.0);
+    let cy = top + height / 2.0;
+    let left_cx = left + radius;
+    let right_cx = left + width - radius;
+    let clamped_cx = px.clamp(left_cx, right_cx);
+    let dx = px - clamped_cx;
+    let dy = py - cy;
+    dx * dx + dy * dy <= radius * radius
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_capsule_click_through(
+    capsule_window: &tauri::webview::WebviewWindow,
+    click_through: bool,
+) {
+    WINDOWS_CAPSULE_CLICK_THROUGH.store(click_through, Ordering::SeqCst);
+    let _ = capsule_window.set_ignore_cursor_events(click_through);
+    apply_windows_noactivate(capsule_window, click_through);
+}
+
+#[cfg(target_os = "windows")]
+fn should_windows_capsule_click_through(app_handle: &AppHandle) -> bool {
+    let in_drag_grace = now_millis().saturating_sub(LAST_USER_DRAG_MS.load(Ordering::Relaxed))
+        < WINDOWS_DRAG_GRACE_MS;
+    if in_drag_grace {
+        return false;
+    }
+    let bounds = CURRENT_CAPSULE_BOUNDS.lock().ok().and_then(|g| *g);
+    if let Some(bounds) = bounds {
+        if let Some((mx, my)) = input::get_cursor_position(app_handle) {
+            return !point_in_capsule_bounds(mx as f64, my as f64, bounds);
+        }
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_windows_capsule_hit_watcher(app_handle: &AppHandle) {
+    if WINDOWS_HIT_WATCHER_STARTED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let handle = app_handle.clone();
+    std::thread::spawn(move || loop {
+        if !OVERLAY_VISIBLE.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(WINDOWS_CURSOR_IDLE_POLL_MS));
+            continue;
+        }
+
+        let should_click_through = should_windows_capsule_click_through(&handle);
+        if should_click_through != WINDOWS_CAPSULE_CLICK_THROUGH.load(Ordering::SeqCst) {
+            WINDOWS_CAPSULE_CLICK_THROUGH.store(should_click_through, Ordering::SeqCst);
+            let h = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(window) = h.get_webview_window(CAPSULE_WINDOW_LABEL) {
+                    let current = WINDOWS_CAPSULE_CLICK_THROUGH.load(Ordering::SeqCst);
+                    set_windows_capsule_click_through(&window, current);
+                }
+            });
+        }
+
+        std::thread::sleep(Duration::from_millis(WINDOWS_CURSOR_POLL_MS));
+    });
+}
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -316,32 +445,55 @@ fn docked_x(
     }
 }
 
-/// Computes `(x, y)` for the detached preview window relative to the capsule's
-/// current bounds, keeping a clean `PREVIEW_GAP` between them, flipping above
-/// or below automatically if the capsule is dragged close to a monitor edge,
-/// and clamping horizontally within the monitor.
-fn compute_preview_position(
+/// Computes `(x, y, placement)` for the detached preview window relative to the
+/// capsule's current bounds, keeping a clean `PREVIEW_GAP` between them,
+/// flipping above or below automatically if the capsule is dragged close to a
+/// monitor edge, and clamping horizontally within the monitor.
+///
+/// The returned `PreviewPlacementPayload` reports the actual resolved vertical
+/// side (`above` / `below`) and horizontal alignment (`left` / `center` / `right`)
+/// so the fixed-size Windows preview WebView anchors its bubble flush against
+/// the capsule even after dragging or edge auto-flipping.
+fn compute_preview_placement(
     capsule: CapsuleBounds,
     preview_width: f64,
     preview_height: f64,
     overlay_position: OverlayPosition,
     is_custom_dragged: bool,
-) -> (f64, f64) {
+) -> (f64, f64, PreviewPlacementPayload) {
     let gap = PREVIEW_GAP * capsule.content_scale;
     let margin = PREVIEW_MONITOR_MARGIN * capsule.monitor_scale;
 
-    let raw_x =
+    let (raw_x, base_horizontal) =
         if is_custom_dragged || (!overlay_position.is_left() && !overlay_position.is_right()) {
-            capsule.x + (capsule.width - preview_width) / 2.0
+            (
+                capsule.x + (capsule.width - preview_width) / 2.0,
+                PreviewHorizontalPlacement::Center,
+            )
         } else if overlay_position.is_left() {
-            capsule.x
+            (capsule.x, PreviewHorizontalPlacement::Left)
         } else {
-            capsule.x + capsule.width - preview_width
+            (
+                capsule.x + capsule.width - preview_width,
+                PreviewHorizontalPlacement::Right,
+            )
         };
 
     let min_x = capsule.monitor_x + margin;
     let max_x = (capsule.monitor_x + capsule.monitor_width - preview_width - margin).max(min_x);
     let x = raw_x.clamp(min_x, max_x);
+
+    let horizontal = if base_horizontal == PreviewHorizontalPlacement::Center {
+        if raw_x < min_x - 1.0 {
+            PreviewHorizontalPlacement::Left
+        } else if raw_x > max_x + 1.0 {
+            PreviewHorizontalPlacement::Right
+        } else {
+            PreviewHorizontalPlacement::Center
+        }
+    } else {
+        base_horizontal
+    };
 
     let above_y = capsule.y - gap - preview_height;
     let below_y = capsule.y + capsule.height + gap;
@@ -349,116 +501,48 @@ fn compute_preview_position(
     let max_y = (capsule.monitor_y + capsule.monitor_height - preview_height - margin).max(min_y);
 
     let prefer_below = overlay_position.is_top();
-    let raw_y = if prefer_below {
+    let (raw_y, vertical) = if prefer_below {
         if below_y + preview_height <= capsule.monitor_y + capsule.monitor_height - margin {
-            below_y
+            (below_y, PreviewVerticalPlacement::Below)
         } else if above_y >= min_y {
-            above_y
+            (above_y, PreviewVerticalPlacement::Above)
         } else {
-            below_y
+            (below_y, PreviewVerticalPlacement::Below)
         }
     } else if above_y >= min_y {
-        above_y
+        (above_y, PreviewVerticalPlacement::Above)
     } else if below_y + preview_height <= capsule.monitor_y + capsule.monitor_height - margin {
-        below_y
+        (below_y, PreviewVerticalPlacement::Below)
     } else {
-        above_y
+        (above_y, PreviewVerticalPlacement::Above)
     };
 
-    (x, raw_y.clamp(min_y, max_y))
+    (
+        x,
+        raw_y.clamp(min_y, max_y),
+        PreviewPlacementPayload {
+            vertical,
+            horizontal,
+        },
+    )
 }
 
-/// Adaptive native Acrylic tint `(R, G, B, A)` for Windows.
-/// - System Light mode (`is_dark == false`): dark smoked obsidian frosted glass
-///   so the floating UI pops cleanly over bright white documents/web pages.
-/// - System Dark mode (`is_dark == true`): luminous frosted pearl glass so the
-///   floating UI separates cleanly from dark editors/terminals without glare.
-#[cfg(any(test, target_os = "windows"))]
-#[allow(dead_code)]
-fn windows_acrylic_tint(is_preview: bool, is_dark: bool) -> (u8, u8, u8, u8) {
-    match (is_preview, is_dark) {
-        (false, false) => (14, 14, 18, 178),
-        (true, false) => (14, 14, 18, 196),
-        (false, true) => (242, 242, 247, 198),
-        (true, true) => (242, 242, 247, 212),
-    }
-}
-
-/// Reads whether Windows apps are using Dark Mode (`AppsUseLightTheme == 0`),
-/// matching WebView2's `@media (prefers-color-scheme: dark)` evaluation.
-#[cfg(target_os = "windows")]
-fn windows_system_is_dark() -> bool {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
-        .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
-        .map(|v| v == 0)
-        .unwrap_or(false)
-}
-
-/// Enables always-active Windows Acrylic blur behind `hwnd` via
-/// `SetWindowCompositionAttribute(ACCENT_ENABLE_ACRYLICBLURBEHIND)`.
-///
-/// Unlike Win11's `DWMWA_SYSTEMBACKDROP_TYPE` (`DWMSBT_TRANSIENTWINDOW`),
-/// `ACCENT_ENABLE_ACRYLICBLURBEHIND` stays live frosted glass even when the
-/// window has `WS_EX_NOACTIVATE` and never receives focus, and accepts our
-/// exact adaptive obsidian/pearl ABGR tint color on both Win10 1809+ and Win11.
-#[cfg(target_os = "windows")]
-unsafe fn apply_windows_acrylic_hwnd(
-    hwnd: windows::Win32::Foundation::HWND,
-    is_preview: bool,
-    is_dark: bool,
-) {
-    use std::ffi::c_void;
-    use windows::core::{s, w, BOOL};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-
-    #[repr(C)]
-    struct AccentPolicy {
-        accent_state: u32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
-    #[repr(C)]
-    struct WindowCompositionAttribData {
-        attrib: u32,
-        pv_data: *mut c_void,
-        cb_data: usize,
-    }
-
-    type SetWindowCompositionAttributeFn =
-        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> BOOL;
-
-    const WCA_ACCENT_POLICY: u32 = 19;
-    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
-
-    let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else {
-        return;
-    };
-    let Some(proc) = GetProcAddress(user32, s!("SetWindowCompositionAttribute")) else {
-        return;
-    };
-    let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
-
-    let (r, g, b, a) = windows_acrylic_tint(is_preview, is_dark);
-    let alpha = a.max(1);
-    let gradient_color =
-        (r as u32) | ((g as u32) << 8) | ((b as u32) << 16) | ((alpha as u32) << 24);
-
-    let mut policy = AccentPolicy {
-        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-        accent_flags: 0,
-        gradient_color,
-        animation_id: 0,
-    };
-    let mut data = WindowCompositionAttribData {
-        attrib: WCA_ACCENT_POLICY,
-        pv_data: &mut policy as *mut _ as *mut c_void,
-        cb_data: std::mem::size_of::<AccentPolicy>(),
-    };
-    let _ = set_wca(hwnd, &mut data);
+#[cfg(any(test, not(target_os = "windows")))]
+fn compute_preview_position(
+    capsule: CapsuleBounds,
+    preview_width: f64,
+    preview_height: f64,
+    overlay_position: OverlayPosition,
+    is_custom_dragged: bool,
+) -> (f64, f64) {
+    let (x, y, _) = compute_preview_placement(
+        capsule,
+        preview_width,
+        preview_height,
+        overlay_position,
+        is_custom_dragged,
+    );
+    (x, y)
 }
 
 #[cfg(target_os = "windows")]
@@ -489,58 +573,11 @@ unsafe fn set_windows_dwm_u32(
     ) == 0
 }
 
+/// Disables DWM's rectangular border and corner rounding on transparent
+/// Windows overlay HWNDs so WebView2's transparent compositor and CSS
+/// `border-radius` + ambient shadow render cleanly without clipping or lag.
 #[cfg(target_os = "windows")]
-unsafe fn apply_windows_round_rect_region(
-    hwnd: windows::Win32::Foundation::HWND,
-    width: i32,
-    height: i32,
-    ellipse_diameter: i32,
-) {
-    use std::ffi::c_void;
-    use windows::core::{s, w, BOOL};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{DeleteObject, HGDIOBJ};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-
-    type CreateRoundRectRgnFn =
-        unsafe extern "system" fn(i32, i32, i32, i32, i32, i32) -> *mut c_void;
-    type SetWindowRgnFn = unsafe extern "system" fn(HWND, *mut c_void, BOOL) -> i32;
-
-    let (Ok(gdi32), Ok(user32)) = (
-        GetModuleHandleW(w!("gdi32.dll")),
-        GetModuleHandleW(w!("user32.dll")),
-    ) else {
-        return;
-    };
-    let (Some(create_proc), Some(set_proc)) = (
-        GetProcAddress(gdi32, s!("CreateRoundRectRgn")),
-        GetProcAddress(user32, s!("SetWindowRgn")),
-    ) else {
-        return;
-    };
-    let create_rgn: CreateRoundRectRgnFn = std::mem::transmute(create_proc);
-    let set_rgn: SetWindowRgnFn = std::mem::transmute(set_proc);
-
-    let d = ellipse_diameter.max(1);
-    let rgn = create_rgn(0, 0, width + 1, height + 1, d, d);
-    if !rgn.is_null() {
-        // Windows takes ownership of `rgn` when SetWindowRgn succeeds (non-zero).
-        if set_rgn(hwnd, rgn, BOOL(1)) == 0 {
-            let _ = DeleteObject(HGDIOBJ(rgn));
-        }
-    }
-}
-
-/// Disables DWM's rectangular border color on the capsule window.
-///
-/// On Windows 11, `ACCENT_ENABLE_ACRYLICBLURBEHIND` ignores GDI `SetWindowRgn`
-/// and renders a sharp rectangular/square backdrop across the full HWND, turning
-/// the stadium pill into a rectangle and the deactivated circle into a square.
-/// Leaving the capsule HWND free of Acrylic and HRGN lets WebView2's transparent
-/// compositor and CSS `border-radius: 9999px` render clean, anti-aliased pill
-/// and circular shapes.
-#[cfg(target_os = "windows")]
-unsafe fn disable_windows_capsule_dwm_border(hwnd: windows::Win32::Foundation::HWND) {
+unsafe fn disable_windows_dwm_border(hwnd: windows::Win32::Foundation::HWND) {
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
@@ -548,40 +585,6 @@ unsafe fn disable_windows_capsule_dwm_border(hwnd: windows::Win32::Foundation::H
 
     let _ = set_windows_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
     let _ = set_windows_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-}
-
-/// Applies Win11 hardware-antialiased rounded corners (`DWMWCP_ROUND`) and
-/// live Acrylic blur to the detached preview bubble, falling back to a rounded
-/// HRGN on Windows 10 where `DWMWA_WINDOW_CORNER_PREFERENCE` is unsupported.
-#[cfg(target_os = "windows")]
-unsafe fn apply_windows_preview_shape_and_glass(
-    hwnd: windows::Win32::Foundation::HWND,
-    width: i32,
-    height: i32,
-    content_scale: f64,
-) {
-    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-    const DWMWCP_ROUND: u32 = 2;
-    const DWMWA_BORDER_COLOR: u32 = 34;
-    const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
-
-    let _ = set_windows_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-    let rounded_by_dwm = set_windows_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
-    if !rounded_by_dwm {
-        let needs_rgn = LAST_PREVIEW_RGN_SIZE
-            .lock()
-            .map(|g| *g != Some((width, height)))
-            .unwrap_or(true);
-        if needs_rgn {
-            let diameter = ((PREVIEW_CORNER_RADIUS_LOGICAL * 2.0 * content_scale).round() as i32)
-                .clamp(2, height.max(2));
-            apply_windows_round_rect_region(hwnd, width, height, diameter);
-            if let Ok(mut guard) = LAST_PREVIEW_RGN_SIZE.lock() {
-                *guard = Some((width, height));
-            }
-        }
-    }
-    apply_windows_acrylic_hwnd(hwnd, true, windows_system_is_dark());
 }
 
 #[cfg(target_os = "macos")]
@@ -605,16 +608,6 @@ fn apply_macos_frosted_glass(window: &tauri::webview::WebviewWindow, radius: f64
 pub fn refresh_overlay_theme(app_handle: &AppHandle) {
     let handle = app_handle.clone();
     let _ = app_handle.run_on_main_thread(move || {
-        #[cfg(target_os = "windows")]
-        {
-            let is_dark = windows_system_is_dark();
-            if let Some(preview) = handle.get_webview_window(PREVIEW_WINDOW_LABEL) {
-                if let Ok(hwnd) = preview.hwnd() {
-                    unsafe { apply_windows_acrylic_hwnd(hwnd, true, is_dark) };
-                }
-            }
-        }
-
         #[cfg(target_os = "macos")]
         {
             let state = CURRENT_OVERLAY_STATE
@@ -635,7 +628,7 @@ pub fn refresh_overlay_theme(app_handle: &AppHandle) {
             }
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         {
             let _ = handle;
         }
@@ -781,7 +774,7 @@ fn apply_windows_noactivate(window: &tauri::webview::WebviewWindow, click_throug
 /// Forces an overlay window to remain topmost in the Win32 Z-order without
 /// activating or stealing focus.
 #[cfg(target_os = "windows")]
-fn force_window_topmost(window: &tauri::webview::WebviewWindow, click_through: bool) {
+fn force_window_topmost(window: &tauri::webview::WebviewWindow) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_SHOWWINDOW,
@@ -791,6 +784,10 @@ fn force_window_topmost(window: &tauri::webview::WebviewWindow, click_through: b
     let _ = window.run_on_main_thread(move || {
         if let Ok(hwnd) = win.hwnd() {
             unsafe {
+                // Read the latest desired state inside the main-thread closure so a
+                // cursor watcher update queued after show cannot be overwritten by a
+                // stale captured value.
+                let click_through = WINDOWS_CAPSULE_CLICK_THROUGH.load(Ordering::SeqCst);
                 let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
                 if ensure_windows_noactivate_hwnd(hwnd, click_through) {
                     flags |= SWP_FRAMECHANGED;
@@ -891,6 +888,8 @@ pub fn handle_overlay_moved(window: &tauri::Window, pos: PhysicalPosition<i32>) 
     };
 
     let anchor = custom_anchor_from_bounds(gx, gy, gw, gh);
+    #[cfg(target_os = "windows")]
+    LAST_USER_DRAG_MS.store(now_millis(), Ordering::Relaxed);
     if let Ok(mut guard) = CUSTOM_OVERLAY_ANCHOR.lock() {
         *guard = Some(anchor);
     }
@@ -900,11 +899,13 @@ pub fn handle_overlay_moved(window: &tauri::Window, pos: PhysicalPosition<i32>) 
 
     if let Some(monitor) = get_monitor_for_point(app_handle, anchor.center_x, anchor.center_y) {
         #[cfg(target_os = "windows")]
+        let (vx, vy, vw, vh) = windows_unpad_capsule_bounds(gx, gy, gw, gh, content_scale);
+        #[cfg(target_os = "windows")]
         let bounds = CapsuleBounds {
-            x: gx,
-            y: gy,
-            width: gw,
-            height: gh,
+            x: vx,
+            y: vy,
+            width: vw,
+            height: vh,
             content_scale,
             monitor_x: monitor.position().x as f64,
             monitor_y: monitor.position().y as f64,
@@ -1085,6 +1086,41 @@ fn windows_text_scale_factor() -> f64 {
         .unwrap_or(1.0)
 }
 
+/// Expands a visible capsule rectangle by `WINDOWS_CAPSULE_OUTER_PAD` on all
+/// four sides for the transparent Windows WebView2 HWND.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+fn windows_pad_capsule_rect(
+    vis_x: i32,
+    vis_y: i32,
+    vis_w: i32,
+    vis_h: i32,
+    content_scale: f64,
+) -> (i32, i32, i32, i32) {
+    let pad = (WINDOWS_CAPSULE_OUTER_PAD * content_scale).round() as i32;
+    (vis_x - pad, vis_y - pad, vis_w + pad * 2, vis_h + pad * 2)
+}
+
+/// Insets a Windows capsule HWND rectangle by `WINDOWS_CAPSULE_OUTER_PAD` on
+/// all four sides to recover the visible capsule bounds for preview anchoring.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+fn windows_unpad_capsule_bounds(
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    win_h: f64,
+    content_scale: f64,
+) -> (f64, f64, f64, f64) {
+    let pad = (WINDOWS_CAPSULE_OUTER_PAD * content_scale).round();
+    (
+        win_x + pad,
+        win_y + pad,
+        (win_w - pad * 2.0).max(1.0),
+        (win_h - pad * 2.0).max(1.0),
+    )
+}
+
 /// Overlay rectangle in the destination monitor's physical pixels.
 #[cfg(any(test, target_os = "windows"))]
 #[allow(dead_code)]
@@ -1109,7 +1145,9 @@ fn windows_overlay_bounds(
     )
     .round() as i32;
     let y = if overlay_position.is_top() {
-        (monitor_position.y as f64 + OVERLAY_TOP_OFFSET * scale).round() as i32
+        let top_offset =
+            (OVERLAY_TOP_OFFSET * scale).max(WINDOWS_CAPSULE_OUTER_PAD * content_scale);
+        (monitor_position.y as f64 + top_offset).round() as i32
     } else {
         (monitor_position.y as f64 + monitor_size.height as f64
             - height as f64
@@ -1120,8 +1158,8 @@ fn windows_overlay_bounds(
     (x, y, width, height)
 }
 
-/// Moves, sizes, clips, and applies live Acrylic frosted glass to the capsule
-/// window in one native `SetWindowPos` call on Windows.
+/// Moves, sizes, and disables DWM borders on the transparent Windows capsule
+/// HWND in one native `SetWindowPos` call.
 #[cfg(target_os = "windows")]
 fn place_windows_capsule(
     app_handle: &AppHandle,
@@ -1173,22 +1211,23 @@ fn place_windows_capsule(
         .hwnd()
         .map_err(|error| format!("failed to get capsule window handle: {error}"))?;
 
+    let (win_x, win_y, win_w, win_h) = windows_pad_capsule_rect(x, y, width, height, content_scale);
     let _move_guard = ProgrammaticMoveGuard::new();
     if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
-        *last_pos = Some((x, y));
+        *last_pos = Some((win_x, win_y));
     }
     unsafe {
         SetWindowPos(
             hwnd,
             None,
-            x,
-            y,
-            width,
-            height,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
             SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .map_err(|error| format!("failed to set capsule bounds: {error}"))?;
-        disable_windows_capsule_dwm_border(hwnd);
+        disable_windows_dwm_border(hwnd);
     }
 
     let bounds = CapsuleBounds {
@@ -1219,46 +1258,76 @@ fn place_windows_capsule(
     Ok(bounds)
 }
 
+/// Positions the fixed-size transparent click-through preview HWND relative to
+/// the visible capsule bounds, synchronizes the resolved bubble alignment with
+/// the frontend, and synchronously asserts `HWND_TOPMOST` without stealing
+/// focus. Keeping the Windows preview HWND at full `(PREVIEW_MAX_WIDTH x
+/// PREVIEW_MAX_HEIGHT) + outer pad` eliminates per-token WebView2 swapchain
+/// resize lag / single-char clipping while CSS `fit-content` grows the bubble.
 #[cfg(target_os = "windows")]
 fn place_windows_preview(
     app_handle: &AppHandle,
     preview_window: &tauri::webview::WebviewWindow,
     capsule: CapsuleBounds,
-    logical_width: f64,
-    logical_height: f64,
 ) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
 
     let overlay_position = settings::get_settings(app_handle).overlay_position;
     let is_custom = CUSTOM_OVERLAY_ANCHOR.lock().ok().and_then(|g| *g).is_some();
 
-    let width = (logical_width * capsule.content_scale).round().max(1.0) as i32;
-    let height = (logical_height * capsule.content_scale).round().max(1.0) as i32;
-    let (px, py) = compute_preview_position(
+    let vis_w = (PREVIEW_MAX_WIDTH * capsule.content_scale).round().max(1.0) as i32;
+    let vis_h = (PREVIEW_MAX_HEIGHT * capsule.content_scale)
+        .round()
+        .max(1.0) as i32;
+    let (px, py, placement) = compute_preview_placement(
         capsule,
-        width as f64,
-        height as f64,
+        vis_w as f64,
+        vis_h as f64,
         overlay_position,
         is_custom,
     );
-    let x = px.round() as i32;
-    let y = py.round() as i32;
+    let (win_x, win_y, win_w, win_h) = windows_pad_capsule_rect(
+        px.round() as i32,
+        py.round() as i32,
+        vis_w,
+        vis_h,
+        capsule.content_scale,
+    );
+
+    let next_state = (win_x, win_y, win_w, win_h, placement);
+    let prev_state = LAST_WINDOWS_PREVIEW_STATE.lock().ok().and_then(|g| *g);
+    let already_shown = WINDOWS_PREVIEW_VISIBLE.load(Ordering::SeqCst);
+    if already_shown && prev_state == Some(next_state) {
+        return Ok(());
+    }
+
+    if prev_state.map(|(_, _, _, _, p)| p) != Some(placement) {
+        let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "overlay-preview-placement", placement);
+    }
 
     let hwnd = preview_window
         .hwnd()
         .map_err(|error| format!("failed to get preview window handle: {error}"))?;
+
+    // Show directly via Win32 `SetWindowPos(..., SWP_NOACTIVATE | SWP_SHOWWINDOW)`
+    // instead of `preview_window.show()` so `tao` never calls `ShowWindow(SW_SHOW)`
+    // or clobbers `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`. `hide_preview_on_main`
+    // pairs this with an explicit `ShowWindow(hwnd, SW_HIDE)` so hiding never
+    // becomes a no-op when `tao`'s cached `WindowFlags::VISIBLE` stays `false`.
     unsafe {
-        SetWindowPos(
-            hwnd,
-            None,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOZORDER,
-        )
-        .map_err(|error| format!("failed to set preview bounds: {error}"))?;
-        apply_windows_preview_shape_and_glass(hwnd, width, height, capsule.content_scale);
+        let mut flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        if ensure_windows_noactivate_hwnd(hwnd, true) {
+            flags |= SWP_FRAMECHANGED;
+        }
+        SetWindowPos(hwnd, Some(HWND_TOPMOST), win_x, win_y, win_w, win_h, flags)
+            .map_err(|error| format!("failed to set preview bounds: {error}"))?;
+        disable_windows_dwm_border(hwnd);
+    }
+    WINDOWS_PREVIEW_VISIBLE.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = LAST_WINDOWS_PREVIEW_STATE.lock() {
+        *guard = Some(next_state);
     }
     Ok(())
 }
@@ -1268,8 +1337,22 @@ fn hide_preview_on_main(app_handle: &AppHandle) {
     if let Ok(mut layout) = PREVIEW_LAYOUT.lock() {
         layout.visible = false;
     }
+    #[cfg(target_os = "windows")]
+    {
+        WINDOWS_PREVIEW_VISIBLE.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = LAST_WINDOWS_PREVIEW_STATE.lock() {
+            *guard = None;
+        }
+    }
     if let Some(preview_window) = app_handle.get_webview_window(PREVIEW_WINDOW_LABEL) {
         let _ = preview_window.hide();
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = preview_window.hwnd() {
+            use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
     }
 }
 
@@ -1326,20 +1409,9 @@ fn apply_preview_layout_on_main(app_handle: &AppHandle, visible: bool, width: f6
 
     #[cfg(target_os = "windows")]
     {
-        if let Err(error) =
-            place_windows_preview(app_handle, &preview_window, capsule, clamped_w, clamped_h)
-        {
+        let _ = (was_visible, clamped_w, clamped_h);
+        if let Err(error) = place_windows_preview(app_handle, &preview_window, capsule) {
             log::error!("Failed to place preview overlay: {error}");
-            return;
-        }
-        if !was_visible {
-            let _ = preview_window.show();
-            force_window_topmost(&preview_window, true);
-            if let Err(error) =
-                place_windows_preview(app_handle, &preview_window, capsule, clamped_w, clamped_h)
-            {
-                log::error!("Failed to re-assert preview overlay position: {error}");
-            }
         }
     }
 
@@ -1371,18 +1443,47 @@ fn apply_preview_layout_on_main(app_handle: &AppHandle, visible: bool, width: f6
 /// user drag or 6-grid dock preset switch).
 fn reposition_preview_if_visible(app_handle: &AppHandle) {
     let layout = PREVIEW_LAYOUT.lock().ok().map(|g| *g).unwrap_or_default();
-    if !layout.visible || !OVERLAY_SESSION_LIVE.load(Ordering::SeqCst) {
+    if !OVERLAY_SESSION_LIVE.load(Ordering::SeqCst) {
         return;
     }
-    let handle = app_handle.clone();
-    let _ = app_handle.run_on_main_thread(move || {
-        apply_preview_layout_on_main(
-            &handle,
-            layout.visible,
-            layout.logical_width,
-            layout.logical_height,
-        );
-    });
+    #[cfg(target_os = "windows")]
+    {
+        if !layout.visible && !WINDOWS_PREVIEW_VISIBLE.load(Ordering::SeqCst) {
+            return;
+        }
+        let handle = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if !OVERLAY_VISIBLE.load(Ordering::Relaxed)
+                || !OVERLAY_SESSION_LIVE.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            if let (Some(preview_window), Some(capsule)) = (
+                handle.get_webview_window(PREVIEW_WINDOW_LABEL),
+                CURRENT_CAPSULE_BOUNDS.lock().ok().and_then(|g| *g),
+            ) {
+                if let Err(error) = place_windows_preview(&handle, &preview_window, capsule) {
+                    log::error!("Failed to reposition preview overlay: {error}");
+                }
+            }
+        });
+        return;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !layout.visible {
+            return;
+        }
+        let handle = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            apply_preview_layout_on_main(
+                &handle,
+                layout.visible,
+                layout.logical_width,
+                layout.logical_height,
+            );
+        });
+    }
 }
 
 fn register_overlay_layout_listeners(app_handle: &AppHandle) {
@@ -1512,7 +1613,28 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     )
     .title("Recording")
     .resizable(resizable)
-    .inner_size(CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT)
+    .inner_size(
+        {
+            #[cfg(target_os = "windows")]
+            {
+                CAPSULE_PILL_WIDTH + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                CAPSULE_PILL_WIDTH
+            }
+        },
+        {
+            #[cfg(target_os = "windows")]
+            {
+                CAPSULE_PILL_HEIGHT + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                CAPSULE_PILL_HEIGHT
+            }
+        },
+    )
     .shadow(false)
     .maximizable(false)
     .minimizable(false)
@@ -1531,15 +1653,22 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
 
     match capsule_builder.build() {
         Ok(window) => {
-            // Capsule is tight-fit with zero padding, so it stays directly
-            // draggable without ever activating or stealing focus.
-            let _ = window.set_ignore_cursor_events(false);
+            #[cfg(not(target_os = "windows"))]
+            {
+                // Tight-fit with zero padding on macOS/Linux, so it stays
+                // directly draggable without stealing focus.
+                let _ = window.set_ignore_cursor_events(false);
+            }
 
             #[cfg(target_os = "windows")]
             {
-                apply_windows_noactivate(&window, false);
+                // Windows capsule has 14px transparent outer padding, so start
+                // click-through and let the cursor hit watcher unlock dragging
+                // only while the pointer is inside the visible capsule shape.
+                set_windows_capsule_click_through(&window, true);
+                ensure_windows_capsule_hit_watcher(app_handle);
                 if let Ok(hwnd) = window.hwnd() {
-                    unsafe { disable_windows_capsule_dwm_border(hwnd) };
+                    unsafe { disable_windows_dwm_border(hwnd) };
                 }
             }
 
@@ -1567,13 +1696,9 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     }
 
     // ---- 2. Detached live-preview window (`recording_preview`) ----
-    // Uses native DWM rounded corners + shadow on Windows 11 (`shadow(true)`)
-    // and is permanently 100% OS-level click-through.
-    #[cfg(target_os = "windows")]
-    let preview_shadow = true;
-    #[cfg(not(target_os = "windows"))]
-    let preview_shadow = false;
-
+    // Permanently 100% OS-level click-through. On Windows it stays at a fixed
+    // full-capacity transparent size with 14px outer shadow padding so CSS
+    // grows the bubble at 60fps without per-token HWND/WebView2 resize lag.
     let mut preview_builder = WebviewWindowBuilder::new(
         app_handle,
         PREVIEW_WINDOW_LABEL,
@@ -1581,8 +1706,29 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     )
     .title("Recording Preview")
     .resizable(resizable)
-    .inner_size(PREVIEW_MAX_WIDTH, PREVIEW_MAX_HEIGHT)
-    .shadow(preview_shadow)
+    .inner_size(
+        {
+            #[cfg(target_os = "windows")]
+            {
+                PREVIEW_MAX_WIDTH + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                PREVIEW_MAX_WIDTH
+            }
+        },
+        {
+            #[cfg(target_os = "windows")]
+            {
+                PREVIEW_MAX_HEIGHT + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                PREVIEW_MAX_HEIGHT
+            }
+        },
+    )
+    .shadow(false)
     .maximizable(false)
     .minimizable(false)
     .closable(false)
@@ -1606,8 +1752,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             {
                 apply_windows_noactivate(&window, true);
                 if let Ok(hwnd) = window.hwnd() {
-                    let is_dark = windows_system_is_dark();
-                    unsafe { apply_windows_acrylic_hwnd(hwnd, true, is_dark) };
+                    unsafe { disable_windows_dwm_border(hwnd) };
                 }
             }
 
@@ -1868,11 +2013,15 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             let show_elapsed = show_started.elapsed();
 
             OVERLAY_VISIBLE.store(true, Ordering::Relaxed);
+            #[cfg(not(target_os = "windows"))]
             let _ = capsule_window.set_ignore_cursor_events(false);
 
             #[cfg(target_os = "windows")]
             {
-                force_window_topmost(&capsule_window, false);
+                ensure_windows_capsule_hit_watcher(app_handle);
+                let click_through = should_windows_capsule_click_through(app_handle);
+                set_windows_capsule_click_through(&capsule_window, click_through);
+                force_window_topmost(&capsule_window);
                 // Re-assert bounds only on initial show() (crossing DPI boundary
                 // can trigger WM_DPICHANGED reflow on first map). Skipping the
                 // redundant second SetWindowPos when already visible prevents
@@ -1882,6 +2031,18 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
                         place_windows_capsule(app_handle, &capsule_window, width, height)
                     {
                         log::error!("Failed to re-assert recording capsule position: {error}");
+                    }
+                }
+                if is_live_state(state) {
+                    if let (Some(preview_window), Some(capsule_bounds)) = (
+                        app_handle.get_webview_window(PREVIEW_WINDOW_LABEL),
+                        CURRENT_CAPSULE_BOUNDS.lock().ok().and_then(|g| *g),
+                    ) {
+                        if let Err(error) =
+                            place_windows_preview(app_handle, &preview_window, capsule_bounds)
+                        {
+                            log::error!("Failed to show preview overlay: {error}");
+                        }
                     }
                 }
             }
@@ -2419,7 +2580,7 @@ mod tests {
             CAPSULE_PILL_HEIGHT,
             OverlayPosition::TopLeft,
         );
-        assert_eq!((w, h), (168, 39));
+        assert_eq!((w, h), (192, 39));
         assert_eq!(lx, 1920 + (OVERLAY_SIDE_OFFSET * scale).round() as i32);
         assert_eq!(ty, (OVERLAY_TOP_OFFSET * scale).round() as i32);
 
@@ -2432,7 +2593,7 @@ mod tests {
             CAPSULE_PILL_HEIGHT,
             OverlayPosition::Top,
         );
-        assert_eq!(cx, 1920 + (3840 - 168) / 2);
+        assert_eq!(cx, 1920 + (3840 - 192) / 2);
         assert_eq!(ty_center, ty);
 
         let (rx_top, ty_right, _, _) = windows_overlay_bounds(
@@ -2446,7 +2607,7 @@ mod tests {
         );
         assert_eq!(
             rx_top,
-            1920 + 3840 - 168 - (OVERLAY_SIDE_OFFSET * scale).round() as i32
+            1920 + 3840 - 192 - (OVERLAY_SIDE_OFFSET * scale).round() as i32
         );
         assert_eq!(ty_right, ty);
 
@@ -2465,13 +2626,119 @@ mod tests {
     }
 
     #[test]
-    fn windows_acrylic_tint_uses_adaptive_obsidian_and_pearl_alpha() {
-        let (r_l, g_l, b_l, a_l) = windows_acrylic_tint(true, false);
-        assert!(r_l < 30 && g_l < 30 && b_l < 30);
-        assert!(a_l >= 170);
+    fn windows_capsule_padding_round_trips_visible_bounds_and_center() {
+        let scale = 1.5;
+        let (wx, wy, ww, wh) = windows_pad_capsule_rect(1000, 900, 192, 39, scale);
+        assert_eq!((wx, wy, ww, wh), (979, 879, 234, 81));
+        let (vx, vy, vw, vh) =
+            windows_unpad_capsule_bounds(wx as f64, wy as f64, ww as f64, wh as f64, scale);
+        assert_eq!((vx, vy, vw, vh), (1000.0, 900.0, 192.0, 39.0));
+        assert_eq!(
+            custom_anchor_from_bounds(wx as f64, wy as f64, ww as f64, wh as f64),
+            custom_anchor_from_bounds(vx, vy, vw, vh)
+        );
+    }
 
-        let (r_d, g_d, b_d, a_d) = windows_acrylic_tint(true, true);
-        assert!(r_d > 220 && g_d > 220 && b_d > 220);
-        assert!(a_d >= 190);
+    #[test]
+    fn preview_placement_tracks_drag_centering_edge_flip_and_horizontal_clamp() {
+        // Bottom-left preset dragged to center of screen -> centered above capsule.
+        let dragged_center = CapsuleBounds {
+            x: 900.0,
+            y: 500.0,
+            width: 128.0,
+            height: 26.0,
+            content_scale: 1.0,
+            monitor_x: 0.0,
+            monitor_y: 0.0,
+            monitor_width: 1920.0,
+            monitor_height: 1080.0,
+            monitor_scale: 1.0,
+        };
+        let (_, _, p_center) = compute_preview_placement(
+            dragged_center,
+            480.0,
+            156.0,
+            OverlayPosition::BottomLeft,
+            true,
+        );
+        assert_eq!(
+            p_center,
+            PreviewPlacementPayload {
+                vertical: PreviewVerticalPlacement::Above,
+                horizontal: PreviewHorizontalPlacement::Center,
+            }
+        );
+
+        // Bottom preset dragged near top edge -> auto-flips below capsule.
+        let dragged_top = CapsuleBounds {
+            x: 900.0,
+            y: 50.0,
+            ..dragged_center
+        };
+        let (_, _, p_flipped) =
+            compute_preview_placement(dragged_top, 480.0, 156.0, OverlayPosition::Bottom, true);
+        assert_eq!(
+            p_flipped,
+            PreviewPlacementPayload {
+                vertical: PreviewVerticalPlacement::Below,
+                horizontal: PreviewHorizontalPlacement::Center,
+            }
+        );
+
+        // Dragged near right monitor edge -> clamped to right and aligned right.
+        let dragged_right = CapsuleBounds {
+            x: 1780.0,
+            y: 500.0,
+            ..dragged_center
+        };
+        let (_, _, p_right) =
+            compute_preview_placement(dragged_right, 480.0, 156.0, OverlayPosition::Bottom, true);
+        assert_eq!(p_right.horizontal, PreviewHorizontalPlacement::Right);
+    }
+
+    #[test]
+    fn windows_capsule_hit_test_passes_through_outer_padding_and_hits_visible_pill() {
+        let bounds = CapsuleBounds {
+            x: 900.0,
+            y: 1006.0,
+            width: 128.0,
+            height: 26.0,
+            content_scale: 1.0,
+            monitor_x: 0.0,
+            monitor_y: 0.0,
+            monitor_width: 1920.0,
+            monitor_height: 1080.0,
+            monitor_scale: 1.0,
+        };
+        // Center and inner ends of visible capsule hit.
+        assert!(point_in_capsule_bounds(964.0, 1019.0, bounds));
+        assert!(point_in_capsule_bounds(902.0, 1019.0, bounds));
+        assert!(point_in_capsule_bounds(1026.0, 1019.0, bounds));
+
+        // 14px transparent outer padding (including Win11 taskbar overlap below) misses -> click-through.
+        assert!(!point_in_capsule_bounds(964.0, 1006.0 + 26.0 + 6.0, bounds));
+        assert!(!point_in_capsule_bounds(964.0, 1006.0 - 6.0, bounds));
+        assert!(!point_in_capsule_bounds(900.0 - 6.0, 1019.0, bounds));
+        // Rounded corner outside the pill arc also misses.
+        assert!(!point_in_capsule_bounds(898.5, 1004.5, bounds));
+    }
+
+    #[test]
+    fn windows_top_dock_never_clips_outer_padding_under_high_text_scale() {
+        let monitor_position = PhysicalPosition::new(0, 0);
+        let monitor_size = PhysicalSize::new(1920, 1080);
+        let scale = 1.0;
+        let text_scale = 2.0; // content_scale = 2.0 -> outer pad = 28px > 18px default top offset
+        let (x, y, w, h) = windows_overlay_bounds(
+            monitor_position,
+            monitor_size,
+            scale,
+            text_scale,
+            CAPSULE_PILL_WIDTH,
+            CAPSULE_PILL_HEIGHT,
+            OverlayPosition::Top,
+        );
+        let (_, win_y, _, _) = windows_pad_capsule_rect(x, y, w, h, scale * text_scale);
+        assert!(win_y >= monitor_position.y);
     }
 }
