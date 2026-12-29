@@ -913,7 +913,7 @@ mod tests {
             energy_ratio_db: Some(-1.5),
             rejected_frames: 4,
             acoustic_penalty_db: 1.2,
-            rejection_reason: Some("low_energy_ratio"),
+            rejection_reason: Some("severe_far_field_energy"),
         });
         trace.record_near_field(&NearFieldMetrics {
             enabled: false,

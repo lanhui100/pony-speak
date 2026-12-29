@@ -616,6 +616,43 @@ impl CaptureRmsStats {
             mean_acoustic_penalty_db: 0.0,
         }
     }
+
+    /// Compute the relative near-field energy ratio (dB vs `baseline_rms`) for a
+    /// short Stage 1 pre-stream clip (~0.7 s). Uses the same 0.005 RMS activity
+    /// floor as `StreamGateSession` and requires at least 4 active frames (~128 ms)
+    /// so quiet far-field speech and VAD prefill buffers still produce a valid ratio.
+    pub fn stage1_energy_ratio_db(
+        pcm: &[f32],
+        frame_samples: usize,
+        baseline_rms: f32,
+    ) -> Option<f32> {
+        const STAGE1_ACTIVE_RMS_FLOOR: f32 = 0.005;
+        const STAGE1_MIN_ACTIVE_FRAMES: usize = 4;
+
+        let step = frame_samples.max(1);
+        let mut hpf = HighPassFilter2ndOrder::speech_default();
+        let mut active = Vec::new();
+        for chunk in pcm.chunks(step) {
+            if chunk.is_empty() {
+                continue;
+            }
+            let rms = hpf.frame_rms(chunk);
+            if rms.is_finite() && rms >= STAGE1_ACTIVE_RMS_FLOOR {
+                active.push(rms);
+            }
+        }
+        if active.len() < STAGE1_MIN_ACTIVE_FRAMES {
+            return None;
+        }
+        active.sort_by(|a, b| a.total_cmp(b));
+        let p75 = active[((active.len() - 1) * 3) / 4];
+        let base = sanitize_baseline(baseline_rms);
+        if p75 <= 1e-7 || !p75.is_finite() {
+            return None;
+        }
+        let db = (20.0 * (p75 as f64 / base as f64).log10()) as f32;
+        db.is_finite().then_some(db)
+    }
 }
 
 /// Compute the 75th percentile of active speech frame RMS values.
@@ -688,7 +725,7 @@ impl NearFieldGate {
             config.frame_samples,
         );
         let sr = constants::WHISPER_SAMPLE_RATE as u64;
-        let denominator = sanitized.frame_samples as u64 * 1000;
+        let denominator = (sanitized.frame_samples as u64).saturating_mul(1000).max(1);
         let hangover_frames = (NEAR_FIELD_HANGOVER_MS * sr).div_ceil(denominator).max(1) as usize;
         let max_hold_without_reopen_frames = (MAX_HOLD_WITHOUT_REOPEN_MS * sr)
             .div_ceil(denominator)

@@ -36,6 +36,13 @@ const NOISE_ALPHA_SILENCE_DOWN: f32 = 0.25;
 const MAX_NOISE_JUMP_FACTOR: f32 = 4.0;
 /// Conservative noise PSD adaptation rate on noise-dominated bins during speech.
 const NOISE_ALPHA_SPEECH: f32 = 0.02;
+/// Faster downward recovery rate when observed speech-frame bin power drops far
+/// below an overestimated `noise_psd` (e.g., after a pre-speech bump/cough).
+const NOISE_ALPHA_SPEECH_DOWN: f32 = 0.20;
+/// Number of non-silent full noise hops (~32 ms + 8 ms priming) required to
+/// bootstrap `noise_psd` via per-bin running minimum so a cold-start transient
+/// (e.g., PTT keystroke or mic tap right before speaking) cannot poison the floor.
+const NOISE_WARMUP_HOPS: usize = 4;
 /// Numerical floor for power spectral density division.
 const PSD_EPS: f32 = 1e-10;
 
@@ -62,6 +69,9 @@ pub struct SpectralNearFieldSuppressor {
     speech_analysis_buf: [f32; SPECTRAL_FFT_LEN],
     ola_buf: [f32; SPECTRAL_HOP_LEN],
     noise_psd: [f32; NUM_BINS],
+    noise_warmup_min_psd: [f32; NUM_BINS],
+    noise_warmup_hops: usize,
+    noise_primed: bool,
     prev_post_snr: [f32; NUM_BINS],
     prev_gain: [f32; NUM_BINS],
     pending_speech: Vec<f32>,
@@ -110,6 +120,9 @@ impl SpectralNearFieldSuppressor {
             speech_analysis_buf: [0.0; SPECTRAL_FFT_LEN],
             ola_buf: [0.0; SPECTRAL_HOP_LEN],
             noise_psd: [0.0; NUM_BINS],
+            noise_warmup_min_psd: [f32::INFINITY; NUM_BINS],
+            noise_warmup_hops: 0,
+            noise_primed: false,
             prev_post_snr: [0.0; NUM_BINS],
             prev_gain: [spectral_gain_floor(sensitivity); NUM_BINS],
             pending_speech: Vec::with_capacity(SPECTRAL_FFT_LEN * 4),
@@ -147,6 +160,12 @@ impl SpectralNearFieldSuppressor {
                 self.noise_analysis_buf[SPECTRAL_HOP_LEN..SPECTRAL_FFT_LEN]
                     .copy_from_slice(&self.pending_noise[..SPECTRAL_HOP_LEN]);
                 self.pending_noise.drain(..SPECTRAL_HOP_LEN);
+                if !self.noise_primed {
+                    // First hop only primes the analysis window so PSD never sees
+                    // a half-zero buffer or a hard splice across a speech gap.
+                    self.noise_primed = true;
+                    continue;
+                }
                 self.update_noise_psd_from_buf();
             }
         }
@@ -210,11 +229,14 @@ impl SpectralNearFieldSuppressor {
             let emitted = self.process_one_speech_hop(output, budget);
             budget = budget.saturating_sub(emitted);
         }
-        // Reset speech-path OLA and Ephraim-Malah state so subsequent utterances
-        // (after a silence gap) or accidental reuse start cleanly without clicks,
-        // while preserving the learned `noise_psd` estimate.
+        // Reset speech-path OLA, Ephraim-Malah, and noise analysis window state so
+        // subsequent utterances (after a silence gap) start cleanly without clicks or
+        // cross-gap splice transients, while preserving the learned `noise_psd` estimate.
         self.pending_speech.clear();
+        self.pending_noise.clear();
         self.speech_analysis_buf.fill(0.0);
+        self.noise_analysis_buf.fill(0.0);
+        self.noise_primed = false;
         self.ola_buf.fill(0.0);
         self.prev_post_snr.fill(0.0);
         self.prev_gain.fill(self.gain_floor);
@@ -244,10 +266,20 @@ impl SpectralNearFieldSuppressor {
         }
 
         if !self.has_noise_estimate {
+            // Minimum-statistics warmup over `NOISE_WARMUP_HOPS` full hops so a
+            // cold-start transient (keystroke / mic bump right before speaking)
+            // cannot anchor `noise_psd` at a high level.
             for (k, bin) in self.fft_buf[..NUM_BINS].iter().enumerate() {
-                self.noise_psd[k] = (bin.re * bin.re + bin.im * bin.im).max(PSD_EPS);
+                let raw_p = (bin.re * bin.re + bin.im * bin.im).max(PSD_EPS);
+                self.noise_warmup_min_psd[k] = self.noise_warmup_min_psd[k].min(raw_p);
             }
-            self.has_noise_estimate = true;
+            self.noise_warmup_hops += 1;
+            if self.noise_warmup_hops >= NOISE_WARMUP_HOPS {
+                for k in 0..NUM_BINS {
+                    self.noise_psd[k] = self.noise_warmup_min_psd[k].max(PSD_EPS);
+                }
+                self.has_noise_estimate = true;
+            }
         } else {
             for (k, bin) in self.fft_buf[..NUM_BINS].iter().enumerate() {
                 let raw_p = (bin.re * bin.re + bin.im * bin.im).max(PSD_EPS);
@@ -290,8 +322,12 @@ impl SpectralNearFieldSuppressor {
                 self.prev_post_snr[k] = post_snr;
                 self.prev_gain[k] = gain;
 
-                // Slowly track stationary noise drift on clearly noise-dominated bins only.
-                if post_snr < 1.5 {
+                // Track noise drift during speech; recover quickly downward if
+                // `noise_psd` was overestimated by a pre-speech transient.
+                if post_snr < 0.25 {
+                    self.noise_psd[k] = self.noise_psd[k] * (1.0 - NOISE_ALPHA_SPEECH_DOWN)
+                        + p_in.max(PSD_EPS) * NOISE_ALPHA_SPEECH_DOWN;
+                } else if post_snr < 1.5 {
                     self.noise_psd[k] = self.noise_psd[k] * (1.0 - NOISE_ALPHA_SPEECH)
                         + p_in.max(PSD_EPS) * NOISE_ALPHA_SPEECH;
                 }
@@ -608,6 +644,66 @@ mod tests {
         assert!(
             cos > 0.99,
             "high-SNR near-field speech cosine similarity should exceed 0.99, got {cos:.5}"
+        );
+    }
+
+    #[test]
+    fn cold_start_transient_keystroke_does_not_suppress_immediate_near_field_speech() {
+        // Multi-harmonic near-field speech at personal baseline (~0.055 RMS, 0.8s).
+        let speech_len = 12_800;
+        let speech: Vec<f32> = (0..speech_len)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                let mut s = 0.0_f32;
+                for h in 1..=12 {
+                    let freq = 130.0 * h as f32;
+                    s += (1.0 / h as f32) * (2.0 * std::f32::consts::PI * freq * t).sin();
+                }
+                s
+            })
+            .collect();
+        let raw_rms = safe_frame_rms(&speech);
+        let speech: Vec<f32> = speech.into_iter().map(|s| s * (0.055 / raw_rms)).collect();
+
+        // Case 1: 8 ms loud broadband PTT keystroke at end of frame 0, then immediate speech.
+        for sensitivity in [NearFieldSensitivity::Balanced, NearFieldSensitivity::Strict] {
+            let mut sup = SpectralNearFieldSuppressor::new(sensitivity);
+            let mut frame0 = vec![0.0_f32; 512];
+            let keystroke = white_noise(0.50, 128, 0xDEAD_BEEF);
+            frame0[384..512].copy_from_slice(&keystroke);
+            sup.observe_noise(&frame0);
+
+            let mut out = Vec::new();
+            sup.process_speech(&speech, &mut out);
+            sup.flush(&mut out);
+            assert_eq!(out.len(), speech.len());
+
+            let in_rms = safe_frame_rms(&speech[512..]);
+            let out_rms = safe_frame_rms(&out[512..]);
+            let atten_db = 20.0 * (out_rms / in_rms).log10();
+            assert!(
+                atten_db > -1.5,
+                "cold-start keystroke should not suppress immediate near-field speech ({sensitivity:?}: {atten_db:.2} dB)"
+            );
+        }
+
+        // Case 2: Cold-start keystroke followed by quiet room noise (>= warmup hops), then speech.
+        let mut sup = SpectralNearFieldSuppressor::new(NearFieldSensitivity::Strict);
+        let mut pre_speech = white_noise(0.005, 1024, 0xFACE_B00C);
+        let keystroke = white_noise(0.50, 128, 0x1357_2468);
+        pre_speech[128..256].copy_from_slice(&keystroke);
+        sup.observe_noise(&pre_speech);
+        assert!(sup.has_noise_estimate());
+
+        let mut out = Vec::new();
+        sup.process_speech(&speech, &mut out);
+        sup.flush(&mut out);
+        let in_rms = safe_frame_rms(&speech[512..]);
+        let out_rms = safe_frame_rms(&out[512..]);
+        let atten_db = 20.0 * (out_rms / in_rms).log10();
+        assert!(
+            atten_db > -1.5,
+            "minimum-statistics warmup should reject keystroke spike ({atten_db:.2} dB)"
         );
     }
 }

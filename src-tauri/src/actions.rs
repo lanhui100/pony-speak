@@ -1880,6 +1880,14 @@ impl ShortcutAction for TranscribeAction {
                 if samples.is_empty() {
                     debug!("Recording produced no audio samples; skipping persistence");
                     if let Some(trace) = captured_trace {
+                        trace.record_near_field(&crate::observability::NearFieldMetrics {
+                            enabled: get_settings(&ah).near_field_gate_enabled,
+                            baseline_rms: capture_rms_stats.baseline_rms as f64,
+                            energy_ratio_db: capture_rms_stats.energy_ratio_db().map(|v| v as f64),
+                            rejected_frames: capture_rms_stats.rejected_voiced_frames as i64,
+                            acoustic_penalty_db: capture_rms_stats.mean_acoustic_penalty_db as f64,
+                            rejection_reason: None,
+                        });
                         let outcome_label = if input_silent { "silent" } else { "empty" };
                         trace.record_outcome(outcome_label, post_process, false);
                         trace.finish();
@@ -1996,6 +2004,21 @@ impl ShortcutAction for TranscribeAction {
                                     vp_outcome.high_threshold,
                                     vp_outcome.low_threshold,
                                     vp_outcome.infer_ms
+                                );
+                                dictation_trace.record_near_field(
+                                    &crate::observability::NearFieldMetrics {
+                                        enabled: vp_settings.near_field_gate_enabled,
+                                        baseline_rms: capture_rms_stats.baseline_rms as f64,
+                                        energy_ratio_db: capture_rms_stats
+                                            .energy_ratio_db()
+                                            .map(|v| v as f64),
+                                        rejected_frames: capture_rms_stats.rejected_voiced_frames
+                                            as i64,
+                                        acoustic_penalty_db: capture_rms_stats
+                                            .mean_acoustic_penalty_db
+                                            as f64,
+                                        rejection_reason: None,
+                                    },
                                 );
                                 dictation_trace.record_outcome(
                                     "voiceprint_rejected",

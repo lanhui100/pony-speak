@@ -199,6 +199,7 @@ pub struct CaptureSink {
     max_speech_rms: f32,
     near_field_baseline_rms: f32,
     rms_hpf: HighPassFilter2ndOrder,
+    post_l4_rms_hpf: HighPassFilter2ndOrder,
     spectral_suppressor: Option<SpectralNearFieldSuppressor>,
     spectral_buf: Vec<f32>,
     was_in_speech: bool,
@@ -263,17 +264,21 @@ impl CaptureSink {
             max_speech_rms: 0.0,
             near_field_baseline_rms,
             rms_hpf: HighPassFilter2ndOrder::speech_default(),
+            post_l4_rms_hpf: HighPassFilter2ndOrder::speech_default(),
             spectral_suppressor: (!noise_suppression && policy != VadPolicy::Disabled)
                 .then_some(near_field_config)
                 .flatten()
                 .map(|cfg| SpectralNearFieldSuppressor::new(cfg.sensitivity)),
-            // Pre-size for SmoothedVad prefill+current onset bursts (~15 frames)
-            // only when the suppressor is active, avoiding capture-thread reallocs.
+            // Pre-size for SmoothedVad 450 ms prefill + current onset bursts
+            // (16 frames for Silero 512, 30 frames for Earshot 256) when L4 is active.
             spectral_buf: if !noise_suppression
                 && policy != VadPolicy::Disabled
                 && near_field_config.is_some()
             {
-                Vec::with_capacity(frame_samples * 16)
+                let prefill_frames = (450usize * constants::WHISPER_SAMPLE_RATE as usize)
+                    .div_ceil(frame_samples.max(1) * 1000)
+                    + 2;
+                Vec::with_capacity(frame_samples * prefill_frames.max(16))
             } else {
                 Vec::new()
             },
@@ -500,11 +505,12 @@ impl Sink for CaptureSink {
                     sup.process_speech(frame, &mut self.spectral_buf);
                     if !self.spectral_buf.is_empty() {
                         Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
-                        // Measure speech RMS on the post-L4 emitted signal so CaptureRmsStats,
-                        // learned baseline_rms, and downstream CaptureRmsStats::from_pcm calls
-                        // share a single consistent energy scale.
+                        // Measure speech RMS on the post-L4 emitted signal using a
+                        // continuous HPF so CaptureRmsStats, learned baseline_rms,
+                        // and downstream CaptureRmsStats::from_pcm share one scale.
                         let tail_start = self.spectral_buf.len().saturating_sub(real.len());
-                        emitted_speech_rms = HighPassFilter2ndOrder::speech_default()
+                        emitted_speech_rms = self
+                            .post_l4_rms_hpf
                             .frame_rms(&self.spectral_buf[tail_start..]);
                     }
                 } else {
@@ -522,6 +528,7 @@ impl Sink for CaptureSink {
                         if !self.spectral_buf.is_empty() {
                             Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
                         }
+                        self.post_l4_rms_hpf.reset();
                     }
                     // Never feed withheld near-field speech onset frames into noise PSD.
                     if !self.vad.detector.is_in_onset() {

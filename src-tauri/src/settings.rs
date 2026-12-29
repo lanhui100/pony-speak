@@ -705,11 +705,13 @@ pub fn resolve_near_field_baseline_with_voiceprint(
     }
     if let Some(vp_rms) = voiceprint_median_rms.filter(|v| {
         v.is_finite()
-            && *v >= crate::audio_toolkit::audio::near_field_gate::MIN_NEAR_FIELD_BASELINE_RMS
+            && *v >= crate::voiceprint::profile::MIN_ENROLLMENT_RMS
             && *v <= crate::audio_toolkit::audio::near_field_gate::MAX_NEAR_FIELD_BASELINE_RMS
     }) {
-        return vp_rms
-            .min(crate::audio_toolkit::audio::near_field_gate::MAX_VOICEPRINT_BOOTSTRAP_RMS);
+        return vp_rms.clamp(
+            crate::audio_toolkit::audio::near_field_gate::MIN_NEAR_FIELD_BASELINE_RMS,
+            crate::audio_toolkit::audio::near_field_gate::MAX_VOICEPRINT_BOOTSTRAP_RMS,
+        );
     }
     DEFAULT_NEAR_FIELD_BASELINE_RMS
 }
@@ -2637,6 +2639,15 @@ mod tests {
         assert!(
             (resolve_near_field_baseline_with_voiceprint(&settings, Some(f32::NAN))
                 - DEFAULT_NEAR_FIELD_BASELINE_RMS)
+                .abs()
+                < 1e-6
+        );
+
+        // Low-gain enrolled mic RMS in [MIN_ENROLLMENT_RMS, MIN_NEAR_FIELD_BASELINE_RMS)
+        // clamps gently to MIN_NEAR_FIELD_BASELINE_RMS rather than jumping to 0.055.
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, Some(0.012))
+                - crate::audio_toolkit::audio::near_field_gate::MIN_NEAR_FIELD_BASELINE_RMS)
                 .abs()
                 < 1e-6
         );

@@ -201,6 +201,14 @@ mod tests {
         };
         assert_eq!(llm_res.unwrap().as_deref(), Some("Cleaned output text"));
 
+        trace.record_near_field(&NearFieldMetrics {
+            enabled: true,
+            baseline_rms: 0.06,
+            energy_ratio_db: Some(-1.5),
+            rejected_frames: 4,
+            acoustic_penalty_db: 1.2,
+            rejection_reason: Some("severe_far_field_energy"),
+        });
         trace.record_outcome("typed", true, false);
         trace.finish();
 
@@ -264,6 +272,34 @@ mod tests {
         assert!(
             text_lossy.contains("langfuse.observation.type"),
             "missing langfuse.observation.type"
+        );
+        assert!(
+            text_lossy.contains("pony.near_field.enabled"),
+            "missing pony.near_field.enabled"
+        );
+        assert!(
+            text_lossy.contains("pony.near_field.baseline_rms"),
+            "missing pony.near_field.baseline_rms"
+        );
+        assert!(
+            text_lossy.contains("pony.near_field.energy_ratio_db"),
+            "missing pony.near_field.energy_ratio_db"
+        );
+        assert!(
+            text_lossy.contains("pony.near_field.rejected_frames"),
+            "missing pony.near_field.rejected_frames"
+        );
+        assert!(
+            text_lossy.contains("pony.near_field.acoustic_penalty_db"),
+            "missing pony.near_field.acoustic_penalty_db"
+        );
+        assert!(
+            text_lossy.contains("pony.near_field.rejection_reason"),
+            "missing pony.near_field.rejection_reason"
+        );
+        assert!(
+            text_lossy.contains("severe_far_field_energy"),
+            "missing rejection_reason value"
         );
 
         // Privacy assertions: never leak API keys or dictation text

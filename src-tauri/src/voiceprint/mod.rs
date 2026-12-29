@@ -632,10 +632,9 @@ impl VoiceprintManager {
                     let next_or_cancel = {
                         let energy_ratio_db = if job.stage == PreStreamCheckStage::Stage1 {
                             job.near_field_baseline_rms.and_then(|base| {
-                                let stats = crate::audio_toolkit::CaptureRmsStats::from_pcm(
+                                crate::audio_toolkit::CaptureRmsStats::stage1_energy_ratio_db(
                                     &job.pcm, 512, base,
-                                );
-                                stats.energy_ratio_db()
+                                )
                             })
                         } else {
                             None
@@ -647,12 +646,14 @@ impl VoiceprintManager {
                             score,
                             energy_ratio_db,
                         );
-                        let still_pending = matches!(
-                            action,
-                            ApplyScoreAction::WaitForStage2 | ApplyScoreAction::RunStage2Now(_)
-                        );
-                        vp.stream_gate_pending
-                            .store(still_pending, Ordering::Release);
+                        if !matches!(action, ApplyScoreAction::Ignore) {
+                            let still_pending = matches!(
+                                action,
+                                ApplyScoreAction::WaitForStage2 | ApplyScoreAction::RunStage2Now(_)
+                            );
+                            vp.stream_gate_pending
+                                .store(still_pending, Ordering::Release);
+                        }
 
                         match action {
                             ApplyScoreAction::Ignore => None,

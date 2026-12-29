@@ -262,29 +262,43 @@ impl StreamGateSession {
     }
 
     /// Append live 16 kHz speech samples and return a check job when Stage 1 or
-    /// Stage 2 threshold is reached. Leading near-silence frames are skipped so
-    /// Stage 1 always scores actual active audio even when VAD is disabled.
+    /// Stage 2 threshold is reached. Leading near-silence sub-frames (including
+    /// `SmoothedVad` 450 ms prefill silence inside the onset burst) are stripped
+    /// so Stage 1 scores actual active speech and computes accurate energy stats.
     pub fn push_audio(&mut self, frame: &[f32]) -> Option<PreStreamCheckJob> {
         if self.state != PreviewGateState::Pending || frame.is_empty() {
             return None;
         }
+        let mut active_slice = frame;
         if self.pcm_buf.is_empty() {
-            let sum_sq: f64 = frame
-                .iter()
-                .map(|&raw| {
-                    let s = if raw.is_finite() { raw as f64 } else { 0.0 };
-                    s * s
-                })
-                .sum();
-            let rms = (sum_sq / frame.len() as f64).sqrt() as f32;
-            if rms < 0.005 {
+            const LEAD_SCAN_CHUNK: usize = 512;
+            const LEAD_ACTIVE_RMS: f32 = 0.005;
+            let mut offset = 0usize;
+            while offset < frame.len() {
+                let end = (offset + LEAD_SCAN_CHUNK).min(frame.len());
+                let sub = &frame[offset..end];
+                let sum_sq: f64 = sub
+                    .iter()
+                    .map(|&raw| {
+                        let s = if raw.is_finite() { raw as f64 } else { 0.0 };
+                        s * s
+                    })
+                    .sum();
+                let rms = (sum_sq / sub.len() as f64).sqrt() as f32;
+                if rms >= LEAD_ACTIVE_RMS {
+                    break;
+                }
+                offset = end;
+            }
+            if offset >= frame.len() {
                 return None;
             }
+            active_slice = &frame[offset..];
         }
         if self.pcm_buf.len() < PRE_STREAM_STAGE2_SAMPLES {
             let remaining = PRE_STREAM_STAGE2_SAMPLES - self.pcm_buf.len();
-            let take = frame.len().min(remaining);
-            self.pcm_buf.extend_from_slice(&frame[..take]);
+            let take = active_slice.len().min(remaining);
+            self.pcm_buf.extend_from_slice(&active_slice[..take]);
         }
 
         match self.stage {
@@ -587,16 +601,84 @@ mod tests {
             ),
             StageDecision::Reject
         );
+        // Stage 2 never applies Stage 1 energy fast-reject (score 0.40 < low 0.48 rejects via Stage 2 rules,
+        // while score 0.55 in Relaxed/PTT still approves even with negative energy_ratio_db).
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage2,
+                0.55,
+                VoiceprintSensitivity::Relaxed,
+                true,
+                Some(-14.0)
+            ),
+            StageDecision::Approve
+        );
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage2,
+                0.55,
+                VoiceprintSensitivity::Balanced,
+                false,
+                Some(-14.0)
+            ),
+            StageDecision::Approve
+        );
+
+        // Realistic SmoothedVad onset burst: 14 silent prefill frames (7,168 samples) +
+        // 2 far-field speech frames (1,024 samples, RMS 0.018), followed by more far-field
+        // speech frames. Leading prefill silence must be stripped so Stage 1 computes
+        // accurate near-field energy ratio (~-13 dB vs 0.08 baseline) and fast-rejects.
         let mut session = StreamGateSession::default();
         session.begin_with_baseline(true, 99, VoiceprintSensitivity::Balanced, true, Some(0.08));
-        let job = session
-            .push_audio(&vec![0.02_f32; PRE_STREAM_STAGE1_SAMPLES])
-            .expect("Stage 1 job");
+        let mut onset_burst = vec![0.0_f32; 14 * 512];
+        for i in 0..(2 * 512) {
+            let t = i as f32 / 16_000.0;
+            onset_burst.push(0.018 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+        }
+        assert!(session.push_audio(&onset_burst).is_none());
+        let mut job = None;
+        for chunk_idx in 0..25 {
+            let mut frame = Vec::with_capacity(512);
+            for i in 0..512 {
+                let t = (chunk_idx * 512 + i) as f32 / 16_000.0;
+                frame.push(0.018 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
+            }
+            if let Some(j) = session.push_audio(&frame) {
+                job = Some(j);
+                break;
+            }
+        }
+        let job = job.expect("Stage 1 job should fire after enough active speech");
         assert_eq!(job.near_field_baseline_rms, Some(0.08));
+        let ratio_db = crate::audio_toolkit::CaptureRmsStats::stage1_energy_ratio_db(
+            &job.pcm,
+            512,
+            job.near_field_baseline_rms.unwrap(),
+        )
+        .expect("Stage 1 energy ratio must be computed even after SmoothedVad prefill");
+        assert!(
+            ratio_db <= STAGE1_FAR_FIELD_FAST_REJECT_DB,
+            "expected far-field ratio <= -10 dB, got {ratio_db:.2} dB"
+        );
         assert!(matches!(
-            session.apply_score_with_energy(job.session_id, job.stage, 0.40, Some(-11.0)),
+            session.apply_score_with_energy(job.session_id, job.stage, 0.40, Some(ratio_db)),
             ApplyScoreAction::Rejected { worker_id: 99 }
         ));
         assert_eq!(session.state, PreviewGateState::Rejected);
+
+        // Weak far-field speech in (0.005, 0.008) RMS still produces a valid Stage 1 energy ratio.
+        let weak_far_field: Vec<f32> = (0..PRE_STREAM_STAGE1_SAMPLES)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                0.007 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+            })
+            .collect();
+        let weak_db = crate::audio_toolkit::CaptureRmsStats::stage1_energy_ratio_db(
+            &weak_far_field,
+            512,
+            0.055,
+        )
+        .expect("weak far-field speech (0.007 RMS) should yield valid Stage 1 energy ratio");
+        assert!(weak_db < -15.0, "expected < -15 dB, got {weak_db:.2} dB");
     }
 }
