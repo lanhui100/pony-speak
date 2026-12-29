@@ -47,7 +47,7 @@ const WAVE_TICK_MS = 45;
 const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 220;
 const NOTICE_PILL_CHROME = 44;
-const NOTICE_PILL_MIN_W = 112;
+const NOTICE_PILL_MIN_W = 128;
 const NOTICE_PILL_MAX_W = 252;
 const PREVIEW_MIN_W = 72;
 const PREVIEW_MAX_W = 480;
@@ -75,10 +75,31 @@ const sampleVoiceEnergy = (raw: number[]): number => {
 };
 
 /**
- * Tight-fit capsule overlay (`recording_overlay` window).
+ * Shared microphone outline icon rendered inside both the deactivated circle
+ * and the left end of the active recording capsule.
+ */
+const MicIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    className={className}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <line x1="12" y1="19" x2="12" y2="22" />
+  </svg>
+);
+
+/**
+ * Capsule overlay (`recording_overlay` window).
  * Renders the circular deactivated mic icon, ultra-slim waveform pill, or
- * compact notice / clipboard badge directly inside the native frosted-glass
- * window with zero transparent outer padding (no clipped shadow lines).
+ * compact notice / clipboard badge. Tight-fit on macOS/Linux; 14px symmetric
+ * transparent outer padding on Windows so arcs and ambient shadow never clip.
  */
 const CapsuleOverlay: React.FC = () => {
   const { t } = useTranslation();
@@ -294,20 +315,7 @@ const CapsuleOverlay: React.FC = () => {
           onMouseDown={handleDragStart}
           aria-hidden="true"
         >
-          <svg
-            className="sdeact-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-            <line x1="12" y1="19" x2="12" y2="22" />
-          </svg>
+          <MicIcon className="sdeact-icon" />
         </div>
       </div>
     );
@@ -371,6 +379,9 @@ const CapsuleOverlay: React.FC = () => {
           </div>
         ) : (
           <div className="sbase">
+            <MicIcon
+              className={`smic-icon ${working ? "processing" : captureReady ? "ready" : "arming"}`}
+            />
             {renderWaveform(
               working ? "processing" : captureReady ? "ready" : "arming",
             )}
@@ -407,6 +418,11 @@ const needsPreviewSpace = (committed: string, tentative: string): boolean => {
   return true;
 };
 
+interface PreviewPlacementEvent {
+  vertical: "above" | "below";
+  horizontal: "left" | "center" | "right";
+}
+
 const PreviewOverlay: React.FC = () => {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
@@ -419,6 +435,9 @@ const PreviewOverlay: React.FC = () => {
   });
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [dockPosition, setDockPosition] = useState<OverlayPosition>("bottom");
+  const [placement, setPlacement] = useState<PreviewPlacementEvent | null>(
+    null,
+  );
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -431,7 +450,24 @@ const PreviewOverlay: React.FC = () => {
   }>({ visible: false, width: 0, height: 0 });
 
   const direction = getLanguageDirection(i18n.language);
-  const verticalClass = isTopPosition(dockPosition) ? "top" : "bottom";
+  const verticalClass = placement
+    ? placement.vertical === "below"
+      ? "top"
+      : "bottom"
+    : isTopPosition(dockPosition)
+      ? "top"
+      : "bottom";
+  const horizontalClass = placement
+    ? placement.horizontal === "left"
+      ? "align-left"
+      : placement.horizontal === "right"
+        ? "align-right"
+        : ""
+    : dockPosition === "top_left" || dockPosition === "bottom_left"
+      ? "align-left"
+      : dockPosition === "top_right" || dockPosition === "bottom_right"
+        ? "align-right"
+        : "";
 
   useEffect(() => {
     let mounted = true;
@@ -459,7 +495,17 @@ const PreviewOverlay: React.FC = () => {
       register(
         await listen<OverlayPosition>("overlay-position-changed", (event) => {
           setDockPosition(event.payload);
+          setPlacement(null);
         }),
+      );
+
+      register(
+        await listen<PreviewPlacementEvent>(
+          "overlay-preview-placement",
+          (event) => {
+            setPlacement(event.payload);
+          },
+        ),
       );
 
       register(
@@ -634,7 +680,10 @@ const PreviewOverlay: React.FC = () => {
   ]);
 
   return (
-    <div dir="ltr" className={`ov-preview-root ${verticalClass}`}>
+    <div
+      dir="ltr"
+      className={`ov-preview-root ${verticalClass} ${horizontalClass}`}
+    >
       {showPreviewBubble && (
         <div
           ref={probeRef}
