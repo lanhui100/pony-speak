@@ -4,8 +4,8 @@ use crate::audio_toolkit::{
         frames_for_duration_ms, EarshotVad, SmoothedVad, VAD_OFFLINE_HANGOVER_MS, VAD_ONSET_MS,
         VAD_PREFILL_MS, VAD_STREAMING_HANGOVER_MS,
     },
-    AutoSendHooks, CaptureSink, CaptureVad, SileroVad, SpeechScorer, VadPolicy,
-    VoiceActivityDetector,
+    AutoSendHooks, CaptureRmsStats, CaptureSink, CaptureVad, NearFieldGateConfig, SileroVad,
+    SpeechScorer, VadPolicy, VoiceActivityDetector,
 };
 use crate::helpers::clamshell;
 use crate::managers::transcription::StreamRouter;
@@ -616,6 +616,8 @@ pub struct AudioRecordingManager {
     cached_device: Arc<Mutex<Option<(String, String)>>>,
     /// The last recording was all-zero samples, not just audio without speech.
     last_input_silent: Arc<AtomicBool>,
+    last_rms_stats: Arc<Mutex<(CaptureRmsStats, String)>>,
+    active_near_field_device_key: Arc<Mutex<String>>,
 }
 
 impl AudioRecordingManager {
@@ -674,6 +676,11 @@ impl AudioRecordingManager {
             capture_generation: Arc::new(AtomicU64::new(0)),
             cached_device: Arc::new(Mutex::new(None)),
             last_input_silent: Arc::new(AtomicBool::new(false)),
+            last_rms_stats: Arc::new(Mutex::new((
+                CaptureRmsStats::default(),
+                "__default__".to_string(),
+            ))),
+            active_near_field_device_key: Arc::new(Mutex::new("__default__".to_string())),
         };
 
         // Always-on?  Open immediately.
@@ -1098,12 +1105,16 @@ impl AudioRecordingManager {
                 self.return_vad(captured.vad);
                 self.last_input_silent
                     .store(captured.input_silent, Ordering::Release);
+                let dev_key = self.active_near_field_device_key.lock().unwrap().clone();
+                *self.last_rms_stats.lock().unwrap() = (captured.rms_stats, dev_key);
                 captured.samples
             }
             Err(e) => {
                 // The recording and its detector are lost with the sink.
                 error!("Failed to stop recording: {e}");
                 self.last_input_silent.store(false, Ordering::Release);
+                let dev_key = self.active_near_field_device_key.lock().unwrap().clone();
+                *self.last_rms_stats.lock().unwrap() = (CaptureRmsStats::default(), dev_key);
                 if e.kind() != ErrorKind::NotRecording {
                     microphone.failed.store(true, Ordering::Release);
                 }
@@ -1203,10 +1214,23 @@ impl AudioRecordingManager {
                     fallback_silence,
                 }
             });
+            let vad = self.lend_vad()?;
+            let active_device_key = crate::settings::near_field_device_key(
+                current_settings.selected_microphone.as_deref(),
+            );
+            let near_field_config = current_settings.near_field_gate_enabled.then(|| {
+                let baseline_rms = crate::settings::resolve_near_field_baseline(&current_settings);
+                NearFieldGateConfig::new(
+                    current_settings.near_field_gate_sensitivity,
+                    baseline_rms,
+                    vad.frame_samples(),
+                )
+            });
             let sink = CaptureSink::new(
-                self.lend_vad()?,
+                vad,
                 vad_policy,
                 noise_suppression,
+                near_field_config,
                 auto_send_hooks,
                 Arc::clone(&self.on_levels),
                 Arc::clone(&self.on_audio),
@@ -1221,6 +1245,9 @@ impl AudioRecordingManager {
             match microphone.recorder.start(sink) {
                 Ok(()) => {
                     let generation = self.capture_generation.fetch_add(1, Ordering::AcqRel) + 1;
+                    *self.active_near_field_device_key.lock().unwrap() = active_device_key.clone();
+                    *self.last_rms_stats.lock().unwrap() =
+                        (CaptureRmsStats::default(), active_device_key);
                     *self.is_recording.lock().unwrap() = true;
                     self.set_state(
                         &mut state,
@@ -1380,6 +1407,10 @@ impl AudioRecordingManager {
         self.last_input_silent.load(Ordering::Acquire)
     }
 
+    pub fn last_rms_stats_with_device(&self) -> (CaptureRmsStats, String) {
+        self.last_rms_stats.lock().unwrap().clone()
+    }
+
     pub fn was_cancelled_since(&self, generation: u64) -> bool {
         self.cancel_generation.load(Ordering::Acquire) != generation
     }
@@ -1447,6 +1478,9 @@ impl AudioRecordingManager {
                     None => {
                         error!("Recorder not available");
                         self.last_input_silent.store(false, Ordering::Release);
+                        let dev_key = self.active_near_field_device_key.lock().unwrap().clone();
+                        *self.last_rms_stats.lock().unwrap() =
+                            (CaptureRmsStats::default(), dev_key);
                         Vec::new()
                     }
                 };

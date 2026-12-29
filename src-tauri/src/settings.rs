@@ -1,3 +1,6 @@
+pub use crate::audio_toolkit::audio::{
+    update_baseline_ema, NearFieldSensitivity, DEFAULT_NEAR_FIELD_BASELINE_RMS,
+};
 use crate::utils;
 pub use crate::voiceprint::{VoiceprintScope, VoiceprintSensitivity};
 use log::{debug, warn};
@@ -636,6 +639,15 @@ pub struct AppSettings {
     /// Real-time RNNoise background noise suppression before VAD and ASR.
     #[serde(default = "default_noise_suppression_enabled")]
     pub noise_suppression_enabled: bool,
+    /// Adaptive near-field energy gate before speech onset to reject distant voices.
+    #[serde(default = "default_near_field_gate_enabled")]
+    pub near_field_gate_enabled: bool,
+    /// Sensitivity preset controlling the near-field energy gate thresholds.
+    #[serde(default)]
+    pub near_field_gate_sensitivity: NearFieldSensitivity,
+    /// Learned per-microphone near-field speech RMS baselines (EMA of P75 RMS).
+    #[serde(default)]
+    pub near_field_rms_baselines: HashMap<String, f32>,
     /// Enable enhanced voiceprint recognition (speaker verification gating).
     #[serde(default)]
     pub voiceprint_enabled: bool,
@@ -659,6 +671,60 @@ pub struct AppSettings {
 
 fn default_noise_suppression_enabled() -> bool {
     true
+}
+
+fn default_near_field_gate_enabled() -> bool {
+    true
+}
+
+pub fn near_field_device_key(selected_microphone: Option<&str>) -> String {
+    selected_microphone
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("__default__")
+        .to_string()
+}
+
+pub fn resolve_near_field_baseline(settings: &AppSettings) -> f32 {
+    let key = near_field_device_key(settings.selected_microphone.as_deref());
+    settings
+        .near_field_rms_baselines
+        .get(&key)
+        .copied()
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(DEFAULT_NEAR_FIELD_BASELINE_RMS)
+}
+
+pub fn update_near_field_baseline(
+    app: &AppHandle,
+    device_key_override: Option<&str>,
+    observed_p75_rms: f32,
+) {
+    let mut settings = get_settings(app);
+    if !settings.near_field_gate_enabled {
+        return;
+    }
+    let key = device_key_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| near_field_device_key(settings.selected_microphone.as_deref()));
+    let current = settings.near_field_rms_baselines.get(&key).copied();
+    let Some(updated) = update_baseline_ema(current, observed_p75_rms) else {
+        return;
+    };
+    if current.is_some_and(|prev| (prev - updated).abs() < 1e-4) {
+        return;
+    }
+    if settings.near_field_rms_baselines.len() >= 32
+        && !settings.near_field_rms_baselines.contains_key(&key)
+    {
+        if let Some(evict_key) = settings.near_field_rms_baselines.keys().next().cloned() {
+            settings.near_field_rms_baselines.remove(&evict_key);
+        }
+    }
+    settings.near_field_rms_baselines.insert(key, updated);
+    write_settings(app, settings);
 }
 
 fn default_voiceprint_segment_filter() -> bool {
@@ -1284,6 +1350,9 @@ pub fn get_default_settings() -> AppSettings {
         overlay_style: default_overlay_style(),
         hands_free_mode: false,
         noise_suppression_enabled: default_noise_suppression_enabled(),
+        near_field_gate_enabled: default_near_field_gate_enabled(),
+        near_field_gate_sensitivity: NearFieldSensitivity::default(),
+        near_field_rms_baselines: HashMap::new(),
         voiceprint_enabled: false,
         voiceprint_scope: VoiceprintScope::default(),
         voiceprint_sensitivity: VoiceprintSensitivity::default(),

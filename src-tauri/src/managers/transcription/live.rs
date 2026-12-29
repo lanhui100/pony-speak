@@ -136,6 +136,7 @@ impl<'a> LiveSession<'a> {
                         text,
                         model_detected_language,
                         chunk_count: Some(1),
+                        mean_token_confidence: None,
                     }))
             }
             LiveDecoder::ChunkedPreview(preview) => preview.finish(recorded_samples),
@@ -168,12 +169,13 @@ fn finish_chunks(
                 );
             }
             let chunk_count = transcripts.len();
-            let (text, model_detected_language) = join_chunks(transcripts);
+            let (text, model_detected_language, mean_token_confidence) = join_chunks(transcripts);
             Ok(Some(RunOutcome {
                 setup,
                 text,
                 model_detected_language,
                 chunk_count: Some(chunk_count),
+                mean_token_confidence,
             }))
         }
         Err(EngineError::Cancelled) => Err(EngineError::Cancelled),

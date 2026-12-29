@@ -1151,6 +1151,7 @@ impl TranscriptionManager {
                 text: String::new(),
                 language: None,
                 metrics: None,
+                mean_token_confidence: None,
             });
         }
 
@@ -1160,6 +1161,7 @@ impl TranscriptionManager {
             None => self.decode_batch(audio)?,
         };
         let chunk_count = outcome.chunk_count;
+        let mean_token_confidence = outcome.mean_token_confidence;
         let settings = get_settings(&self.app_handle);
         let language = outcome
             .setup
@@ -1219,6 +1221,7 @@ impl TranscriptionManager {
             text: final_result,
             language: Some(language),
             metrics: Some(metrics),
+            mean_token_confidence,
         })
     }
 
@@ -1361,12 +1364,13 @@ impl TranscriptionManager {
                 }
             };
         let chunk_count = transcripts.len();
-        let (text, model_detected_language) = join_chunks(transcripts);
+        let (text, model_detected_language, mean_token_confidence) = join_chunks(transcripts);
         Ok(RunOutcome {
             setup,
             text,
             model_detected_language,
             chunk_count: Some(chunk_count),
+            mean_token_confidence,
         })
     }
 
@@ -1424,6 +1428,8 @@ pub struct Transcription {
     pub language: Option<LanguageDecision>,
     /// Optional non-sensitive execution metrics for local ASR observability.
     pub metrics: Option<crate::observability::TranscriptionMetadata>,
+    /// Mean per-token confidence reported by the ASR engine, if available.
+    pub mean_token_confidence: Option<f32>,
 }
 
 /// What one transcription decoded (live or in batch), with how its runs were
@@ -1434,6 +1440,7 @@ struct RunOutcome {
     /// The language the model itself detected, if it reported one.
     model_detected_language: Option<String>,
     chunk_count: Option<usize>,
+    mean_token_confidence: Option<f32>,
 }
 
 /// One transcription's final text: its output language resolved, then
@@ -1444,6 +1451,7 @@ fn finish_text(outcome: RunOutcome, settings: &AppSettings) -> String {
         text,
         model_detected_language,
         chunk_count: _,
+        mean_token_confidence: _,
     } = outcome;
     let output_language = setup.output_language(settings, model_detected_language);
     debug!("Output language evidence: {:?}", output_language);
@@ -1589,15 +1597,30 @@ fn engine_error(e: EngineError) -> anyhow::Error {
 /// detected language (Whisper's audio-based LID, auto mode only; `None` when a
 /// language hint was passed). Chunks that disagree leave it unknown. A single
 /// transcript passes through untouched.
-fn join_chunks(transcripts: Vec<Transcript>) -> (String, Option<String>) {
+fn mean_token_confidence(transcripts: &[Transcript]) -> Option<f32> {
+    let mut sum = 0.0f64;
+    let mut count = 0usize;
+    for t in transcripts {
+        for tok in &t.tokens {
+            if tok.p.is_finite() && (0.0..=1.0).contains(&tok.p) {
+                sum += tok.p as f64;
+                count += 1;
+            }
+        }
+    }
+    (count > 0).then(|| (sum / count as f64) as f32)
+}
+
+fn join_chunks(transcripts: Vec<Transcript>) -> (String, Option<String>, Option<f32>) {
     let language = agreed_language(&transcripts);
+    let confidence = mean_token_confidence(&transcripts);
     let text = match <[Transcript; 1]>::try_from(transcripts) {
         Ok([one]) => one.text,
         Err(many) => {
             chunking::join_transcripts(&many.iter().map(|t| t.text.as_str()).collect::<Vec<_>>())
         }
     };
-    (text, language)
+    (text, language, confidence)
 }
 
 /// The language every chunk's model reported, if they all agree.

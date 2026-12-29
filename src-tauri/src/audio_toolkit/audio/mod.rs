@@ -2,6 +2,7 @@
 mod decode;
 mod denoiser;
 mod device;
+pub mod near_field_gate;
 mod sink;
 mod utils;
 mod visualizer;
@@ -9,6 +10,11 @@ mod visualizer;
 pub use decode::decode_audio_file;
 pub use denoiser::RealtimeDenoiser;
 pub use device::{list_output_devices, output_device_name, OutputDeviceInfo};
+pub use near_field_gate::{
+    compute_p75_rms, evaluate_post_asr_near_field, safe_frame_rms, sanitize_baseline,
+    update_baseline_ema, CaptureRmsStats, NearFieldGate, NearFieldGateConfig, NearFieldSensitivity,
+    PostAsrNearFieldInput, PostAsrRejectionReason, DEFAULT_NEAR_FIELD_BASELINE_RMS,
+};
 pub use sink::{
     AudioFrameCallback, AutoSendHooks, CaptureSink, CaptureVad, CapturedAudio, LevelCallback,
     VadPolicy,
