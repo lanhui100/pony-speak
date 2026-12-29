@@ -234,8 +234,6 @@ static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static OVERLAY_LISTENERS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "windows")]
-static LAST_CAPSULE_RGN_SIZE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
-#[cfg(target_os = "windows")]
 static LAST_PREVIEW_RGN_SIZE: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
 #[cfg(target_os = "windows")]
@@ -533,29 +531,23 @@ unsafe fn apply_windows_round_rect_region(
     }
 }
 
-/// Clips the capsule window to its exact circular (`34x34`) or stadium pill
-/// (`W x 26`) shape and disables DWM's rectangular border color.
+/// Disables DWM's rectangular border color on the capsule window.
+///
+/// On Windows 11, `ACCENT_ENABLE_ACRYLICBLURBEHIND` ignores GDI `SetWindowRgn`
+/// and renders a sharp rectangular/square backdrop across the full HWND, turning
+/// the stadium pill into a rectangle and the deactivated circle into a square.
+/// Leaving the capsule HWND free of Acrylic and HRGN lets WebView2's transparent
+/// compositor and CSS `border-radius: 9999px` render clean, anti-aliased pill
+/// and circular shapes.
 #[cfg(target_os = "windows")]
-unsafe fn apply_windows_capsule_shape_and_glass(
-    hwnd: windows::Win32::Foundation::HWND,
-    width: i32,
-    height: i32,
-) {
+unsafe fn disable_windows_capsule_dwm_border(hwnd: windows::Win32::Foundation::HWND) {
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_COLOR_NONE: u32 = 0xFFFFFFFE;
 
+    let _ = set_windows_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
     let _ = set_windows_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-    let needs_rgn = LAST_CAPSULE_RGN_SIZE
-        .lock()
-        .map(|g| *g != Some((width, height)))
-        .unwrap_or(true);
-    if needs_rgn {
-        apply_windows_round_rect_region(hwnd, width, height, height);
-        if let Ok(mut guard) = LAST_CAPSULE_RGN_SIZE.lock() {
-            *guard = Some((width, height));
-        }
-    }
-    apply_windows_acrylic_hwnd(hwnd, false, windows_system_is_dark());
 }
 
 /// Applies Win11 hardware-antialiased rounded corners (`DWMWCP_ROUND`) and
@@ -616,11 +608,6 @@ pub fn refresh_overlay_theme(app_handle: &AppHandle) {
         #[cfg(target_os = "windows")]
         {
             let is_dark = windows_system_is_dark();
-            if let Some(capsule) = handle.get_webview_window(CAPSULE_WINDOW_LABEL) {
-                if let Ok(hwnd) = capsule.hwnd() {
-                    unsafe { apply_windows_acrylic_hwnd(hwnd, false, is_dark) };
-                }
-            }
             if let Some(preview) = handle.get_webview_window(PREVIEW_WINDOW_LABEL) {
                 if let Ok(hwnd) = preview.hwnd() {
                     unsafe { apply_windows_acrylic_hwnd(hwnd, true, is_dark) };
@@ -1201,7 +1188,7 @@ fn place_windows_capsule(
             SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .map_err(|error| format!("failed to set capsule bounds: {error}"))?;
-        apply_windows_capsule_shape_and_glass(hwnd, width, height);
+        disable_windows_capsule_dwm_border(hwnd);
     }
 
     let bounds = CapsuleBounds {
@@ -1552,8 +1539,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             {
                 apply_windows_noactivate(&window, false);
                 if let Ok(hwnd) = window.hwnd() {
-                    let is_dark = windows_system_is_dark();
-                    unsafe { apply_windows_acrylic_hwnd(hwnd, false, is_dark) };
+                    unsafe { disable_windows_capsule_dwm_border(hwnd) };
                 }
             }
 
