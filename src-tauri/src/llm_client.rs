@@ -127,12 +127,30 @@ fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
     }
 }
 
-/// Endpoints (base_url|model) that rejected the reasoning-disable fields with a
-/// 4xx. Remembered for the lifetime of the process so every dictation after the
-/// first skips the doomed attempt and goes straight to a plain request.
+/// Per-instance cache of endpoint capability rejections and pre-warm cooldowns.
+///
+/// Encapsulating these maps in a struct allows tests and embedded host instances
+/// to isolate endpoint state instead of sharing uncoordinated module globals.
+#[derive(Default)]
+pub(crate) struct LlmEndpointCache {
+    reasoning_rejections: Mutex<HashSet<String>>,
+    vision_rejections: Mutex<HashSet<String>>,
+    prewarm_history: Mutex<HashMap<String, Instant>>,
+}
+
+impl LlmEndpointCache {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn default_endpoint_cache() -> &'static LlmEndpointCache {
+    static CACHE: OnceLock<LlmEndpointCache> = OnceLock::new();
+    CACHE.get_or_init(LlmEndpointCache::new)
+}
+
 fn reasoning_rejections() -> &'static Mutex<HashSet<String>> {
-    static REJECTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REJECTED.get_or_init(|| Mutex::new(HashSet::new()))
+    &default_endpoint_cache().reasoning_rejections
 }
 
 fn endpoint_key(provider: &PostProcessProvider, model: &str) -> String {
@@ -162,8 +180,7 @@ const VISION_REJECTIONS_CAP: usize = 256;
 /// models skip screenshot uploads on subsequent requests without disabling
 /// reasoning-parameter handling.
 fn vision_rejections() -> &'static Mutex<HashSet<String>> {
-    static REJECTED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    REJECTED.get_or_init(|| Mutex::new(HashSet::new()))
+    &default_endpoint_cache().vision_rejections
 }
 
 fn is_vision_rejected(key: &str) -> bool {
@@ -434,8 +451,7 @@ const PREWARM_HISTORY_CAP: usize = 32;
 
 /// Maps each origin to the earliest `Instant` when the next pre-warm is allowed.
 fn prewarm_history() -> &'static Mutex<HashMap<String, Instant>> {
-    static HISTORY: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-    HISTORY.get_or_init(|| Mutex::new(HashMap::new()))
+    &default_endpoint_cache().prewarm_history
 }
 
 /// Extract a normalized `scheme://host[:port]` origin for HTTP(S) connection
