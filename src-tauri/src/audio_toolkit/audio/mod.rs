@@ -4,6 +4,7 @@ mod denoiser;
 mod device;
 pub mod near_field_gate;
 mod sink;
+pub mod spectral_suppressor;
 mod utils;
 mod visualizer;
 
@@ -22,5 +23,6 @@ pub use sink::{
     AudioFrameCallback, AutoSendHooks, CaptureSink, CaptureVad, CapturedAudio, LevelCallback,
     VadPolicy,
 };
+pub use spectral_suppressor::SpectralNearFieldSuppressor;
 pub use utils::{read_wav_samples, save_wav_file, verify_wav_file};
 pub use visualizer::AudioVisualiser;

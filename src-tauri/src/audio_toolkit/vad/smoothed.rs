@@ -143,6 +143,10 @@ impl VoiceActivityDetector for SmoothedVad {
         self.near_field_gate.as_ref().map(NearFieldGate::telemetry)
     }
 
+    fn is_in_onset(&self) -> bool {
+        self.onset_counter > 0
+    }
+
     /// Trailing run of withheld frames plus smoothing state. Interior
     /// withheld frames (before already-emitted speech) are not counted.
     fn tail_report(&self) -> Option<VadTailReport> {

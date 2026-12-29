@@ -6,8 +6,8 @@ use handy_recorder::{AudioChunk, Sink};
 use crate::audio_toolkit::{
     audio::{
         compute_p75_rms, AudioVisualiser, CaptureRmsStats, HighPassFilter2ndOrder,
-        NearFieldGateConfig, RealtimeDenoiser, DEFAULT_NEAR_FIELD_BASELINE_RMS,
-        MAX_RMS_STAT_FRAMES,
+        NearFieldGateConfig, RealtimeDenoiser, SpectralNearFieldSuppressor,
+        DEFAULT_NEAR_FIELD_BASELINE_RMS, MAX_RMS_STAT_FRAMES,
     },
     constants,
     vad::{VadFrame, VoiceActivityDetector},
@@ -199,6 +199,9 @@ pub struct CaptureSink {
     max_speech_rms: f32,
     near_field_baseline_rms: f32,
     rms_hpf: HighPassFilter2ndOrder,
+    spectral_suppressor: Option<SpectralNearFieldSuppressor>,
+    spectral_buf: Vec<f32>,
+    was_in_speech: bool,
 }
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
@@ -260,6 +263,21 @@ impl CaptureSink {
             max_speech_rms: 0.0,
             near_field_baseline_rms,
             rms_hpf: HighPassFilter2ndOrder::speech_default(),
+            spectral_suppressor: (!noise_suppression && policy != VadPolicy::Disabled)
+                .then_some(near_field_config)
+                .flatten()
+                .map(|cfg| SpectralNearFieldSuppressor::new(cfg.sensitivity)),
+            // Pre-size for SmoothedVad prefill+current onset bursts (~15 frames)
+            // only when the suppressor is active, avoiding capture-thread reallocs.
+            spectral_buf: if !noise_suppression
+                && policy != VadPolicy::Disabled
+                && near_field_config.is_some()
+            {
+                Vec::with_capacity(frame_samples * 16)
+            } else {
+                Vec::new()
+            },
+            was_in_speech: false,
         }
     }
 
@@ -302,6 +320,14 @@ impl CaptureSink {
                         VadFrame::Noise => {}
                     }
                 }
+            }
+        }
+
+        if let Some(sup) = self.spectral_suppressor.as_mut() {
+            self.spectral_buf.clear();
+            sup.flush(&mut self.spectral_buf);
+            if !self.spectral_buf.is_empty() {
+                Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
             }
         }
 
@@ -467,10 +493,37 @@ impl Sink for CaptureSink {
             .unwrap_or(VadFrame::Speech(chunk.samples))
         {
             VadFrame::Speech(frame) => {
-                Self::emit(&mut self.samples, &self.on_audio, frame);
+                self.was_in_speech = true;
+                if let Some(sup) = self.spectral_suppressor.as_mut() {
+                    self.spectral_buf.clear();
+                    sup.process_speech(frame, &mut self.spectral_buf);
+                    if !self.spectral_buf.is_empty() {
+                        Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
+                    }
+                } else {
+                    Self::emit(&mut self.samples, &self.on_audio, frame);
+                }
                 true
             }
-            VadFrame::Noise => false,
+            VadFrame::Noise => {
+                if let Some(sup) = self.spectral_suppressor.as_mut() {
+                    // On Speech -> Noise transition, flush the utterance OLA tail so
+                    // the next utterance starts with clean overlap-add & SNR state.
+                    if self.was_in_speech {
+                        self.spectral_buf.clear();
+                        sup.flush(&mut self.spectral_buf);
+                        if !self.spectral_buf.is_empty() {
+                            Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
+                        }
+                    }
+                    // Never feed withheld near-field speech onset frames into noise PSD.
+                    if !self.vad.detector.is_in_onset() {
+                        sup.observe_noise(real);
+                    }
+                }
+                self.was_in_speech = false;
+                false
+            }
         };
         if vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
             self.record_speech_rms(rms);

@@ -65,6 +65,12 @@ pub trait VoiceActivityDetector: Send + Sync {
         None
     }
 
+    /// Returns `true` while the detector is actively accumulating voiced onset
+    /// frames that have not yet been emitted as `VadFrame::Speech`.
+    fn is_in_onset(&self) -> bool {
+        false
+    }
+
     fn reset(&mut self) {}
 }
 

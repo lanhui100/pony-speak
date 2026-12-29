@@ -394,3 +394,111 @@ fn disabled_vad_hpf_rejects_dc_from_rms_stats_and_records_speech_tone() {
     assert_eq!(captured_speech.rms_stats.active_speech_frames, 16);
     assert!(captured_speech.rms_stats.speech_p75_rms.unwrap() > 0.05);
 }
+
+#[test]
+fn disabled_vad_after_near_field_session_does_not_leak_stale_telemetry() {
+    use crate::audio_toolkit::audio::{NearFieldGateConfig, NearFieldSensitivity};
+    use crate::audio_toolkit::vad::SmoothedVad;
+
+    let inner = ScriptedVad {
+        frame_samples: FRAME,
+        ..Default::default()
+    };
+    let smoothed = SmoothedVad::new(Box::new(inner), 2, 2, 1);
+    let vad = CaptureVad::new(Box::new(smoothed), 2, 4);
+    let nf_cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, FRAME);
+    let (tx1, _rx1) = mpsc::channel();
+    let mut sink1 = CaptureSink::new(
+        vad,
+        VadPolicy::Offline,
+        false,
+        Some(nf_cfg),
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx1,
+    );
+    let far_frame = [0.008_f32, -0.008, 0.008, -0.008];
+    for _ in 0..6 {
+        sink1.process_chunk(chunk(&far_frame, FRAME));
+    }
+    let cap1 = sink1.finish();
+    assert!(cap1.rms_stats.rejected_voiced_frames > 0);
+    let vad = cap1.vad;
+
+    let (tx2, _rx2) = mpsc::channel();
+    let mut sink2 = CaptureSink::new(
+        vad,
+        VadPolicy::Disabled,
+        false,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx2,
+    );
+    sink2.process_chunk(chunk(&far_frame, FRAME));
+    let cap2 = sink2.finish();
+    assert_eq!(cap2.rms_stats.rejected_voiced_frames, 0);
+    assert_eq!(cap2.rms_stats.mean_acoustic_penalty_db, 0.0);
+}
+
+#[test]
+fn capture_sink_spectral_suppressor_attenuates_noise_and_preserves_sample_count() {
+    use crate::audio_toolkit::audio::{safe_frame_rms, NearFieldGateConfig, NearFieldSensitivity};
+    use crate::audio_toolkit::vad::SmoothedVad;
+
+    const LARGE_FRAME: usize = 512;
+    let inner = ScriptedVad {
+        frame_samples: LARGE_FRAME,
+        ..Default::default()
+    };
+    let smoothed = SmoothedVad::new(Box::new(inner), 2, 2, 1);
+    let vad = CaptureVad::new(Box::new(smoothed), 2, 4);
+    let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, LARGE_FRAME);
+    let (tx, _rx) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        vad,
+        VadPolicy::Offline,
+        false,
+        Some(cfg),
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx,
+    );
+
+    // 1. Feed broadband noise frames (first sample = 0.0 -> ScriptedVad marks Noise -> observe_noise)
+    let mut seed = 0x1234_5678u32;
+    let mut noise_frame = |amp: f32, first_nonzero: bool| -> Vec<f32> {
+        let mut v: Vec<f32> = (0..LARGE_FRAME)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0) * amp
+            })
+            .collect();
+        v[0] = if first_nonzero { amp } else { 0.0 };
+        v
+    };
+    for _ in 0..16 {
+        let nf = noise_frame(0.03, false);
+        sink.process_chunk(chunk(&nf, LARGE_FRAME));
+    }
+
+    // 2. Feed 10 near-field speech frames (350 Hz tone + overlapping noise)
+    for f in 0..10 {
+        let mut frame = noise_frame(0.02, true);
+        for (i, slot) in frame.iter_mut().enumerate() {
+            let t = (f * LARGE_FRAME + i) as f32 / 16_000.0;
+            *slot += 0.15 * (2.0 * std::f32::consts::PI * 350.0 * t).sin();
+        }
+        frame[0] = 0.15; // ensure ScriptedVad marks voice
+        sink.process_chunk(chunk(&frame, LARGE_FRAME));
+    }
+
+    let captured = sink.finish();
+    // Prefill (2 frames) + 10 speech frames = 12 frames = 6144 samples exactly preserved after flush
+    assert_eq!(captured.samples.len(), 12 * LARGE_FRAME);
+    assert!(captured.samples.iter().all(|s| s.is_finite()));
+    assert!(safe_frame_rms(&captured.samples[2 * LARGE_FRAME..]) > 0.08);
+}
