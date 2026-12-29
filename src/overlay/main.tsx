@@ -20,14 +20,6 @@ applyTheme(getStoredTheme());
 syncThemeFromSettings();
 listen<Theme>("theme-changed", (event) => applyTheme(event.payload));
 
-// Windows and macOS supply real OS-level frosted glass (Acrylic / HudWindow)
-// behind the tight-fit overlay windows; Linux falls back to high-opacity matte
-// surfaces in CSS so underlying desktop text never interferes with readability.
-const platform = osType();
-document.documentElement.dataset.platform = platform;
-document.documentElement.dataset.nativeGlass =
-  platform === "windows" || platform === "macos" ? "true" : "false";
-
 const windowLabel = (() => {
   try {
     return getCurrentWindow().label;
@@ -41,6 +33,20 @@ const role: OverlayRole =
     ? "preview"
     : "capsule";
 document.documentElement.dataset.overlayRole = role;
+
+// macOS supplies native `NSVisualEffectView` for both the pill/circle capsule
+// and the preview bubble. On Windows 11, DWM Acrylic (`ACCENT_ENABLE_ACRYLICBLURBEHIND`)
+// ignores GDI `SetWindowRgn`, so applying it to the capsule turns the stadium
+// pill into a rectangle and the deactivated circle into a square; only the
+// detached preview bubble (clipped natively via `DWMWCP_ROUND`) uses native
+// Acrylic on Windows, while the capsule renders its rounded surface via CSS
+// over a transparent WebView2 HWND.
+const platform = osType();
+document.documentElement.dataset.platform = platform;
+document.documentElement.dataset.nativeGlass =
+  platform === "macos" || (platform === "windows" && role === "preview")
+    ? "true"
+    : "false";
 
 // The overlay floats over other apps, so a stray right-click must not open the
 // webview's default menu (Reload, Save as, Print, ...). Kept in dev for Inspect.
