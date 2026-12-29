@@ -55,7 +55,7 @@ jobs:
       - name: Check Rust formatting (fail-fast)
         if: steps.scope.outputs.rust == 'true'
         working-directory: src-tauri
-        run: cargo fmt -- --check
+        run: cargo fmt --all -- --check
 
       - name: Install system dependencies
         if: steps.scope.outputs.rust == 'true'
@@ -77,6 +77,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: nextest
+
+      - name: Run pure core library unit tests (pony-speak-core)
+        if: steps.scope.outputs.rust == 'true'
+        working-directory: src-tauri
+        run: cargo test --locked -p pony-speak-core
 
       - name: Run Rust unit & integration tests (nextest, default GPL-3.0 build with tinyasr)
         if: steps.scope.outputs.rust == 'true'
