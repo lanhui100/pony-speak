@@ -52,7 +52,9 @@ fn main() {
     pony_speak_app_lib::portable::init();
 
     let cli_args = CliArgs::parse();
-    match pony_speak_app_lib::run(cli_args) {
+    let console_log_spec = std::env::var("RUST_LOG").ok();
+    let config = pony_speak_app_lib::PonySpeakConfig::from_standalone(cli_args, console_log_spec);
+    match pony_speak_app_lib::run_with_config(config) {
         Ok(0) => {}
         Ok(code) => std::process::exit(code),
         Err(err) => {

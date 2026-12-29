@@ -5323,6 +5323,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tinyasr",
  "tokio",
+ "tokio-util",
  "tract-onnx",
  "transcribe-cpp",
  "uuid",

@@ -7,9 +7,13 @@ pub mod audio_toolkit;
 mod autostart;
 mod catalog;
 mod chinese_script;
+#[cfg(feature = "standalone")]
 pub mod cli;
+#[cfg(not(feature = "standalone"))]
+pub(crate) mod cli;
 mod clipboard;
 mod commands;
+pub mod config;
 pub mod context;
 pub mod engine_supervisor;
 pub mod error;
@@ -25,7 +29,10 @@ mod notices;
 pub mod observability;
 mod overlay;
 mod paste_tx;
+#[cfg(feature = "standalone")]
 pub mod portable;
+#[cfg(not(feature = "standalone"))]
+pub(crate) mod portable;
 #[cfg(target_os = "linux")]
 mod primary_selection;
 mod secure_input;
@@ -40,20 +47,26 @@ mod tray_i18n;
 pub mod turn_detection;
 mod utils;
 pub mod voiceprint;
+#[cfg(feature = "standalone")]
 pub mod webkit_renderer;
+#[cfg(not(feature = "standalone"))]
+pub(crate) mod webkit_renderer;
 
 pub use cli::CliArgs;
+pub use config::PonySpeakConfig;
 pub use error::PonySpeakError;
 pub use memory::init_allocator;
 #[cfg(debug_assertions)]
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
+pub use tokio_util::sync::CancellationToken;
 #[cfg(target_os = "linux")]
 pub use utils::apply_pony_speak_gdk_backend;
 pub use utils::env_flag_enabled;
 #[cfg(target_os = "linux")]
 pub use utils::{disable_gamescope_wsi_layer, gamescope_wsi_disabled_by_pony_speak};
 
+#[cfg(feature = "standalone")]
 use env_filter::Builder as EnvFilterBuilder;
 use managers::audio::AudioRecordingManager;
 use managers::history::HistoryManager;
@@ -96,21 +109,22 @@ fn level_filter_from_u8(value: u8) -> log::LevelFilter {
     }
 }
 
-fn build_console_filter() -> env_filter::Filter {
+#[cfg(feature = "standalone")]
+fn build_console_filter(spec: Option<&str>) -> env_filter::Filter {
     let mut builder = EnvFilterBuilder::new();
 
-    match std::env::var("RUST_LOG") {
-        Ok(spec) if !spec.trim().is_empty() => {
-            if let Err(err) = builder.try_parse(&spec) {
+    match spec.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(spec) => {
+            if let Err(err) = builder.try_parse(spec) {
                 log::warn!(
-                    "Ignoring invalid RUST_LOG value '{}': {}. Falling back to info-level console logging",
+                    "Ignoring invalid console log filter '{}': {}. Falling back to info-level console logging",
                     spec,
                     err
                 );
                 builder.filter_level(log::LevelFilter::Info);
             }
         }
-        _ => {
+        None => {
             builder.filter_level(log::LevelFilter::Info);
         }
     }
@@ -201,7 +215,11 @@ fn should_force_show_permissions_window(app: &AppHandle) -> bool {
     false
 }
 
-fn initialize_core_logic(app_handle: &AppHandle) -> Result<(), PonySpeakError> {
+fn initialize_core_logic(
+    app_handle: &AppHandle,
+    enable_signal_handlers: bool,
+    enable_autostart: bool,
+) -> Result<(), PonySpeakError> {
     // Note: Enigo (keyboard/mouse simulation) is NOT initialized here.
     // The frontend is responsible for calling the `initialize_enigo` command
     // after onboarding completes. This avoids triggering permission dialogs
@@ -247,8 +265,12 @@ fn initialize_core_logic(app_handle: &AppHandle) -> Result<(), PonySpeakError> {
     // Set up signal handlers for toggling transcription. On Linux, SIGUSR1 is
     // deliberately not handled — it belongs to WebKitGTK's garbage collector
     // (#1660) — see signal_handle.rs.
-    #[cfg(unix)]
-    signal_handle::setup_signal_handler(app_handle.clone());
+    #[cfg(all(unix, feature = "standalone"))]
+    if enable_signal_handlers {
+        signal_handle::setup_signal_handler(app_handle.clone());
+    }
+    #[cfg(not(all(unix, feature = "standalone")))]
+    let _ = enable_signal_handlers;
 
     // The macOS activation policy for a start-hidden launch is applied before
     // the event loop runs (see `apply_startup_activation_policy`), not here:
@@ -408,11 +430,13 @@ fn initialize_core_logic(app_handle: &AppHandle) -> Result<(), PonySpeakError> {
     }
 
     // Apply the autostart preference (SMAppService login item on macOS 13+,
-    // tauri-plugin-autostart elsewhere)
-    autostart::apply_autostart(
-        app_handle,
-        settings::get_settings(app_handle).autostart_enabled,
-    );
+    // tauri-plugin-autostart elsewhere) when enabled by host config.
+    if enable_autostart {
+        autostart::apply_autostart(
+            app_handle,
+            settings::get_settings(app_handle).autostart_enabled,
+        );
+    }
 
     // Create the recording overlay window (hidden by default)
     utils::create_recording_overlay(app_handle);
@@ -683,13 +707,27 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     0
 }
 
+/// Backward-compatible standalone entrypoint that builds a default standalone
+/// [`PonySpeakConfig`] from parsed CLI arguments.
 pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
+    run_with_config(PonySpeakConfig::from_standalone(cli_args, None))
+}
+
+/// Primary integrable library entrypoint driven by explicit [`PonySpeakConfig`].
+pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
+    let cli_args = config.cli_args;
+    let enable_global_logging = config.enable_global_logging;
+    let enable_single_instance = config.enable_single_instance;
+    let enable_signal_handlers = config.enable_signal_handlers;
+    let enable_autostart = config.enable_autostart;
+    let shutdown_token = config.shutdown;
     let headless_exit_code = Arc::new(std::sync::Mutex::new(None::<i32>));
     let headless_exit_code_for_setup = headless_exit_code.clone();
 
-    // Parse console logging directives from RUST_LOG, falling back to info-level logging
-    // when the variable is unset
-    let console_filter = build_console_filter();
+    #[cfg(feature = "standalone")]
+    let console_filter = build_console_filter(config.console_log_spec.as_deref());
+    #[cfg(not(feature = "standalone"))]
+    let _ = &config.console_log_spec;
 
     let specta_builder = Builder::<tauri::Wry>::new()
         .commands(collect_commands![
@@ -879,27 +917,31 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default()
         .device_event_filter(tauri::DeviceEventFilter::Always)
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(
+        .plugin(tauri_plugin_dialog::init());
+
+    if enable_global_logging {
+        let console_target = Target::new(if headless_mode {
+            TargetKind::Stderr
+        } else {
+            TargetKind::Stdout
+        });
+        #[cfg(feature = "standalone")]
+        let console_target = console_target.filter({
+            let console_filter = console_filter.clone();
+            move |metadata| console_filter.enabled(metadata)
+        });
+        #[cfg(not(feature = "standalone"))]
+        let console_target =
+            console_target.filter(|metadata| metadata.level() <= log::LevelFilter::Info);
+
+        builder = builder.plugin(
             LogBuilder::new()
                 .level(log::LevelFilter::Trace) // Set to most verbose level globally
                 .max_file_size(500_000)
                 .rotation_strategy(RotationStrategy::KeepOne)
                 .clear_targets()
                 .targets([
-                    // Console output respects RUST_LOG environment variable. In
-                    // headless mode (--transcribe-file/--list-devices/--list-models)
-                    // stdout carries only the result (JSON or plain), so send console
-                    // logs to stderr instead to keep stdout clean for CI parsing.
-                    Target::new(if headless_mode {
-                        TargetKind::Stderr
-                    } else {
-                        TargetKind::Stdout
-                    })
-                    .filter({
-                        let console_filter = console_filter.clone();
-                        move |metadata| console_filter.enabled(metadata)
-                    }),
+                    console_target,
                     // File logs respect the user's settings (stored in FILE_LOG_LEVEL atomic)
                     Target::new(if let Some(data_dir) = portable::data_dir() {
                         TargetKind::Folder {
@@ -927,6 +969,7 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
                 ])
                 .build(),
         );
+    }
 
     #[cfg(target_os = "macos")]
     {
@@ -938,7 +981,7 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
     // (--transcribe-file/--list-devices/--list-models) a silent no-op whenever the
     // app is already open, so skip it in headless mode and run a standalone
     // instance instead.
-    if !headless_mode {
+    if !headless_mode && enable_single_instance {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|a| a == "--toggle-transcription") {
                 signal_handle::send_transcription_input(app, "transcribe", "CLI");
@@ -960,8 +1003,7 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
         }));
     }
 
-    #[allow(unused_mut)]
-    let mut app = builder
+    builder = builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -971,11 +1013,17 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
         .plugin(tauri_plugin_macos_permissions::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build());
+
+    if enable_autostart {
+        builder = builder.plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec![]),
-        ))
+        ));
+    }
+
+    #[allow(unused_mut)]
+    let mut app = builder
         .manage(cli_args.clone())
         .manage(notices::NoticeStore::default())
         .setup(move |app| {
@@ -1039,8 +1087,8 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
                     if let Ok(mut guard) = exit_slot.lock() {
                         *guard = Some(code);
                     }
-                    // Exit the Tauri event loop cleanly and return the exit code
-                    // through `app.run_return(...)` to the binary entrypoint.
+                    // Exit the Tauri event loop cleanly; `headless_exit_code` preserves
+                    // the non-zero exit code for the binary entrypoint after `run_return`.
                     handle.exit(code);
                 });
                 return Ok(());
@@ -1127,8 +1175,16 @@ pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
             app.manage(context::ContextCollector::new());
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
+            let shutdown_app_handle = app_handle.clone();
+            let shutdown_watch_token = shutdown_token.clone();
+            tauri::async_runtime::spawn(async move {
+                shutdown_watch_token.cancelled().await;
+                log::info!("External shutdown token cancelled; exiting Pony Speak cleanly");
+                shutdown_app_handle.exit(0);
+            });
+
             observability::init(settings.trace_reporting_enabled);
-            initialize_core_logic(&app_handle)?;
+            initialize_core_logic(&app_handle, enable_signal_handlers, enable_autostart)?;
 
             // Secure Input monitor (macOS): detects stuck secure input that
             // silently blocks keyed shortcuts, warns the user, and activates
