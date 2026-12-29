@@ -1,16 +1,16 @@
 use crate::TranscriptionCoordinator;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "standalone"))]
 use log::debug;
 use log::warn;
 use tauri::{AppHandle, Manager};
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "standalone"))]
 use signal_hook::consts::SIGUSR1;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "standalone"))]
 use signal_hook::consts::SIGUSR2;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "standalone"))]
 use signal_hook::iterator::Signals;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "standalone"))]
 use std::thread;
 
 /// Send a transcription input to the coordinator.
@@ -31,14 +31,21 @@ pub fn send_transcription_input(app: &AppHandle, binding_id: &str, source: &str)
 /// threads to suspend them, so handling it caused phantom recordings on every
 /// GC cycle (#1660). Linux users should use `pony-speak --toggle-post-process`
 /// instead.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "standalone"))]
 pub fn setup_signal_handler(app_handle: AppHandle) {
     #[cfg(target_os = "macos")]
-    let mut signals =
-        Signals::new([SIGUSR1, SIGUSR2]).expect("failed to register transcription signal handlers");
+    let signals_res = Signals::new([SIGUSR1, SIGUSR2]);
     #[cfg(not(target_os = "macos"))]
-    let mut signals =
-        Signals::new([SIGUSR2]).expect("failed to register transcription signal handlers");
+    let signals_res = Signals::new([SIGUSR2]);
+
+    let mut signals = match signals_res {
+        Ok(s) => s,
+        Err(err) => {
+            warn!("Failed to register transcription signal handlers: {err}");
+            return;
+        }
+    };
+
     #[cfg(target_os = "macos")]
     debug!("Signal handlers registered (SIGUSR1, SIGUSR2)");
     #[cfg(not(target_os = "macos"))]

@@ -1,4 +1,5 @@
 use super::{VadFrame, VadTailReport, VoiceActivityDetector};
+use crate::audio_toolkit::audio::{NearFieldGate, NearFieldGateConfig};
 use anyhow::Result;
 use std::collections::VecDeque;
 
@@ -12,6 +13,7 @@ struct BufferedFrame {
 
 pub struct SmoothedVad {
     inner_vad: Box<dyn VoiceActivityDetector>,
+    near_field_gate: Option<NearFieldGate>,
     prefill_frames: usize,
     hangover_frames: usize,
     onset_frames: usize,
@@ -33,6 +35,7 @@ impl SmoothedVad {
     ) -> Self {
         Self {
             inner_vad,
+            near_field_gate: None,
             prefill_frames,
             hangover_frames,
             onset_frames,
@@ -63,8 +66,13 @@ impl VoiceActivityDetector for SmoothedVad {
             self.frame_buffer.pop_front();
         }
 
-        // 2. Delegate to the wrapped boolean VAD
-        let is_voice = self.inner_vad.is_voice(frame)?;
+        // 2. Delegate to the wrapped boolean VAD first so recurrent models
+        // (e.g. Silero LSTM) keep continuous state, then apply near-field gating.
+        let raw_voice = self.inner_vad.is_voice(frame)?;
+        let is_voice = match self.near_field_gate.as_mut() {
+            Some(gate) => gate.observe(frame, raw_voice),
+            None => raw_voice,
+        };
         if let Some(last) = self.frame_buffer.back_mut() {
             last.voiced = is_voice;
         }
@@ -127,6 +135,10 @@ impl VoiceActivityDetector for SmoothedVad {
         self.hangover_frames = frames;
     }
 
+    fn set_near_field_gate(&mut self, config: Option<NearFieldGateConfig>) {
+        self.near_field_gate = config.map(NearFieldGate::new);
+    }
+
     /// Trailing run of withheld frames plus smoothing state. Interior
     /// withheld frames (before already-emitted speech) are not counted.
     fn tail_report(&self) -> Option<VadTailReport> {
@@ -155,6 +167,9 @@ impl VoiceActivityDetector for SmoothedVad {
 
     fn reset(&mut self) {
         self.inner_vad.reset();
+        if let Some(gate) = self.near_field_gate.as_mut() {
+            gate.reset();
+        }
         self.frame_buffer.clear();
         self.hangover_counter = 0;
         self.onset_counter = 0;
@@ -233,5 +248,29 @@ mod tests {
         let report = vad.tail_report().unwrap();
         assert_eq!(report.withheld_frames, 2);
         assert_eq!(report.withheld_voiced_frames, 0);
+    }
+
+    #[test]
+    fn near_field_gate_blocks_distant_voice_and_recovers_prefill_on_near_voice() {
+        use crate::audio_toolkit::audio::{NearFieldGateConfig, NearFieldSensitivity};
+
+        // Inner VAD marks every frame as voice, but first 3 frames are distant (0.006),
+        // followed by 2 near-field frames (0.08).
+        let mut vad = smoothed(&[true, true, true, true, true], 2);
+        vad.set_near_field_gate(Some(NearFieldGateConfig::new(
+            NearFieldSensitivity::Balanced,
+            0.08,
+            4,
+        )));
+
+        assert!(!vad.push_frame(&frame(0.006)).unwrap().is_speech());
+        assert!(!vad.push_frame(&frame(0.006)).unwrap().is_speech());
+        assert!(!vad.push_frame(&frame(0.006)).unwrap().is_speech());
+        // First near-field frame starts onset (1/2)
+        assert!(!vad.push_frame(&frame(0.08)).unwrap().is_speech());
+        // Second near-field frame triggers onset (2/2) and flushes prefill + current frame
+        let near = frame(0.08);
+        let out = vad.push_frame(&near).unwrap();
+        assert!(out.is_speech());
     }
 }

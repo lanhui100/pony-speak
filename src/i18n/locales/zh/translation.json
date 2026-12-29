@@ -497,6 +497,30 @@
       "noiseSuppression": {
         "label": "环境降噪",
         "description": "在语音检测与识别前实时抑制风扇、空调、键盘敲击等环境底噪，减少误识别。"
+      },
+      "nearFieldGate": {
+        "label": "近场收音过滤",
+        "description": "根据当前麦克风自适应学习你的近场音量基线，在语音检测和识别后双重拦截远处人声、电视声等远场干扰。",
+        "sensitivity": {
+          "title": "近场过滤灵敏度",
+          "description": "控制过滤远处低音量人声的严格程度。",
+          "options": {
+            "relaxed": "宽松",
+            "balanced": "平衡",
+            "strict": "严格"
+          },
+          "descriptions": {
+            "relaxed": "容错更宽，适合说话声音偏轻或麦克风摆放较远的场景。",
+            "balanced": "推荐日常使用，兼顾自然轻声尾音与远处人声拦截。",
+            "strict": "强力抑制远场干扰，适合开放办公或嘈杂环境中近距离说话。"
+          }
+        },
+        "resetBaseline": {
+          "title": "重置近场音量基线",
+          "description": "清除当前麦克风已学习的近场音量基线，后续说话时将自动重新校准。",
+          "button": "重置基线",
+          "done": "已重置"
+        }
       }
     },
     "advanced": {
