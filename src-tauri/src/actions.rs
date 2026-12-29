@@ -1184,10 +1184,11 @@ async fn post_process_transcription_with_telemetry(
     let use_structured_xml = has_rich_context
         || (context_features_enabled && (effective_app_name.is_some() || scene_hint.is_some()));
 
-    let context_rules = crate::context::budget::build_context_handling_system_rules(
+    let context_rules = crate::context::budget::build_context_handling_system_rules_with_vision(
         settings.context_editor_enabled,
         settings.context_session_memory_enabled,
         settings.context_screen_ocr_enabled && !is_apple_intelligence,
+        settings.context_multimodal_screenshot_enabled && !is_apple_intelligence,
     );
 
     let mut assembled_estimated_tokens = 0usize;

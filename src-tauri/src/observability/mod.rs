@@ -274,6 +274,14 @@ mod tests {
             "missing langfuse.observation.type"
         );
         assert!(
+            text_lossy.contains("pony.llm.screenshot_sent"),
+            "missing pony.llm.screenshot_sent"
+        );
+        assert!(
+            text_lossy.contains("pony.llm.vision_fallback"),
+            "missing pony.llm.vision_fallback"
+        );
+        assert!(
             text_lossy.contains("pony.near_field.enabled"),
             "missing pony.near_field.enabled"
         );
