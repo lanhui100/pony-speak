@@ -47,7 +47,7 @@ const WAVE_TICK_MS = 45;
 const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 220;
 const NOTICE_PILL_CHROME = 44;
-const NOTICE_PILL_MIN_W = 112;
+const NOTICE_PILL_MIN_W = 128;
 const NOTICE_PILL_MAX_W = 252;
 const PREVIEW_MIN_W = 72;
 const PREVIEW_MAX_W = 480;
@@ -73,6 +73,27 @@ const sampleVoiceEnergy = (raw: number[]): number => {
   // Gate low noise floor so silence scrolls cleanly at the light placeholder baseline
   return combined < 0.035 ? 0 : combined;
 };
+
+/**
+ * Shared microphone outline icon rendered inside both the deactivated circle
+ * and the left end of the active recording capsule.
+ */
+const MicIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    className={className}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.9"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+    <line x1="12" y1="19" x2="12" y2="22" />
+  </svg>
+);
 
 /**
  * Tight-fit capsule overlay (`recording_overlay` window).
@@ -294,20 +315,7 @@ const CapsuleOverlay: React.FC = () => {
           onMouseDown={handleDragStart}
           aria-hidden="true"
         >
-          <svg
-            className="sdeact-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-            <line x1="12" y1="19" x2="12" y2="22" />
-          </svg>
+          <MicIcon className="sdeact-icon" />
         </div>
       </div>
     );
@@ -371,6 +379,9 @@ const CapsuleOverlay: React.FC = () => {
           </div>
         ) : (
           <div className="sbase">
+            <MicIcon
+              className={`smic-icon ${working ? "processing" : captureReady ? "ready" : "arming"}`}
+            />
             {renderWaveform(
               working ? "processing" : captureReady ? "ready" : "arming",
             )}

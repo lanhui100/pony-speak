@@ -66,12 +66,19 @@ pub const PREVIEW_WINDOW_LABEL: &str = "recording_preview";
 //
 // On Windows these logical dimensions are multiplied by `scale * text_scale`
 // (see `windows_text_scale_factor`), which WebView2 applies as a document zoom.
-const CAPSULE_PILL_WIDTH: f64 = 112.0;
+const CAPSULE_PILL_WIDTH: f64 = 128.0;
 const CAPSULE_PILL_HEIGHT: f64 = 26.0;
 const CAPSULE_DEACT_SIZE: f64 = 34.0;
 const CAPSULE_NOTICE_DEFAULT_WIDTH: f64 = 196.0;
-const CAPSULE_NOTICE_MIN_WIDTH: f64 = 112.0;
+const CAPSULE_NOTICE_MIN_WIDTH: f64 = 128.0;
 const CAPSULE_NOTICE_MAX_WIDTH: f64 = 252.0;
+
+/// Symmetric transparent outer padding (logical px on each side) added to the
+/// Windows capsule HWND so CSS `border-radius: 9999px` arcs and ambient shadow
+/// render with full anti-aliasing and zero edge clipping at any DPI scale.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+const WINDOWS_CAPSULE_OUTER_PAD: f64 = 14.0;
 
 const PREVIEW_MIN_WIDTH: f64 = 72.0;
 const PREVIEW_MAX_WIDTH: f64 = 480.0;
@@ -900,11 +907,13 @@ pub fn handle_overlay_moved(window: &tauri::Window, pos: PhysicalPosition<i32>) 
 
     if let Some(monitor) = get_monitor_for_point(app_handle, anchor.center_x, anchor.center_y) {
         #[cfg(target_os = "windows")]
+        let (vx, vy, vw, vh) = windows_unpad_capsule_bounds(gx, gy, gw, gh, content_scale);
+        #[cfg(target_os = "windows")]
         let bounds = CapsuleBounds {
-            x: gx,
-            y: gy,
-            width: gw,
-            height: gh,
+            x: vx,
+            y: vy,
+            width: vw,
+            height: vh,
             content_scale,
             monitor_x: monitor.position().x as f64,
             monitor_y: monitor.position().y as f64,
@@ -1085,6 +1094,41 @@ fn windows_text_scale_factor() -> f64 {
         .unwrap_or(1.0)
 }
 
+/// Expands a visible capsule rectangle by `WINDOWS_CAPSULE_OUTER_PAD` on all
+/// four sides for the transparent Windows WebView2 HWND.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+fn windows_pad_capsule_rect(
+    vis_x: i32,
+    vis_y: i32,
+    vis_w: i32,
+    vis_h: i32,
+    content_scale: f64,
+) -> (i32, i32, i32, i32) {
+    let pad = (WINDOWS_CAPSULE_OUTER_PAD * content_scale).round() as i32;
+    (vis_x - pad, vis_y - pad, vis_w + pad * 2, vis_h + pad * 2)
+}
+
+/// Insets a Windows capsule HWND rectangle by `WINDOWS_CAPSULE_OUTER_PAD` on
+/// all four sides to recover the visible capsule bounds for preview anchoring.
+#[cfg(any(test, target_os = "windows"))]
+#[allow(dead_code)]
+fn windows_unpad_capsule_bounds(
+    win_x: f64,
+    win_y: f64,
+    win_w: f64,
+    win_h: f64,
+    content_scale: f64,
+) -> (f64, f64, f64, f64) {
+    let pad = (WINDOWS_CAPSULE_OUTER_PAD * content_scale).round();
+    (
+        win_x + pad,
+        win_y + pad,
+        (win_w - pad * 2.0).max(1.0),
+        (win_h - pad * 2.0).max(1.0),
+    )
+}
+
 /// Overlay rectangle in the destination monitor's physical pixels.
 #[cfg(any(test, target_os = "windows"))]
 #[allow(dead_code)]
@@ -1173,18 +1217,19 @@ fn place_windows_capsule(
         .hwnd()
         .map_err(|error| format!("failed to get capsule window handle: {error}"))?;
 
+    let (win_x, win_y, win_w, win_h) = windows_pad_capsule_rect(x, y, width, height, content_scale);
     let _move_guard = ProgrammaticMoveGuard::new();
     if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
-        *last_pos = Some((x, y));
+        *last_pos = Some((win_x, win_y));
     }
     unsafe {
         SetWindowPos(
             hwnd,
             None,
-            x,
-            y,
-            width,
-            height,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
             SWP_NOACTIVATE | SWP_NOZORDER,
         )
         .map_err(|error| format!("failed to set capsule bounds: {error}"))?;
@@ -1512,7 +1557,28 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
     )
     .title("Recording")
     .resizable(resizable)
-    .inner_size(CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT)
+    .inner_size(
+        {
+            #[cfg(target_os = "windows")]
+            {
+                CAPSULE_PILL_WIDTH + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                CAPSULE_PILL_WIDTH
+            }
+        },
+        {
+            #[cfg(target_os = "windows")]
+            {
+                CAPSULE_PILL_HEIGHT + WINDOWS_CAPSULE_OUTER_PAD * 2.0
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                CAPSULE_PILL_HEIGHT
+            }
+        },
+    )
     .shadow(false)
     .maximizable(false)
     .minimizable(false)
@@ -2419,7 +2485,7 @@ mod tests {
             CAPSULE_PILL_HEIGHT,
             OverlayPosition::TopLeft,
         );
-        assert_eq!((w, h), (168, 39));
+        assert_eq!((w, h), (192, 39));
         assert_eq!(lx, 1920 + (OVERLAY_SIDE_OFFSET * scale).round() as i32);
         assert_eq!(ty, (OVERLAY_TOP_OFFSET * scale).round() as i32);
 
@@ -2432,7 +2498,7 @@ mod tests {
             CAPSULE_PILL_HEIGHT,
             OverlayPosition::Top,
         );
-        assert_eq!(cx, 1920 + (3840 - 168) / 2);
+        assert_eq!(cx, 1920 + (3840 - 192) / 2);
         assert_eq!(ty_center, ty);
 
         let (rx_top, ty_right, _, _) = windows_overlay_bounds(
@@ -2446,7 +2512,7 @@ mod tests {
         );
         assert_eq!(
             rx_top,
-            1920 + 3840 - 168 - (OVERLAY_SIDE_OFFSET * scale).round() as i32
+            1920 + 3840 - 192 - (OVERLAY_SIDE_OFFSET * scale).round() as i32
         );
         assert_eq!(ty_right, ty);
 
@@ -2473,5 +2539,19 @@ mod tests {
         let (r_d, g_d, b_d, a_d) = windows_acrylic_tint(true, true);
         assert!(r_d > 220 && g_d > 220 && b_d > 220);
         assert!(a_d >= 190);
+    }
+
+    #[test]
+    fn windows_capsule_padding_round_trips_visible_bounds_and_center() {
+        let scale = 1.5;
+        let (wx, wy, ww, wh) = windows_pad_capsule_rect(1000, 900, 192, 39, scale);
+        assert_eq!((wx, wy, ww, wh), (979, 879, 234, 81));
+        let (vx, vy, vw, vh) =
+            windows_unpad_capsule_bounds(wx as f64, wy as f64, ww as f64, wh as f64, scale);
+        assert_eq!((vx, vy, vw, vh), (1000.0, 900.0, 192.0, 39.0));
+        assert_eq!(
+            custom_anchor_from_bounds(wx as f64, wy as f64, ww as f64, wh as f64),
+            custom_anchor_from_bounds(vx, vy, vw, vh)
+        );
     }
 }
