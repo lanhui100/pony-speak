@@ -38,7 +38,9 @@ pub use gate::{
 pub use profile::{
     validate_enrollment_audio, EnrollmentQuality, VoiceprintProfile, RECOMMENDED_ENROLLMENT_SAMPLES,
 };
-pub use stream_gate::{ApplyScoreAction, PreStreamCheckJob, PreviewGateState, StreamGateSession};
+pub use stream_gate::{
+    ApplyScoreAction, PreStreamCheckJob, PreStreamCheckStage, PreviewGateState, StreamGateSession,
+};
 
 const MODEL_SUBDIR: &str = "models/voiceprint";
 const PROFILE_FILENAME: &str = "voiceprint_profile.json";
@@ -518,27 +520,33 @@ impl VoiceprintManager {
     /// session starts. Immediately opens the gate if voiceprint is disabled,
     /// out of scope, unready, or within the 4.5s confirmed speaker-lock window.
     pub fn begin_stream_gate(&self, settings: &AppSettings, worker_id: u64, is_hands_free: bool) {
+        let (has_profile_samples, enrolled_rms) = {
+            let guard = self.profile.read().unwrap_or_else(|e| e.into_inner());
+            match guard.as_ref() {
+                Some(p) => (!p.samples.is_empty(), p.effective_near_field_rms()),
+                None => (false, None),
+            }
+        };
         let should_gate = settings.voiceprint_enabled
             && (settings.voiceprint_scope != VoiceprintScope::HandsFreeOnly || is_hands_free)
             && self.is_model_downloaded()
-            && self
-                .profile
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .is_some_and(|p| !p.samples.is_empty())
+            && has_profile_samples
             && !self
                 .lock_state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .is_locked(Instant::now());
 
+        let near_field_baseline_rms = settings.near_field_gate_enabled.then(|| {
+            crate::settings::resolve_near_field_baseline_with_voiceprint(settings, enrolled_rms)
+        });
         let mut gate = self.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
-        gate.begin(
+        gate.begin_with_baseline(
             should_gate,
             worker_id,
             settings.voiceprint_sensitivity,
             is_hands_free,
+            near_field_baseline_rms,
         );
         self.stream_gate_pending
             .store(should_gate, Ordering::Release);
@@ -622,8 +630,23 @@ impl VoiceprintManager {
                 Ok(score) if score.is_finite() => {
                     let infer_ms = started.elapsed().as_millis();
                     let next_or_cancel = {
+                        let energy_ratio_db = if job.stage == PreStreamCheckStage::Stage1 {
+                            job.near_field_baseline_rms.and_then(|base| {
+                                let stats = crate::audio_toolkit::CaptureRmsStats::from_pcm(
+                                    &job.pcm, 512, base,
+                                );
+                                stats.energy_ratio_db()
+                            })
+                        } else {
+                            None
+                        };
                         let mut gate = vp.stream_gate.lock().unwrap_or_else(|e| e.into_inner());
-                        let action = gate.apply_score(job.session_id, job.stage, score);
+                        let action = gate.apply_score_with_energy(
+                            job.session_id,
+                            job.stage,
+                            score,
+                            energy_ratio_db,
+                        );
                         let still_pending = matches!(
                             action,
                             ApplyScoreAction::WaitForStage2 | ApplyScoreAction::RunStage2Now(_)

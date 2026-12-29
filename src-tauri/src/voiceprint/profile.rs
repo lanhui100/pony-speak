@@ -51,6 +51,10 @@ pub struct VoiceprintProfile {
     pub samples: Vec<VoiceprintSample>,
     pub centroid: Vec<f32>,
     pub updated_at: i64,
+    /// Optional HPF-aligned near-field RMS calibration captured from enrollment takes.
+    /// Defaults to `None` when loading older v1 profile JSON files.
+    #[serde(default)]
+    pub near_field_median_rms: Option<f32>,
 }
 
 /// Compute RMS and clipping ratio on 16 kHz mono float32 PCM.
@@ -103,6 +107,14 @@ pub fn validate_enrollment_audio(pcm_16k: &[f32]) -> Result<EnrollmentQuality> {
 impl VoiceprintProfile {
     /// Return the median finite positive RMS across enrolled samples, used to
     /// bootstrap the near-field gate baseline before per-device EMA converges.
+    /// Returns the stored near-field calibration RMS if valid, falling back to
+    /// the live median of enrolled sample RMS values for legacy v1 profiles.
+    pub fn effective_near_field_rms(&self) -> Option<f32> {
+        self.near_field_median_rms
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or_else(|| self.median_sample_rms())
+    }
+
     pub fn median_sample_rms(&self) -> Option<f32> {
         let mut values: Vec<f32> = self
             .samples
@@ -142,6 +154,8 @@ impl VoiceprintProfile {
             samples: vec![sample],
             centroid: normalized,
             updated_at: now,
+            near_field_median_rms: (quality.rms.is_finite() && quality.rms > 0.0)
+                .then_some(quality.rms),
         })
     }
 
@@ -196,6 +210,7 @@ impl VoiceprintProfile {
         let mut sum: Vec<f32> = sum_f64.into_iter().map(|v| v as f32).collect();
         l2_normalize_in_place(&mut sum)?;
         self.centroid = sum;
+        self.near_field_median_rms = self.median_sample_rms();
         Ok(())
     }
 
@@ -237,6 +252,12 @@ impl VoiceprintProfile {
         }
         let centroid_norm_sq: f64 = self.centroid.iter().map(|&v| (v as f64) * (v as f64)).sum();
         if centroid_norm_sq <= 1e-12 {
+            return false;
+        }
+        if self
+            .near_field_median_rms
+            .is_some_and(|v| !v.is_finite() || v <= 0.0)
+        {
             return false;
         }
         for sample in &self.samples {
@@ -407,6 +428,7 @@ mod tests {
             samples: Vec::new(),
             centroid: vec![1.0, 0.0],
             updated_at: 0,
+            near_field_median_rms: None,
         };
         assert!(profile.median_sample_rms().is_none());
 
@@ -424,5 +446,33 @@ mod tests {
         profile.samples.push(mk(0.08));
         // Valid sorted: [0.04, 0.06, 0.08, 0.09] -> median 0.07
         assert!((profile.median_sample_rms().unwrap() - 0.07).abs() < 1e-6);
+    }
+
+    #[test]
+    fn legacy_v1_profile_json_without_near_field_field_deserializes_cleanly() {
+        let legacy_json = format!(
+            r#"{{
+                "version": 1,
+                "model_id": "{VOICEPRINT_MODEL_ID}",
+                "embedding_dim": 2,
+                "samples": [{{
+                    "id": "s1",
+                    "embedding": [1.0, 0.0],
+                    "duration_ms": 2000,
+                    "rms": 0.075,
+                    "created_at": 1700000000
+                }}],
+                "centroid": [1.0, 0.0],
+                "updated_at": 1700000000
+            }}"#
+        );
+        let parsed: VoiceprintProfile = serde_json::from_str(&legacy_json).unwrap();
+        assert!(parsed.near_field_median_rms.is_none());
+        assert!(parsed.is_valid());
+        assert!((parsed.effective_near_field_rms().unwrap() - 0.075).abs() < 1e-6);
+
+        let mut invalid = parsed.clone();
+        invalid.near_field_median_rms = Some(-0.05);
+        assert!(!invalid.is_valid());
     }
 }

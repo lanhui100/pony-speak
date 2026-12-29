@@ -321,11 +321,18 @@ impl CaptureSink {
                 );
             }
         }
+        let nf_telemetry = if self.policy != VadPolicy::Disabled {
+            self.vad.detector.near_field_telemetry().unwrap_or_default()
+        } else {
+            crate::audio_toolkit::audio::NearFieldGateTelemetry::default()
+        };
         let rms_stats = CaptureRmsStats {
             speech_p75_rms: compute_p75_rms(&self.speech_frame_rms),
             max_frame_rms: self.max_speech_rms,
             active_speech_frames: self.speech_frame_rms.len(),
             baseline_rms: self.near_field_baseline_rms,
+            rejected_voiced_frames: nf_telemetry.rejected_voiced_frames,
+            mean_acoustic_penalty_db: nf_telemetry.mean_acoustic_penalty_db,
         };
         CapturedAudio {
             samples: self.samples,

@@ -1,5 +1,5 @@
 use super::{VadFrame, VadTailReport, VoiceActivityDetector};
-use crate::audio_toolkit::audio::{NearFieldGate, NearFieldGateConfig};
+use crate::audio_toolkit::audio::{NearFieldGate, NearFieldGateConfig, NearFieldGateTelemetry};
 use anyhow::Result;
 use std::collections::VecDeque;
 
@@ -137,6 +137,10 @@ impl VoiceActivityDetector for SmoothedVad {
 
     fn set_near_field_gate(&mut self, config: Option<NearFieldGateConfig>) {
         self.near_field_gate = config.map(NearFieldGate::new);
+    }
+
+    fn near_field_telemetry(&self) -> Option<NearFieldGateTelemetry> {
+        self.near_field_gate.as_ref().map(NearFieldGate::telemetry)
     }
 
     /// Trailing run of withheld frames plus smoothing state. Interior

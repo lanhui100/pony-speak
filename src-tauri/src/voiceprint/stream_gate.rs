@@ -29,6 +29,10 @@ const STAGE1_GRAY_MARGIN: f32 = 0.15;
 const STAGE1_MIN_GRAY_FLOOR: f32 = 0.25;
 /// Small tolerance below `high_threshold` at Stage 2 (2.0s vs 3.0s post-stop).
 const STAGE2_HANDS_FREE_MARGIN: f32 = 0.05;
+/// Far-field energy attenuation threshold (dB below personal baseline) at which a
+/// Stage 1 gray-zone voiceprint score (`< low_threshold`) is fast-rejected instead
+/// of burning 2.0 s of speculative streaming ASR on distant background chatter.
+pub const STAGE1_FAR_FIELD_FAST_REJECT_DB: f32 = -10.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewGateState {
@@ -70,6 +74,23 @@ pub fn decide_stage(
     sensitivity: VoiceprintSensitivity,
     is_hands_free: bool,
 ) -> StageDecision {
+    decide_stage_with_energy(stage, score, sensitivity, is_hands_free, None)
+}
+
+/// Stage 3 (L3) energy-fused pre-stream decision.
+///
+/// When `energy_ratio_db` is available (dB relative to the speaker's personal
+/// near-field baseline), a Stage 1 gray-zone score below `low_threshold` that is
+/// simultaneously far-field attenuated (`<= STAGE1_FAR_FIELD_FAST_REJECT_DB`)
+/// fast-rejects at 0.7 s instead of holding speculative ASR open until 2.0 s.
+/// Scores at or above `low_threshold` are never fast-rejected by energy alone.
+pub fn decide_stage_with_energy(
+    stage: PreStreamCheckStage,
+    score: f32,
+    sensitivity: VoiceprintSensitivity,
+    is_hands_free: bool,
+    energy_ratio_db: Option<f32>,
+) -> StageDecision {
     if !score.is_finite() {
         return StageDecision::Approve;
     }
@@ -82,6 +103,13 @@ pub fn decide_stage(
             if score >= approve_threshold {
                 StageDecision::Approve
             } else if score < gray_floor {
+                StageDecision::Reject
+            } else if strict_hf
+                && score < low
+                && energy_ratio_db
+                    .filter(|db| db.is_finite())
+                    .is_some_and(|db| db <= STAGE1_FAR_FIELD_FAST_REJECT_DB)
+            {
                 StageDecision::Reject
             } else {
                 StageDecision::ContinueToStage2
@@ -110,6 +138,7 @@ pub struct PreStreamCheckJob {
     pub stage: PreStreamCheckStage,
     pub sensitivity: VoiceprintSensitivity,
     pub is_hands_free: bool,
+    pub near_field_baseline_rms: Option<f32>,
     pub pcm: Vec<f32>,
 }
 
@@ -136,6 +165,7 @@ pub struct StreamGateSession {
     pub stage: PreStreamStage,
     pub sensitivity: VoiceprintSensitivity,
     pub is_hands_free: bool,
+    pub near_field_baseline_rms: Option<f32>,
     pcm_buf: Vec<f32>,
     pending_text: Option<(String, String)>,
 }
@@ -149,6 +179,7 @@ impl Default for StreamGateSession {
             stage: PreStreamStage::Done,
             sensitivity: VoiceprintSensitivity::Balanced,
             is_hands_free: false,
+            near_field_baseline_rms: None,
             pcm_buf: Vec::new(),
             pending_text: None,
         }
@@ -165,10 +196,23 @@ impl StreamGateSession {
         sensitivity: VoiceprintSensitivity,
         is_hands_free: bool,
     ) {
+        self.begin_with_baseline(gate_active, worker_id, sensitivity, is_hands_free, None);
+    }
+
+    pub fn begin_with_baseline(
+        &mut self,
+        gate_active: bool,
+        worker_id: u64,
+        sensitivity: VoiceprintSensitivity,
+        is_hands_free: bool,
+        near_field_baseline_rms: Option<f32>,
+    ) {
         self.session_id = self.session_id.wrapping_add(1);
         self.worker_id = worker_id;
         self.sensitivity = sensitivity;
         self.is_hands_free = is_hands_free;
+        self.near_field_baseline_rms =
+            near_field_baseline_rms.filter(|v| v.is_finite() && *v > 0.0);
         self.pcm_buf.clear();
         self.pending_text = None;
         if gate_active {
@@ -252,6 +296,7 @@ impl StreamGateSession {
                     stage: PreStreamCheckStage::Stage1,
                     sensitivity: self.sensitivity,
                     is_hands_free: self.is_hands_free,
+                    near_field_baseline_rms: self.near_field_baseline_rms,
                     pcm: self.pcm_buf.clone(),
                 })
             }
@@ -263,6 +308,7 @@ impl StreamGateSession {
                     stage: PreStreamCheckStage::Stage2,
                     sensitivity: self.sensitivity,
                     is_hands_free: self.is_hands_free,
+                    near_field_baseline_rms: self.near_field_baseline_rms,
                     pcm: self.pcm_buf.clone(),
                 })
             }
@@ -277,10 +323,28 @@ impl StreamGateSession {
         stage: PreStreamCheckStage,
         score: f32,
     ) -> ApplyScoreAction {
+        self.apply_score_with_energy(session_id, stage, score, None)
+    }
+
+    /// Apply a completed background verification score together with an optional
+    /// near-field energy ratio (in dB vs personal baseline) for L3 fusion.
+    pub fn apply_score_with_energy(
+        &mut self,
+        session_id: u64,
+        stage: PreStreamCheckStage,
+        score: f32,
+        energy_ratio_db: Option<f32>,
+    ) -> ApplyScoreAction {
         if self.session_id != session_id || self.state != PreviewGateState::Pending {
             return ApplyScoreAction::Ignore;
         }
-        match decide_stage(stage, score, self.sensitivity, self.is_hands_free) {
+        match decide_stage_with_energy(
+            stage,
+            score,
+            self.sensitivity,
+            self.is_hands_free,
+            energy_ratio_db,
+        ) {
             StageDecision::Approve => {
                 self.state = PreviewGateState::Open;
                 self.stage = PreStreamStage::Done;
@@ -296,6 +360,7 @@ impl StreamGateSession {
                         stage: PreStreamCheckStage::Stage2,
                         sensitivity: self.sensitivity,
                         is_hands_free: self.is_hands_free,
+                        near_field_baseline_rms: self.near_field_baseline_rms,
                         pcm: self.pcm_buf.clone(),
                     })
                 } else {
@@ -437,5 +502,101 @@ mod tests {
             ),
             StageDecision::Approve
         );
+    }
+
+    #[test]
+    fn stage1_gray_zone_fast_rejects_when_strongly_far_field_attenuated() {
+        // Balanced: low = 0.48, gray_floor = 0.33.
+        // Score 0.40 is in the gray zone below low_threshold:
+        // - Without energy cue -> ContinueToStage2
+        // - With -11 dB far-field energy -> fast Reject at Stage 1
+        // - Score 0.50 (>= low_threshold) with -12 dB -> still ContinueToStage2 (protects soft near-field user)
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage1,
+                0.40,
+                VoiceprintSensitivity::Balanced,
+                true,
+                None
+            ),
+            StageDecision::ContinueToStage2
+        );
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage1,
+                0.40,
+                VoiceprintSensitivity::Balanced,
+                true,
+                Some(-11.0)
+            ),
+            StageDecision::Reject
+        );
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage1,
+                0.50,
+                VoiceprintSensitivity::Balanced,
+                true,
+                Some(-12.0)
+            ),
+            StageDecision::ContinueToStage2
+        );
+    }
+
+    #[test]
+    fn stage1_energy_fusion_respects_ptt_relaxed_stage2_and_non_finite_values() {
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage1,
+                0.40,
+                VoiceprintSensitivity::Balanced,
+                false,
+                Some(-12.0)
+            ),
+            StageDecision::ContinueToStage2
+        );
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage1,
+                0.35,
+                VoiceprintSensitivity::Relaxed,
+                true,
+                Some(-12.0)
+            ),
+            StageDecision::ContinueToStage2
+        );
+        for bad in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+            assert_eq!(
+                decide_stage_with_energy(
+                    PreStreamCheckStage::Stage1,
+                    0.40,
+                    VoiceprintSensitivity::Balanced,
+                    true,
+                    Some(bad)
+                ),
+                StageDecision::ContinueToStage2
+            );
+        }
+        assert_eq!(
+            decide_stage_with_energy(
+                PreStreamCheckStage::Stage1,
+                0.40,
+                VoiceprintSensitivity::Balanced,
+                true,
+                Some(STAGE1_FAR_FIELD_FAST_REJECT_DB)
+            ),
+            StageDecision::Reject
+        );
+        let mut session = StreamGateSession::default();
+        session.begin_with_baseline(true, 99, VoiceprintSensitivity::Balanced, true, Some(0.08));
+        let job = session
+            .push_audio(&vec![0.02_f32; PRE_STREAM_STAGE1_SAMPLES])
+            .expect("Stage 1 job");
+        assert_eq!(job.near_field_baseline_rms, Some(0.08));
+        assert!(matches!(
+            session.apply_score_with_energy(job.session_id, job.stage, 0.40, Some(-11.0)),
+            ApplyScoreAction::Rejected { worker_id: 99 }
+        ));
+        assert_eq!(session.state, PreviewGateState::Rejected);
     }
 }

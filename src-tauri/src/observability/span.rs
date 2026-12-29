@@ -83,6 +83,14 @@ pub const ATTR_VOICEPRINT_LOCKED_WINDOW: &str = "pony.voiceprint.locked_window";
 pub const ATTR_VOICEPRINT_SEGMENTS_KEPT: &str = "pony.voiceprint.segments_kept";
 pub const ATTR_VOICEPRINT_SEGMENTS_DROPPED: &str = "pony.voiceprint.segments_dropped";
 
+// Near-field isolation telemetry attributes (strictly outside `gen_ai.usage.*`).
+pub const ATTR_NEAR_FIELD_ENABLED: &str = "pony.near_field.enabled";
+pub const ATTR_NEAR_FIELD_BASELINE_RMS: &str = "pony.near_field.baseline_rms";
+pub const ATTR_NEAR_FIELD_ENERGY_RATIO_DB: &str = "pony.near_field.energy_ratio_db";
+pub const ATTR_NEAR_FIELD_REJECTED_FRAMES: &str = "pony.near_field.rejected_frames";
+pub const ATTR_NEAR_FIELD_ACOUSTIC_PENALTY_DB: &str = "pony.near_field.acoustic_penalty_db";
+pub const ATTR_NEAR_FIELD_REJECTION_REASON: &str = "pony.near_field.rejection_reason";
+
 pub const ATTR_LLM_MODE: &str = "pony.llm.mode";
 pub const ATTR_LLM_ENDPOINT_SANITIZED: &str = "pony.llm.endpoint";
 pub const ATTR_LLM_ACTIVE_APP_CATEGORY: &str = "pony.llm.active_app_category";
@@ -249,6 +257,17 @@ pub struct VoiceprintMetrics {
     pub segments_dropped: i64,
 }
 
+/// Privacy-safe near-field isolation metrics recorded on the root `dictation` trace.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NearFieldMetrics {
+    pub enabled: bool,
+    pub baseline_rms: f64,
+    pub energy_ratio_db: Option<f64>,
+    pub rejected_frames: i64,
+    pub acoustic_penalty_db: f64,
+    pub rejection_reason: Option<&'static str>,
+}
+
 /// Root trace guard for one dictation session (`dictation`).
 /// Holds `None` when trace reporting is disabled (zero allocation).
 pub struct DictationTrace {
@@ -316,6 +335,35 @@ impl DictationTrace {
         if let Some(cx) = &self.cx {
             cx.span()
                 .set_attribute(KeyValue::new(ATTR_DICTATION_UTTERANCE_COUNT, count));
+        }
+    }
+
+    pub fn record_near_field(&self, metrics: &NearFieldMetrics) {
+        if let Some(cx) = &self.cx {
+            let span = cx.span();
+            span.set_attribute(KeyValue::new(ATTR_NEAR_FIELD_ENABLED, metrics.enabled));
+            if metrics.baseline_rms.is_finite() {
+                span.set_attribute(KeyValue::new(
+                    ATTR_NEAR_FIELD_BASELINE_RMS,
+                    metrics.baseline_rms,
+                ));
+            }
+            if let Some(ratio_db) = metrics.energy_ratio_db.filter(|v| v.is_finite()) {
+                span.set_attribute(KeyValue::new(ATTR_NEAR_FIELD_ENERGY_RATIO_DB, ratio_db));
+            }
+            span.set_attribute(KeyValue::new(
+                ATTR_NEAR_FIELD_REJECTED_FRAMES,
+                metrics.rejected_frames,
+            ));
+            if metrics.acoustic_penalty_db.is_finite() {
+                span.set_attribute(KeyValue::new(
+                    ATTR_NEAR_FIELD_ACOUSTIC_PENALTY_DB,
+                    metrics.acoustic_penalty_db,
+                ));
+            }
+            if let Some(reason) = metrics.rejection_reason {
+                span.set_attribute(KeyValue::new(ATTR_NEAR_FIELD_REJECTION_REASON, reason));
+            }
         }
     }
 

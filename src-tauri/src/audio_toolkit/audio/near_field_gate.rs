@@ -533,7 +533,16 @@ impl AcousticNearFieldAnalyzer {
     }
 }
 
-/// Summary of RMS energy observed during a completed recording session.
+/// Per-session near-field gate telemetry snapshot for observability.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NearFieldGateTelemetry {
+    /// Total voiced frames rejected by the near-field gate during this session.
+    pub rejected_voiced_frames: usize,
+    /// Mean L2 acoustic penalty (in dB) observed across voiced frames in this session.
+    pub mean_acoustic_penalty_db: f32,
+}
+
+/// Summary of RMS energy and near-field gate telemetry observed during a completed recording session.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureRmsStats {
     /// 75th-percentile RMS of active speech frames, if enough frames were captured.
@@ -544,6 +553,10 @@ pub struct CaptureRmsStats {
     pub active_speech_frames: usize,
     /// Personal near-field baseline RMS active during this recording.
     pub baseline_rms: f32,
+    /// Voiced frames dropped by the real-time near-field gate during capture.
+    pub rejected_voiced_frames: usize,
+    /// Mean L2 acoustic penalty (dB) observed across voiced frames during capture.
+    pub mean_acoustic_penalty_db: f32,
 }
 
 impl Default for CaptureRmsStats {
@@ -553,6 +566,8 @@ impl Default for CaptureRmsStats {
             max_frame_rms: 0.0,
             active_speech_frames: 0,
             baseline_rms: DEFAULT_NEAR_FIELD_BASELINE_RMS,
+            rejected_voiced_frames: 0,
+            mean_acoustic_penalty_db: 0.0,
         }
     }
 }
@@ -596,6 +611,8 @@ impl CaptureRmsStats {
             max_frame_rms: max_rms,
             active_speech_frames: frame_rms.len(),
             baseline_rms: sanitize_baseline(baseline_rms),
+            rejected_voiced_frames: 0,
+            mean_acoustic_penalty_db: 0.0,
         }
     }
 }
@@ -658,6 +675,8 @@ pub struct NearFieldGate {
     acoustic: AcousticNearFieldAnalyzer,
     last_acoustic_cue: AcousticCue,
     rejected_voiced_frames: usize,
+    acoustic_penalty_sum_db: f64,
+    acoustic_voiced_frames: usize,
 }
 
 impl NearFieldGate {
@@ -692,6 +711,8 @@ impl NearFieldGate {
             acoustic: AcousticNearFieldAnalyzer::new(sanitized.frame_samples),
             last_acoustic_cue: AcousticCue::default(),
             rejected_voiced_frames: 0,
+            acoustic_penalty_sum_db: 0.0,
+            acoustic_voiced_frames: 0,
         }
     }
 
@@ -704,6 +725,22 @@ impl NearFieldGate {
         self.acoustic.reset();
         self.last_acoustic_cue = AcousticCue::default();
         self.rejected_voiced_frames = 0;
+        self.acoustic_penalty_sum_db = 0.0;
+        self.acoustic_voiced_frames = 0;
+    }
+
+    /// Per-session near-field gate telemetry snapshot (monotonic until `reset()`).
+    pub fn telemetry(&self) -> NearFieldGateTelemetry {
+        let raw_mean = if self.acoustic_voiced_frames > 0 {
+            (self.acoustic_penalty_sum_db / self.acoustic_voiced_frames as f64) as f32
+        } else {
+            0.0
+        };
+        let mean_acoustic_penalty_db = if raw_mean.is_finite() { raw_mean } else { 0.0 };
+        NearFieldGateTelemetry {
+            rejected_voiced_frames: self.rejected_voiced_frames,
+            mean_acoustic_penalty_db,
+        }
     }
 
     pub fn last_acoustic_cue(&self) -> AcousticCue {
@@ -801,6 +838,10 @@ impl NearFieldGate {
         // and apply a bounded dB adjustment to `open_threshold`.
         let cue = self.acoustic.analyze_buffered(rms, peak);
         self.last_acoustic_cue = cue;
+        if cue.penalty_db.is_finite() {
+            self.acoustic_penalty_sum_db += cue.penalty_db as f64;
+            self.acoustic_voiced_frames += 1;
+        }
 
         let base_open_th = self.open_threshold();
         let (_, _, _, min_open_rms, _) = self.config.sensitivity.params();
@@ -867,6 +908,17 @@ pub enum PostAsrRejectionReason {
     FarFieldWithLowConfidence,
     /// Short far-field fragment likely leaked from background TV or office speech.
     FarFieldShortFragment,
+}
+
+impl PostAsrRejectionReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SevereFarFieldEnergy => "severe_far_field_energy",
+            Self::FarFieldWithBorderlineVoiceprint => "far_field_borderline_voiceprint",
+            Self::FarFieldWithLowConfidence => "far_field_low_confidence",
+            Self::FarFieldShortFragment => "far_field_short_fragment",
+        }
+    }
 }
 
 /// Inputs for post-ASR joint far-field rejection.
@@ -1058,6 +1110,7 @@ mod tests {
             max_frame_rms: 0.03,
             active_speech_frames: 20,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         let db = stats.energy_ratio_db().unwrap();
         // 20 * log10(0.02 / 0.08) = -12.04 dB
@@ -1097,6 +1150,7 @@ mod tests {
             max_frame_rms: 0.014,
             active_speech_frames: 25,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         let reason = evaluate_post_asr_near_field(PostAsrNearFieldInput {
             enabled: true,
@@ -1119,6 +1173,7 @@ mod tests {
             max_frame_rms: 0.028,
             active_speech_frames: 20,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         let reason = evaluate_post_asr_near_field(PostAsrNearFieldInput {
             enabled: true,
@@ -1143,6 +1198,7 @@ mod tests {
             max_frame_rms: 0.026,
             active_speech_frames: 18,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         let reason = evaluate_post_asr_near_field(PostAsrNearFieldInput {
             enabled: true,
@@ -1167,6 +1223,7 @@ mod tests {
             max_frame_rms: 0.025,
             active_speech_frames: 12,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         let reason = evaluate_post_asr_near_field(PostAsrNearFieldInput {
             enabled: true,
@@ -1189,6 +1246,7 @@ mod tests {
             max_frame_rms: 0.09,
             active_speech_frames: 20,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         assert_eq!(
             evaluate_post_asr_near_field(PostAsrNearFieldInput {
@@ -1210,6 +1268,7 @@ mod tests {
             max_frame_rms: 0.007,
             active_speech_frames: 30,
             baseline_rms: 0.08,
+            ..Default::default()
         };
         assert_eq!(
             evaluate_post_asr_near_field(PostAsrNearFieldInput {
@@ -1574,5 +1633,26 @@ mod tests {
         let relaxed_cfg = NearFieldGateConfig::new(NearFieldSensitivity::Relaxed, 0.08, 512);
         let mut near_relaxed = NearFieldGate::new(relaxed_cfg);
         assert!(near_relaxed.observe(&tone_frame(300.0, 0.014, 512, 0), true));
+    }
+
+    #[test]
+    fn near_field_gate_telemetry_tracks_rejected_frames_and_mean_penalty_and_resets() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, 512);
+        let mut gate = NearFieldGate::new(cfg);
+        assert_eq!(gate.telemetry().rejected_voiced_frames, 0);
+        assert_eq!(gate.telemetry().mean_acoustic_penalty_db, 0.0);
+
+        for k in 0..4 {
+            let diffuse = diffuse_noise_frame(0.023, 512, 0x7777_0001u32.wrapping_add(k * 53));
+            assert!(!gate.observe(&diffuse, true));
+        }
+        let t = gate.telemetry();
+        assert_eq!(t.rejected_voiced_frames, 4);
+        assert!(t.mean_acoustic_penalty_db > 0.5 && t.mean_acoustic_penalty_db.is_finite());
+
+        gate.reset();
+        let t_reset = gate.telemetry();
+        assert_eq!(t_reset.rejected_voiced_frames, 0);
+        assert_eq!(t_reset.mean_acoustic_penalty_db, 0.0);
     }
 }
