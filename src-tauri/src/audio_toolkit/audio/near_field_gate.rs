@@ -9,6 +9,9 @@
 //! - Once near-field speech opens, a lower hold threshold plus hangover tail
 //!   preserves soft consonants and trailing syllables without clipping.
 
+use std::sync::Arc;
+
+use rustfft::{num_complex::Complex32, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -238,6 +241,298 @@ impl HighPassFilter2ndOrder {
     }
 }
 
+/// Minimum frame length required for FFT-based acoustic near/far-field analysis.
+const MIN_ACOUSTIC_ANALYSIS_SAMPLES: usize = 64;
+/// Speech core lower frequency bound (Hz) for spectral flatness analysis.
+const ACOUSTIC_BAND_MIN_HZ: f32 = 150.0;
+/// Speech core upper frequency bound (Hz) for spectral flatness analysis.
+const ACOUSTIC_BAND_MAX_HZ: f32 = 3_500.0;
+/// Maximum threshold relaxation (dB) for crisp, harmonic near-field speech.
+pub const MAX_NEAR_FIELD_BONUS_DB: f32 = -1.5;
+/// Maximum threshold penalty (dB) for diffuse/reverberant far-field speech.
+pub const MAX_FAR_FIELD_PENALTY_DB: f32 = 3.0;
+
+/// Instantaneous acoustic cues computed for one voiced frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AcousticCue {
+    /// Spectral flatness (Wiener entropy) in [0.0, 1.0] across 150-3500 Hz.
+    /// Lower values indicate crisp harmonic near-field speech; higher values
+    /// indicate diffuse/reverberant or noisy far-field audio.
+    pub spectral_flatness: f32,
+    /// Peak-to-RMS crest factor (linear ratio >= 1.0) on the filtered frame.
+    pub crest_factor: f32,
+    /// Bounded open-threshold adjustment in dB (`[MAX_NEAR_FIELD_BONUS_DB, MAX_FAR_FIELD_PENALTY_DB]`).
+    pub penalty_db: f32,
+}
+
+impl Default for AcousticCue {
+    fn default() -> Self {
+        Self {
+            spectral_flatness: 0.25,
+            crest_factor: 2.5,
+            penalty_db: 0.0,
+        }
+    }
+}
+
+/// Zero-allocation per-frame acoustic near/far-field analyzer.
+///
+/// Uses `rustfft` (already in the dependency tree) with a pre-allocated scratch
+/// buffer to measure speech-band spectral flatness (150-3500 Hz), high-frequency
+/// fricative ratio (2500-6500 Hz), and temporal crest factor on HPF-filtered
+/// frames, turning diffuse reverberation cues into a bounded dB penalty on
+/// `open_threshold` while protecting unvoiced near-field consonant onsets.
+#[derive(Clone)]
+pub struct AcousticNearFieldAnalyzer {
+    fft: Arc<dyn Fft<f32>>,
+    fft_len: usize,
+    hann_window: Vec<f32>,
+    fft_buf: Vec<Complex32>,
+    fft_scratch: Vec<Complex32>,
+    filtered_buf: Vec<f32>,
+    bin_start: usize,
+    bin_end: usize,
+    hf_bin_start: usize,
+    hf_bin_end: usize,
+    smoothed_penalty_db: f32,
+    has_observed: bool,
+}
+
+impl std::fmt::Debug for AcousticNearFieldAnalyzer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AcousticNearFieldAnalyzer")
+            .field("fft_len", &self.fft_len)
+            .field("bin_start", &self.bin_start)
+            .field("bin_end", &self.bin_end)
+            .field("hf_bin_start", &self.hf_bin_start)
+            .field("hf_bin_end", &self.hf_bin_end)
+            .field("smoothed_penalty_db", &self.smoothed_penalty_db)
+            .finish()
+    }
+}
+
+impl AcousticNearFieldAnalyzer {
+    pub fn new(frame_samples: usize) -> Self {
+        let fft_len = frame_samples
+            .next_power_of_two()
+            .clamp(MIN_ACOUSTIC_ANALYSIS_SAMPLES, 1024);
+        let window_len = frame_samples.clamp(MIN_ACOUSTIC_ANALYSIS_SAMPLES, fft_len);
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(fft_len);
+        let scratch_len = fft.get_inplace_scratch_len();
+
+        // Precompute periodic Hann window for the expected frame length so
+        // non-power-of-two frames (e.g. 480 samples) taper cleanly to zero
+        // without step-discontinuity spectral leakage before zero-padding.
+        let hann_window: Vec<f32> = (0..window_len)
+            .map(|i| {
+                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / window_len as f32).cos())
+            })
+            .collect();
+
+        let sr = constants::WHISPER_SAMPLE_RATE as f32;
+        let half = fft_len / 2;
+        let bin_start = ((ACOUSTIC_BAND_MIN_HZ * fft_len as f32) / sr)
+            .floor()
+            .max(1.0) as usize;
+        let bin_end = (((ACOUSTIC_BAND_MAX_HZ * fft_len as f32) / sr).ceil() as usize)
+            .clamp(bin_start + 1, half);
+        let hf_bin_start = ((2_500.0 * fft_len as f32) / sr)
+            .floor()
+            .max(bin_start as f32) as usize;
+        let hf_bin_end =
+            (((6_500.0 * fft_len as f32) / sr).ceil() as usize).clamp(hf_bin_start + 1, half);
+
+        Self {
+            fft,
+            fft_len,
+            hann_window,
+            fft_buf: vec![Complex32::new(0.0, 0.0); fft_len],
+            fft_scratch: vec![Complex32::new(0.0, 0.0); scratch_len],
+            filtered_buf: Vec::with_capacity(fft_len),
+            bin_start,
+            bin_end,
+            hf_bin_start,
+            hf_bin_end,
+            smoothed_penalty_db: 0.0,
+            has_observed: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.smoothed_penalty_db = 0.0;
+        self.has_observed = false;
+    }
+
+    /// Analyze a slice of already HPF-filtered speech-band samples and return
+    /// its acoustic cue plus bounded threshold adjustment in dB.
+    pub fn analyze_filtered(&mut self, filtered: &[f32]) -> AcousticCue {
+        if filtered.len() < MIN_ACOUSTIC_ANALYSIS_SAMPLES {
+            return AcousticCue::default();
+        }
+
+        let mut sum_sq = 0.0_f64;
+        let mut peak = 0.0_f32;
+        for &s in filtered {
+            let v = if s.is_finite() { s } else { 0.0 };
+            let abs_v = v.abs();
+            if abs_v > peak {
+                peak = abs_v;
+            }
+            sum_sq += (v as f64) * (v as f64);
+        }
+        let rms = (sum_sq / filtered.len() as f64).sqrt() as f32;
+        if rms <= 1e-6 || !rms.is_finite() {
+            return AcousticCue::default();
+        }
+
+        let copy_len = filtered.len().min(self.fft_len);
+        self.load_windowed_fft_buf(&filtered[..copy_len]);
+        self.compute_cue_from_fft(rms, peak)
+    }
+
+    /// Zero-allocation internal path used by `NearFieldGate::observe`, reading
+    /// directly from `self.filtered_buf` using pre-computed `(rms, peak)`.
+    fn analyze_buffered(&mut self, rms: f32, peak: f32) -> AcousticCue {
+        if self.filtered_buf.len() < MIN_ACOUSTIC_ANALYSIS_SAMPLES
+            || rms <= 1e-6
+            || !rms.is_finite()
+        {
+            return AcousticCue::default();
+        }
+
+        let copy_len = self.filtered_buf.len().min(self.fft_len);
+        let use_precomputed = copy_len == self.hann_window.len();
+        for i in 0..copy_len {
+            let v = self.filtered_buf[i];
+            let w = if use_precomputed {
+                self.hann_window[i]
+            } else {
+                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / copy_len as f32).cos())
+            };
+            self.fft_buf[i] = Complex32::new(v * w, 0.0);
+        }
+        for i in copy_len..self.fft_len {
+            self.fft_buf[i] = Complex32::new(0.0, 0.0);
+        }
+        self.compute_cue_from_fft(rms, peak)
+    }
+
+    fn load_windowed_fft_buf(&mut self, samples: &[f32]) {
+        let copy_len = samples.len().min(self.fft_len);
+        let use_precomputed = copy_len == self.hann_window.len();
+        for i in 0..copy_len {
+            let v = if samples[i].is_finite() {
+                samples[i]
+            } else {
+                0.0
+            };
+            let w = if use_precomputed {
+                self.hann_window[i]
+            } else {
+                0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / copy_len as f32).cos())
+            };
+            self.fft_buf[i] = Complex32::new(v * w, 0.0);
+        }
+        for i in copy_len..self.fft_len {
+            self.fft_buf[i] = Complex32::new(0.0, 0.0);
+        }
+    }
+
+    fn compute_cue_from_fft(&mut self, rms: f32, peak: f32) -> AcousticCue {
+        let crest_factor = (peak / rms).clamp(1.0, 12.0);
+        self.fft
+            .process_with_scratch(&mut self.fft_buf, &mut self.fft_scratch);
+
+        // Spectral flatness (geometric mean / arithmetic mean of power spectrum) in 150-3500 Hz
+        const EPS: f64 = 1e-12;
+        let count = (self.bin_end - self.bin_start) as f64;
+        let mut log_sum = 0.0_f64;
+        let mut lin_sum = 0.0_f64;
+        for bin in &self.fft_buf[self.bin_start..self.bin_end] {
+            let power = (bin.re as f64) * (bin.re as f64) + (bin.im as f64) * (bin.im as f64) + EPS;
+            log_sum += power.ln();
+            lin_sum += power;
+        }
+        let geo_mean = (log_sum / count).exp();
+        let arith_mean = lin_sum / count;
+        let spectral_flatness = if arith_mean > EPS {
+            (geo_mean / arith_mean).clamp(0.0, 1.0) as f32
+        } else {
+            0.5
+        };
+
+        // High-frequency energy ratio (2500-6500 Hz vs 150-6500 Hz) to distinguish
+        // crisp near-field unvoiced fricatives/sibilants ("s", "sh", "f", "ch") from
+        // low-pass-attenuated distant room reverberation.
+        let mut hf_power = 0.0_f64;
+        for bin in &self.fft_buf[self.hf_bin_start..self.hf_bin_end] {
+            hf_power += (bin.re as f64) * (bin.re as f64) + (bin.im as f64) * (bin.im as f64);
+        }
+        let mut total_power = lin_sum;
+        if self.hf_bin_end > self.bin_end {
+            for bin in &self.fft_buf[self.bin_end..self.hf_bin_end] {
+                total_power +=
+                    (bin.re as f64) * (bin.re as f64) + (bin.im as f64) * (bin.im as f64);
+            }
+        }
+        let hf_ratio = if total_power > EPS {
+            (hf_power / total_power).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+
+        // Map (spectral_flatness, crest_factor) -> raw penalty in [-1.5 dB, +3.0 dB].
+        let mut sfm_penalty = if spectral_flatness < 0.15 {
+            ((spectral_flatness / 0.15) - 1.0) * MAX_NEAR_FIELD_BONUS_DB.abs()
+        } else if spectral_flatness > 0.35 {
+            ((spectral_flatness - 0.35) / 0.40).clamp(0.0, 1.0) * 2.4
+        } else {
+            0.0
+        };
+
+        let mut crest_penalty = if spectral_flatness > 0.30 && crest_factor < 2.2 {
+            ((2.2 - crest_factor) / 0.8).clamp(0.0, 1.0) * 0.6
+        } else {
+            0.0
+        };
+
+        // Protect unvoiced near-field fricative/sibilant onsets (> 2.5 kHz dominant)
+        // from being over-penalized as diffuse far-field speech.
+        if sfm_penalty > 0.0 && hf_ratio > 0.72 {
+            let fricative_scale = ((0.85 - hf_ratio) / 0.13).clamp(0.0, 1.0);
+            sfm_penalty *= fricative_scale;
+            crest_penalty *= fricative_scale;
+        }
+
+        let raw_penalty_db =
+            (sfm_penalty + crest_penalty).clamp(MAX_NEAR_FIELD_BONUS_DB, MAX_FAR_FIELD_PENALTY_DB);
+
+        // Initialize immediately on the first voiced frame after silence, then use
+        // asymmetric EMA smoothing: faster release toward near-field vowels (0.50)
+        // and moderate attack toward far-field penalties (0.35).
+        if !self.has_observed {
+            self.smoothed_penalty_db = raw_penalty_db;
+            self.has_observed = true;
+        } else {
+            let alpha = if raw_penalty_db < self.smoothed_penalty_db {
+                0.50
+            } else {
+                0.35
+            };
+            self.smoothed_penalty_db = (self.smoothed_penalty_db * (1.0 - alpha)
+                + raw_penalty_db * alpha)
+                .clamp(MAX_NEAR_FIELD_BONUS_DB, MAX_FAR_FIELD_PENALTY_DB);
+        }
+
+        AcousticCue {
+            spectral_flatness,
+            crest_factor,
+            penalty_db: self.smoothed_penalty_db,
+        }
+    }
+}
+
 /// Summary of RMS energy observed during a completed recording session.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureRmsStats {
@@ -360,6 +655,9 @@ pub struct NearFieldGate {
     noise_floor_alpha_down: f32,
     noise_floor_rms: f32,
     hpf: HighPassFilter2ndOrder,
+    acoustic: AcousticNearFieldAnalyzer,
+    last_acoustic_cue: AcousticCue,
+    rejected_voiced_frames: usize,
 }
 
 impl NearFieldGate {
@@ -391,6 +689,9 @@ impl NearFieldGate {
             noise_floor_alpha_down,
             noise_floor_rms: INITIAL_NOISE_FLOOR_RMS,
             hpf: HighPassFilter2ndOrder::speech_default(),
+            acoustic: AcousticNearFieldAnalyzer::new(sanitized.frame_samples),
+            last_acoustic_cue: AcousticCue::default(),
+            rejected_voiced_frames: 0,
         }
     }
 
@@ -400,6 +701,19 @@ impl NearFieldGate {
         self.frames_since_open_crossing = 0;
         self.noise_floor_rms = INITIAL_NOISE_FLOOR_RMS;
         self.hpf.reset();
+        self.acoustic.reset();
+        self.last_acoustic_cue = AcousticCue::default();
+        self.rejected_voiced_frames = 0;
+    }
+
+    pub fn last_acoustic_cue(&self) -> AcousticCue {
+        self.last_acoustic_cue
+    }
+
+    /// Monotonic per-session count of voiced frames rejected by the near-field
+    /// gate (reset when `NearFieldGate::reset` is called between recordings).
+    pub fn rejected_voiced_frames(&self) -> usize {
+        self.rejected_voiced_frames
     }
 
     pub fn is_open(&self) -> bool {
@@ -432,7 +746,37 @@ impl NearFieldGate {
     /// Returns `true` only when the frame is both voiced (`vad_is_voice`) and
     /// passes the near-field hysteresis gate.
     pub fn observe(&mut self, frame: &[f32], vad_is_voice: bool) -> bool {
-        let rms = self.hpf.frame_rms(frame);
+        // Filter once: only populate `filtered_buf` (capped at `fft_len`) on
+        // voiced frames so non-speech frames avoid unnecessary writes and
+        // oversized frames never reallocate.
+        let mut sum_sq = 0.0_f64;
+        let mut peak = 0.0_f32;
+        if vad_is_voice {
+            self.acoustic.filtered_buf.clear();
+            let cap = self.acoustic.fft_len;
+            for &raw in frame {
+                let y = self.hpf.process_sample(raw);
+                sum_sq += y * y;
+                let y_f32 = y as f32;
+                let abs_y = y_f32.abs();
+                if abs_y > peak {
+                    peak = abs_y;
+                }
+                if self.acoustic.filtered_buf.len() < cap {
+                    self.acoustic.filtered_buf.push(y_f32);
+                }
+            }
+        } else {
+            for &raw in frame {
+                let y = self.hpf.process_sample(raw);
+                sum_sq += y * y;
+            }
+        }
+        let rms = if frame.is_empty() {
+            0.0
+        } else {
+            (sum_sq / frame.len() as f64).sqrt() as f32
+        };
 
         if !vad_is_voice {
             self.update_noise_floor(rms);
@@ -441,12 +785,29 @@ impl NearFieldGate {
                     self.hangover_remaining -= 1;
                 } else {
                     self.is_open = false;
+                    self.acoustic.reset();
+                    self.last_acoustic_cue = AcousticCue::default();
                 }
+            } else {
+                // Clear stale acoustic penalty from prior utterances or rejected
+                // far-field bursts once silence resumes.
+                self.acoustic.reset();
+                self.last_acoustic_cue = AcousticCue::default();
             }
             return false;
         }
 
-        let open_th = self.open_threshold();
+        // Stage 2 (L2): compute acoustic near/far-field cues on voiced frames
+        // and apply a bounded dB adjustment to `open_threshold`.
+        let cue = self.acoustic.analyze_buffered(rms, peak);
+        self.last_acoustic_cue = cue;
+
+        let base_open_th = self.open_threshold();
+        let (_, _, _, min_open_rms, _) = self.config.sensitivity.params();
+        let ceiling = self.config.baseline_rms * MAX_OPEN_THRESHOLD_RATIO;
+        let floor = min_open_rms.min(ceiling);
+        let penalty_mult = (cue.penalty_db * (std::f32::consts::LN_10 / 20.0)).exp();
+        let open_th = (base_open_th * penalty_mult).clamp(floor, ceiling);
         let hold_th = self.hold_threshold();
 
         if self.is_open {
@@ -466,6 +827,7 @@ impl NearFieldGate {
             } else {
                 self.is_open = false;
                 self.frames_since_open_crossing = 0;
+                self.rejected_voiced_frames += 1;
                 false
             }
         } else if rms >= open_th {
@@ -474,6 +836,7 @@ impl NearFieldGate {
             self.hangover_remaining = self.hangover_frames;
             true
         } else {
+            self.rejected_voiced_frames += 1;
             false
         }
     }
@@ -989,5 +1352,227 @@ mod tests {
             );
         }
         assert!(!gate.is_open());
+    }
+
+    fn diffuse_noise_frame(rms: f32, len: usize, seed_init: u32) -> Vec<f32> {
+        let mut seed = seed_init;
+        let raw: Vec<f32> = (0..len)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                ((seed >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0
+            })
+            .collect();
+        let cur_rms = safe_frame_rms(&raw).max(1e-6);
+        raw.into_iter().map(|v| v * (rms / cur_rms)).collect()
+    }
+
+    #[test]
+    fn acoustic_analyzer_rewards_harmonic_near_field_and_penalizes_diffuse_far_field() {
+        let mut analyzer = AcousticNearFieldAnalyzer::new(512);
+
+        // Harmonic near-field vowel (300 Hz + 600 Hz + 900 Hz)
+        let harmonic: Vec<f32> = (0..512)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                0.05 * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+                    + 0.03 * (2.0 * std::f32::consts::PI * 600.0 * t).sin()
+                    + 0.02 * (2.0 * std::f32::consts::PI * 900.0 * t).sin()
+            })
+            .collect();
+        let mut cue_near = AcousticCue::default();
+        for _ in 0..8 {
+            cue_near = analyzer.analyze_filtered(&harmonic);
+        }
+        assert!(
+            cue_near.spectral_flatness < 0.15,
+            "harmonic speech should have low spectral flatness, got {}",
+            cue_near.spectral_flatness
+        );
+        assert!(
+            cue_near.penalty_db < 0.0 && cue_near.penalty_db >= MAX_NEAR_FIELD_BONUS_DB,
+            "harmonic near-field should receive bounded negative penalty, got {}",
+            cue_near.penalty_db
+        );
+
+        // Diffuse broadband/reverberant far-field signal
+        analyzer.reset();
+        let mut cue_far = AcousticCue::default();
+        for k in 0..10 {
+            let diffuse = diffuse_noise_frame(0.05, 512, 0x1020_3040u32.wrapping_add(k * 997));
+            cue_far = analyzer.analyze_filtered(&diffuse);
+        }
+        assert!(
+            cue_far.spectral_flatness > 0.45,
+            "diffuse signal should have high spectral flatness, got {}",
+            cue_far.spectral_flatness
+        );
+        assert!(
+            cue_far.penalty_db > 1.0 && cue_far.penalty_db <= MAX_FAR_FIELD_PENALTY_DB,
+            "diffuse far-field should receive bounded positive penalty, got {}",
+            cue_far.penalty_db
+        );
+    }
+
+    #[test]
+    fn gray_zone_diffuse_far_field_is_rejected_while_equal_rms_harmonic_near_field_opens() {
+        // Baseline 0.08, Balanced base open_threshold = 0.08 * 0.2818 = 0.02254.
+        // At RMS = 0.024 (just above base open_threshold):
+        // - Diffuse/reverberant far-field gets positive penalty -> open_th rises above 0.024 -> stays CLOSED
+        // - Harmonic near-field gets negative bonus -> open_th drops -> OPENS cleanly
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, 512);
+
+        let mut far_gate = NearFieldGate::new(cfg);
+        let mut far_opened = false;
+        for k in 0..12 {
+            let diffuse = diffuse_noise_frame(0.024, 512, 0xABCD_0001u32.wrapping_add(k * 131));
+            if far_gate.observe(&diffuse, true) {
+                far_opened = true;
+            }
+        }
+        assert!(
+            !far_opened,
+            "gray-zone diffuse far-field at 0.024 RMS should be rejected by L2 penalty (last penalty={} dB)",
+            far_gate.last_acoustic_cue().penalty_db
+        );
+        assert!(far_gate.rejected_voiced_frames() > 0);
+
+        let mut near_gate = NearFieldGate::new(cfg);
+        let near = tone_frame(300.0, 0.024, 512, 0);
+        assert!(
+            near_gate.observe(&near, true),
+            "harmonic near-field at equal 0.024 RMS should open cleanly"
+        );
+        assert!(near_gate.is_open());
+    }
+
+    #[test]
+    fn acoustic_analyzer_handles_short_frames_and_nans_safely() {
+        let mut analyzer = AcousticNearFieldAnalyzer::new(4);
+        assert_eq!(
+            analyzer
+                .analyze_filtered(&[0.1, -0.1, 0.1, -0.1])
+                .penalty_db,
+            0.0
+        );
+
+        let mut analyzer512 = AcousticNearFieldAnalyzer::new(512);
+        let mut dirty = tone_frame(300.0, 0.05, 512, 0);
+        dirty[0] = f32::NAN;
+        dirty[100] = f32::INFINITY;
+        let cue = analyzer512.analyze_filtered(&dirty);
+        assert!(cue.spectral_flatness.is_finite());
+        assert!(cue.crest_factor.is_finite());
+        assert!(cue.penalty_db.is_finite());
+    }
+
+    #[test]
+    fn low_baseline_never_panics_across_all_sensitivities() {
+        for sensitivity in [
+            NearFieldSensitivity::Relaxed,
+            NearFieldSensitivity::Balanced,
+            NearFieldSensitivity::Strict,
+        ] {
+            let cfg = NearFieldGateConfig::new(sensitivity, MIN_NEAR_FIELD_BASELINE_RMS, 512);
+            let mut gate = NearFieldGate::new(cfg);
+            let near = tone_frame(300.0, 0.02, 512, 0);
+            let _ = gate.observe(&near, true);
+            let diffuse = diffuse_noise_frame(0.008, 512, 0x5555_1234);
+            let _ = gate.observe(&diffuse, true);
+            assert!(gate.last_acoustic_cue().penalty_db.is_finite());
+        }
+    }
+
+    #[test]
+    fn unvoiced_fricative_onset_does_not_receive_full_far_field_penalty() {
+        let mut analyzer = AcousticNearFieldAnalyzer::new(512);
+        // Simulate a crisp near-field sibilant ("s"/"sh") with high-frequency energy
+        // concentrated in 3500-6000 Hz.
+        let sibilant: Vec<f32> = (0..512)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                let mut acc = 0.0_f32;
+                for k in 0..10 {
+                    let freq = 3_200.0 + (k as f32) * 280.0;
+                    acc += (2.0 * std::f32::consts::PI * freq * t + k as f32).sin();
+                }
+                acc * 0.008
+            })
+            .collect();
+        let cue = analyzer.analyze_filtered(&sibilant);
+        assert!(
+            cue.penalty_db <= 0.5,
+            "near-field high-HF sibilant onset should not be heavily penalized, got {} dB",
+            cue.penalty_db
+        );
+    }
+
+    #[test]
+    fn diffuse_to_harmonic_transition_and_silence_gap_reset() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, 512);
+        let mut gate = NearFieldGate::new(cfg);
+
+        // 1. Rejected diffuse far-field burst builds positive penalty.
+        for k in 0..5 {
+            let diffuse = diffuse_noise_frame(0.023, 512, 0xCAFE_0001u32.wrapping_add(k * 97));
+            assert!(!gate.observe(&diffuse, true));
+        }
+        assert_eq!(gate.rejected_voiced_frames(), 5);
+        assert!(gate.last_acoustic_cue().penalty_db > 0.5);
+
+        // 2. Silence resets stale penalty immediately so next near-field onset is unpenalized.
+        let silence = vec![0.0_f32; 512];
+        assert!(!gate.observe(&silence, false));
+        assert_eq!(gate.last_acoustic_cue().penalty_db, 0.0);
+
+        // 3. Harmonic near-field vowel opens immediately on frame 0 after silence.
+        let near = tone_frame(300.0, 0.024, 512, 0);
+        assert!(gate.observe(&near, true));
+        assert!(gate.last_acoustic_cue().penalty_db < 0.0);
+
+        // 4. Full reset clears rejected_voiced_frames counter as well.
+        gate.reset();
+        assert_eq!(gate.rejected_voiced_frames(), 0);
+        assert_eq!(gate.last_acoustic_cue().penalty_db, 0.0);
+    }
+
+    #[test]
+    fn non_power_of_two_frame_hann_window_avoids_spectral_leakage() {
+        // 30 ms at 16 kHz = 480 samples (non-power-of-two, zero-padded to 512).
+        let mut analyzer = AcousticNearFieldAnalyzer::new(480);
+        let harmonic = tone_frame(400.0, 0.05, 480, 0);
+        let cue = analyzer.analyze_filtered(&harmonic);
+        assert!(
+            cue.spectral_flatness < 0.15,
+            "480-sample harmonic tone should remain low SFM with matched Hann window, got {}",
+            cue.spectral_flatness
+        );
+        assert!(cue.penalty_db < 0.0);
+    }
+
+    #[test]
+    fn relaxed_and_strict_presets_apply_l2_acoustic_cue() {
+        // Strict preset: baseline 0.08 -> base open = 0.08 * 0.3981 = 0.03185.
+        // At 0.033 RMS, diffuse far-field is rejected while harmonic near-field opens.
+        let strict_cfg = NearFieldGateConfig::new(NearFieldSensitivity::Strict, 0.08, 512);
+        let mut far_strict = NearFieldGate::new(strict_cfg);
+        let mut far_opened = false;
+        for k in 0..8 {
+            let diffuse = diffuse_noise_frame(0.033, 512, 0x2222_0001u32.wrapping_add(k * 73));
+            if far_strict.observe(&diffuse, true) {
+                far_opened = true;
+            }
+        }
+        assert!(
+            !far_opened,
+            "Strict + L2 should reject gray-zone diffuse far-field"
+        );
+
+        let mut near_strict = NearFieldGate::new(strict_cfg);
+        assert!(near_strict.observe(&tone_frame(300.0, 0.033, 512, 0), true));
+
+        // Relaxed preset: baseline 0.08 -> base open = 0.08 * 0.1778 = 0.01422.
+        let relaxed_cfg = NearFieldGateConfig::new(NearFieldSensitivity::Relaxed, 0.08, 512);
+        let mut near_relaxed = NearFieldGate::new(relaxed_cfg);
+        assert!(near_relaxed.observe(&tone_frame(300.0, 0.014, 512, 0), true));
     }
 }
