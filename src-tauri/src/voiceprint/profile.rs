@@ -63,15 +63,16 @@ pub fn assess_audio_quality(pcm_16k: &[f32]) -> EnrollmentQuality {
             clipping_ratio: 0.0,
         };
     }
-    let mut sum_sq = 0.0_f64;
     let mut clipped = 0usize;
     for &s in pcm_16k {
-        sum_sq += (s as f64) * (s as f64);
-        if s.abs() >= 0.99 {
+        if s.is_finite() && s.abs() >= 0.99 {
             clipped += 1;
         }
     }
-    let rms = (sum_sq / pcm_16k.len() as f64).sqrt() as f32;
+    // Use the same 85 Hz speech-band HPF as NearFieldGate so enrollment RMS
+    // and runtime near-field energy share an identical scale.
+    let mut hpf = crate::audio_toolkit::audio::HighPassFilter2ndOrder::speech_default();
+    let rms = hpf.frame_rms(pcm_16k);
     let clipping_ratio = clipped as f32 / pcm_16k.len() as f32;
     EnrollmentQuality {
         duration_ms,
@@ -100,6 +101,27 @@ pub fn validate_enrollment_audio(pcm_16k: &[f32]) -> Result<EnrollmentQuality> {
 }
 
 impl VoiceprintProfile {
+    /// Return the median finite positive RMS across enrolled samples, used to
+    /// bootstrap the near-field gate baseline before per-device EMA converges.
+    pub fn median_sample_rms(&self) -> Option<f32> {
+        let mut values: Vec<f32> = self
+            .samples
+            .iter()
+            .map(|s| s.rms)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .collect();
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(|a, b| a.total_cmp(b));
+        let mid = values.len() / 2;
+        if values.len() % 2 == 1 {
+            Some(values[mid])
+        } else {
+            Some((values[mid - 1] + values[mid]) * 0.5)
+        }
+    }
+
     /// Create a brand-new profile from its first L2-normalized embedding.
     pub fn from_first_sample(embedding: Vec<f32>, quality: &EnrollmentQuality) -> Result<Self> {
         let mut normalized = embedding;
@@ -289,7 +311,17 @@ mod tests {
         let silent = vec![0.0001_f32; 24_000];
         assert!(validate_enrollment_audio(&silent).is_err());
 
-        let good = vec![0.05_f32; 24_000];
+        // Pure DC offset must be rejected by the 85 Hz HPF.
+        let dc_only = vec![0.05_f32; 24_000];
+        assert!(validate_enrollment_audio(&dc_only).is_err());
+
+        let good: Vec<f32> = (0..24_000)
+            .map(|i| {
+                0.05_f32
+                    * std::f32::consts::SQRT_2
+                    * (2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin()
+            })
+            .collect();
         let q = validate_enrollment_audio(&good).unwrap();
         assert_eq!(q.duration_ms, 1500);
         assert!(q.rms >= MIN_ENROLLMENT_RMS);
@@ -364,5 +396,33 @@ mod tests {
         assert!(VoiceprintProfile::load(&path).unwrap().is_none());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn median_sample_rms_computes_odd_even_and_ignores_invalid() {
+        let mut profile = VoiceprintProfile {
+            version: PROFILE_SCHEMA_VERSION,
+            model_id: VOICEPRINT_MODEL_ID.to_string(),
+            embedding_dim: 2,
+            samples: Vec::new(),
+            centroid: vec![1.0, 0.0],
+            updated_at: 0,
+        };
+        assert!(profile.median_sample_rms().is_none());
+
+        let mk = |rms: f32| VoiceprintSample {
+            id: "s".to_string(),
+            embedding: vec![1.0, 0.0],
+            duration_ms: 1500,
+            rms,
+            created_at: 0,
+        };
+        profile.samples = vec![mk(0.09), mk(0.04), mk(0.06), mk(f32::NAN), mk(0.0)];
+        // Valid sorted: [0.04, 0.06, 0.09] -> median 0.06
+        assert!((profile.median_sample_rms().unwrap() - 0.06).abs() < 1e-6);
+
+        profile.samples.push(mk(0.08));
+        // Valid sorted: [0.04, 0.06, 0.08, 0.09] -> median 0.07
+        assert!((profile.median_sample_rms().unwrap() - 0.07).abs() < 1e-6);
     }
 }

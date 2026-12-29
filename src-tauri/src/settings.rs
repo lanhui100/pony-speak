@@ -685,14 +685,33 @@ pub fn near_field_device_key(selected_microphone: Option<&str>) -> String {
         .to_string()
 }
 
-pub fn resolve_near_field_baseline(settings: &AppSettings) -> f32 {
+/// Resolve the active device's near-field RMS baseline with precedence:
+/// 1. Device-specific learned EMA baseline in `near_field_rms_baselines`
+/// 2. Enrolled voiceprint profile median sample RMS (capped conservatively to
+///    avoid cross-microphone lockout before per-device EMA converges)
+/// 3. `DEFAULT_NEAR_FIELD_BASELINE_RMS`
+pub fn resolve_near_field_baseline_with_voiceprint(
+    settings: &AppSettings,
+    voiceprint_median_rms: Option<f32>,
+) -> f32 {
     let key = near_field_device_key(settings.selected_microphone.as_deref());
-    settings
+    if let Some(learned) = settings
         .near_field_rms_baselines
         .get(&key)
         .copied()
         .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(DEFAULT_NEAR_FIELD_BASELINE_RMS)
+    {
+        return crate::audio_toolkit::audio::sanitize_baseline(learned);
+    }
+    if let Some(vp_rms) = voiceprint_median_rms.filter(|v| {
+        v.is_finite()
+            && *v >= crate::audio_toolkit::audio::near_field_gate::MIN_NEAR_FIELD_BASELINE_RMS
+            && *v <= crate::audio_toolkit::audio::near_field_gate::MAX_NEAR_FIELD_BASELINE_RMS
+    }) {
+        return vp_rms
+            .min(crate::audio_toolkit::audio::near_field_gate::MAX_VOICEPRINT_BOOTSTRAP_RMS);
+    }
+    DEFAULT_NEAR_FIELD_BASELINE_RMS
 }
 
 pub fn update_near_field_baseline(
@@ -2587,5 +2606,56 @@ mod tests {
         assert!(settings.post_process_provider("dashscope").is_some());
         assert!(settings.post_process_provider("deepseek").is_some());
         assert!(settings.post_process_provider("siliconflow").is_some());
+    }
+
+    #[test]
+    fn near_field_baseline_precedence_prefers_device_ema_then_voiceprint_then_default() {
+        let mut settings = get_default_settings();
+        settings.selected_microphone = Some("Desk Mic".to_string());
+
+        // 1. Neither learned nor voiceprint -> default
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, None)
+                - DEFAULT_NEAR_FIELD_BASELINE_RMS)
+                .abs()
+                < 1e-6
+        );
+
+        // 2. Voiceprint median RMS bootstraps before device EMA exists
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, Some(0.092)) - 0.092).abs()
+                < 1e-6
+        );
+
+        // Out-of-bounds or NaN voiceprint RMS falls back to default
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, Some(0.002))
+                - DEFAULT_NEAR_FIELD_BASELINE_RMS)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, Some(f32::NAN))
+                - DEFAULT_NEAR_FIELD_BASELINE_RMS)
+                .abs()
+                < 1e-6
+        );
+
+        // Hot voiceprint RMS is conservatively capped to avoid cross-mic lockout
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, Some(0.25))
+                - crate::audio_toolkit::audio::near_field_gate::MAX_VOICEPRINT_BOOTSTRAP_RMS)
+                .abs()
+                < 1e-6
+        );
+
+        // 3. Learned per-device EMA overrides voiceprint bootstrap
+        settings
+            .near_field_rms_baselines
+            .insert("Desk Mic".to_string(), 0.11);
+        assert!(
+            (resolve_near_field_baseline_with_voiceprint(&settings, Some(0.092)) - 0.11).abs()
+                < 1e-6
+        );
     }
 }

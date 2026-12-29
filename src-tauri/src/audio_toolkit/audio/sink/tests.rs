@@ -321,16 +321,76 @@ fn near_field_gate_in_sink_blocks_distant_and_records_near_rms_stats() {
 
     // Distant speech (RMS = 0.006, inner VAD marks as voice since sample[0] != 0)
     for _ in 0..4 {
-        sink.process_chunk(chunk(&[0.006; FRAME], FRAME));
+        sink.process_chunk(chunk(&[0.006, -0.006, 0.006, -0.006], FRAME));
     }
     assert!(fed.lock().unwrap().is_empty());
 
     // Near-field speech (RMS = 0.08) — enough frames for p75 stats
     for _ in 0..16 {
-        sink.process_chunk(chunk(&[0.08; FRAME], FRAME));
+        sink.process_chunk(chunk(&[0.08, -0.08, 0.08, -0.08], FRAME));
     }
     let captured = sink.finish();
     assert!(!captured.samples.is_empty());
     assert!(captured.rms_stats.active_speech_frames > 0);
     assert!(captured.rms_stats.speech_p75_rms.unwrap() > 0.05);
+}
+
+#[test]
+fn disabled_vad_hpf_rejects_dc_from_rms_stats_and_records_speech_tone() {
+    let vad = ScriptedVad {
+        frame_samples: 512,
+        ..Default::default()
+    };
+    let on_audio: AudioFrameCallback = Arc::new(|_: &[f32]| {});
+    let on_levels: LevelCallback = Arc::new(|_| {});
+    let (ready_tx, _ready) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(vad), 2, 4),
+        VadPolicy::Disabled,
+        false,
+        None,
+        None,
+        on_levels,
+        on_audio,
+        ready_tx,
+    );
+
+    // Pure DC offset of 0.30 must not register as active speech in rms_stats.
+    let dc = vec![0.30f32; 512];
+    for _ in 0..16 {
+        sink.process_chunk(chunk(&dc, 512));
+    }
+    let captured_dc = sink.finish();
+    assert_eq!(captured_dc.rms_stats.active_speech_frames, 0);
+    assert!(captured_dc.rms_stats.speech_p75_rms.is_none());
+
+    // 300 Hz speech-band tone at RMS 0.06 registers cleanly in rms_stats.
+    let vad2 = ScriptedVad {
+        frame_samples: 512,
+        ..Default::default()
+    };
+    let (ready_tx2, _ready2) = mpsc::channel();
+    let mut sink2 = CaptureSink::new(
+        CaptureVad::new(Box::new(vad2), 2, 4),
+        VadPolicy::Disabled,
+        false,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_: &[f32]| {}),
+        ready_tx2,
+    );
+    let amp = 0.06f32 * std::f32::consts::SQRT_2;
+    for frame_idx in 0..16 {
+        let frame: Vec<f32> = (0..512)
+            .map(|i| {
+                let t = (frame_idx * 512 + i) as f32 / 16_000.0;
+                amp * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+            })
+            .collect();
+        sink2.process_chunk(chunk(&frame, 512));
+    }
+    let captured_speech = sink2.finish();
+    assert_eq!(captured_speech.rms_stats.active_speech_frames, 16);
+    assert!(captured_speech.rms_stats.speech_p75_rms.unwrap() > 0.05);
 }

@@ -1219,7 +1219,14 @@ impl AudioRecordingManager {
                 current_settings.selected_microphone.as_deref(),
             );
             let near_field_config = current_settings.near_field_gate_enabled.then(|| {
-                let baseline_rms = crate::settings::resolve_near_field_baseline(&current_settings);
+                let vp_median_rms = self
+                    .app_handle
+                    .try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
+                    .and_then(|vp| vp.median_enrolled_rms());
+                let baseline_rms = crate::settings::resolve_near_field_baseline_with_voiceprint(
+                    &current_settings,
+                    vp_median_rms,
+                );
                 NearFieldGateConfig::new(
                     current_settings.near_field_gate_sensitivity,
                     baseline_rms,

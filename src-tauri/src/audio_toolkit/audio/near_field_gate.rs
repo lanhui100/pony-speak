@@ -38,6 +38,13 @@ pub const NEAR_FIELD_HANGOVER_MS: u64 = 320;
 /// Minimum number of active speech frames before computing a P75 RMS summary
 /// (~320 ms at 32 ms/frame).
 pub const MIN_STATS_ACTIVE_FRAMES: usize = 10;
+/// Cap per-recording RMS samples (~64 s at 32 ms/frame) so long recordings
+/// never accumulate unbounded statistics vectors.
+pub const MAX_RMS_STAT_FRAMES: usize = 2_000;
+/// Conservative upper cap when bootstrapping a device's near-field baseline
+/// from an enrolled voiceprint profile (prevents catch-22 lockout if the user
+/// switches from a hot close-talk mic to a quieter laptop/Bluetooth mic).
+pub const MAX_VOICEPRINT_BOOTSTRAP_RMS: f32 = 0.10;
 /// Conservative EMA smoothing factor for updating a device's near-field
 /// baseline from confirmed utterances.
 const BASELINE_EMA_ALPHA: f32 = 0.15;
@@ -125,6 +132,112 @@ pub fn safe_frame_rms(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f64).sqrt() as f32
 }
 
+/// High-pass cutoff frequency (Hz) for energy/RMS measurement to reject DC
+/// offset and sub-50 Hz HVAC/desk rumble (and attenuate 50/60 Hz mains hum by
+/// ~7–10 dB) without altering the PCM stream forwarded to ASR.
+pub const HIGH_PASS_CUTOFF_HZ: f64 = 85.0;
+
+/// Second-order Butterworth high-pass biquad filter (Direct Form II Transposed)
+/// used strictly for speech-band energy estimation.
+///
+/// Primes its delay state to exact DC equilibrium on the first finite sample
+/// after construction or `reset()` so a microphone DC offset cannot trigger a
+/// frame-0 startup transient.
+#[derive(Debug, Clone)]
+pub struct HighPassFilter2ndOrder {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+    initialized: bool,
+}
+
+impl HighPassFilter2ndOrder {
+    /// Construct a 2nd-order Butterworth high-pass filter at `cutoff_hz` for `sample_rate_hz`.
+    pub fn new(cutoff_hz: f64, sample_rate_hz: f64) -> Self {
+        let fs = if sample_rate_hz.is_finite() && sample_rate_hz > 100.0 {
+            sample_rate_hz
+        } else {
+            constants::WHISPER_SAMPLE_RATE as f64
+        };
+        let fc = if cutoff_hz.is_finite() {
+            cutoff_hz.clamp(1.0, fs * 0.45)
+        } else {
+            HIGH_PASS_CUTOFF_HZ
+        };
+
+        let w0 = 2.0 * std::f64::consts::PI * fc / fs;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let q = std::f64::consts::FRAC_1_SQRT_2; // Butterworth maximally flat Q
+        let alpha = sin_w0 / (2.0 * q);
+        let a0 = 1.0 + alpha;
+
+        Self {
+            b0: ((1.0 + cos_w0) * 0.5) / a0,
+            b1: -(1.0 + cos_w0) / a0,
+            b2: ((1.0 + cos_w0) * 0.5) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+            initialized: false,
+        }
+    }
+
+    /// Create the default 85 Hz @ 16 kHz speech-band high-pass filter.
+    pub fn speech_default() -> Self {
+        Self::new(HIGH_PASS_CUTOFF_HZ, constants::WHISPER_SAMPLE_RATE as f64)
+    }
+
+    /// Clear internal biquad delay state between recording sessions.
+    pub fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+        self.initialized = false;
+    }
+
+    /// Filter a single finite-sanitized sample.
+    #[inline]
+    pub fn process_sample(&mut self, raw: f32) -> f64 {
+        let x = if raw.is_finite() { raw as f64 } else { 0.0 };
+        if !self.initialized {
+            // Exact DC steady-state equilibrium for HPF where b0 + b1 + b2 == 0:
+            // y = b0*x + z1 = 0, z1_next = b1*x + z2 = -b0*x, z2_next = b2*x.
+            self.z1 = -self.b0 * x;
+            self.z2 = self.b2 * x;
+            self.initialized = true;
+            return 0.0;
+        }
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        if !y.is_finite() || !self.z1.is_finite() || !self.z2.is_finite() {
+            self.z1 = 0.0;
+            self.z2 = 0.0;
+            self.initialized = false;
+            return 0.0;
+        }
+        y
+    }
+
+    /// Compute the speech-band RMS energy of a frame without mutating `samples`.
+    pub fn frame_rms(&mut self, samples: &[f32]) -> f32 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let mut sum_sq = 0.0_f64;
+        for &s in samples {
+            let y = self.process_sample(s);
+            sum_sq += y * y;
+        }
+        (sum_sq / samples.len() as f64).sqrt() as f32
+    }
+}
+
 /// Summary of RMS energy observed during a completed recording session.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CaptureRmsStats {
@@ -166,18 +279,19 @@ impl CaptureRmsStats {
     /// voiceprint segment filtering removes impostor/far-field windows).
     pub fn from_pcm(pcm: &[f32], frame_samples: usize, baseline_rms: f32) -> Self {
         let step = frame_samples.max(1);
+        let mut hpf = HighPassFilter2ndOrder::speech_default();
         let mut frame_rms = Vec::new();
         let mut max_rms = 0.0f32;
         for chunk in pcm.chunks(step) {
             if chunk.is_empty() {
                 continue;
             }
-            let rms = safe_frame_rms(chunk);
+            let rms = hpf.frame_rms(chunk);
             if rms >= 0.008 {
                 if rms > max_rms {
                     max_rms = rms;
                 }
-                if frame_rms.len() < 2_000 {
+                if frame_rms.len() < MAX_RMS_STAT_FRAMES {
                     frame_rms.push(rms);
                 }
             }
@@ -245,6 +359,7 @@ pub struct NearFieldGate {
     noise_floor_alpha_up: f32,
     noise_floor_alpha_down: f32,
     noise_floor_rms: f32,
+    hpf: HighPassFilter2ndOrder,
 }
 
 impl NearFieldGate {
@@ -275,6 +390,7 @@ impl NearFieldGate {
             noise_floor_alpha_up,
             noise_floor_alpha_down,
             noise_floor_rms: INITIAL_NOISE_FLOOR_RMS,
+            hpf: HighPassFilter2ndOrder::speech_default(),
         }
     }
 
@@ -283,6 +399,7 @@ impl NearFieldGate {
         self.hangover_remaining = 0;
         self.frames_since_open_crossing = 0;
         self.noise_floor_rms = INITIAL_NOISE_FLOOR_RMS;
+        self.hpf.reset();
     }
 
     pub fn is_open(&self) -> bool {
@@ -315,7 +432,7 @@ impl NearFieldGate {
     /// Returns `true` only when the frame is both voiced (`vad_is_voice`) and
     /// passes the near-field hysteresis gate.
     pub fn observe(&mut self, frame: &[f32], vad_is_voice: bool) -> bool {
-        let rms = safe_frame_rms(frame);
+        let rms = self.hpf.frame_rms(frame);
 
         if !vad_is_voice {
             self.update_noise_floor(rms);
@@ -468,8 +585,26 @@ pub fn evaluate_post_asr_near_field(
 mod tests {
     use super::*;
 
-    fn constant_frame(val: f32, len: usize) -> Vec<f32> {
-        vec![val; len]
+    /// Generate a speech-band (300 Hz) sine frame with target RMS `rms` so it
+    /// passes the 85 Hz Butterworth high-pass filter cleanly.
+    fn speech_frame(rms: f32, len: usize) -> Vec<f32> {
+        let amp = rms * std::f32::consts::SQRT_2;
+        (0..len)
+            .map(|i| {
+                let t = i as f32 / constants::WHISPER_SAMPLE_RATE as f32;
+                amp * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+            })
+            .collect()
+    }
+
+    fn tone_frame(freq_hz: f32, rms: f32, len: usize, sample_offset: usize) -> Vec<f32> {
+        let amp = rms * std::f32::consts::SQRT_2;
+        (0..len)
+            .map(|i| {
+                let t = (sample_offset + i) as f32 / constants::WHISPER_SAMPLE_RATE as f32;
+                amp * (2.0 * std::f32::consts::PI * freq_hz * t).sin()
+            })
+            .collect()
     }
 
     #[test]
@@ -479,7 +614,7 @@ mod tests {
 
         // Open threshold for Balanced @ 0.08 baseline is ~0.0225.
         // Distant speech at RMS 0.009 should be blocked even when VAD says voice.
-        let distant = constant_frame(0.009, 512);
+        let distant = speech_frame(0.009, 512);
         for _ in 0..20 {
             assert!(!gate.observe(&distant, true));
         }
@@ -491,19 +626,19 @@ mod tests {
         let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.08, 512);
         let mut gate = NearFieldGate::new(cfg);
 
-        let loud = constant_frame(0.06, 512);
+        let loud = speech_frame(0.06, 512);
         assert!(gate.observe(&loud, true));
         assert!(gate.is_open());
 
         // Softer trailing syllable (0.014) is below open (~0.0225) but above hold (~0.010).
-        let soft_tail = constant_frame(0.014, 512);
+        let soft_tail = speech_frame(0.014, 512);
         for _ in 0..15 {
             assert!(gate.observe(&soft_tail, true));
         }
         assert!(gate.is_open());
 
         // Once energy drops below hold and hangover expires, gate closes.
-        let tiny = constant_frame(0.003, 512);
+        let tiny = speech_frame(0.003, 512);
         let mut closed = false;
         for _ in 0..30 {
             if !gate.observe(&tiny, true) {
@@ -521,7 +656,7 @@ mod tests {
         let mut gate = NearFieldGate::new(cfg);
 
         let initial_open = gate.open_threshold();
-        let ambient = constant_frame(0.012, 512);
+        let ambient = speech_frame(0.012, 512);
         for _ in 0..150 {
             assert!(!gate.observe(&ambient, false));
         }
@@ -572,11 +707,11 @@ mod tests {
         let mut gate = NearFieldGate::new(cfg);
 
         // Open with near-field speech
-        assert!(gate.observe(&constant_frame(0.08, 512), true));
+        assert!(gate.observe(&speech_frame(0.08, 512), true));
         assert!(gate.is_open());
 
         // Continuous distant chatter between hold_th (~0.010) and open_th (~0.0225)
-        let distant = constant_frame(0.014, 512);
+        let distant = speech_frame(0.014, 512);
         let mut closed = false;
         for _ in 0..80 {
             if !gate.observe(&distant, true) {
@@ -731,7 +866,7 @@ mod tests {
     #[test]
     fn post_asr_preserves_short_ptt_and_high_confidence_hands_free_and_from_pcm() {
         // Soft PTT short phrase at -12 dB should NOT be rejected by FarFieldShortFragment
-        let stats = CaptureRmsStats::from_pcm(&vec![0.020f32; 512 * 16], 512, 0.08);
+        let stats = CaptureRmsStats::from_pcm(&speech_frame(0.020, 512 * 16), 512, 0.08);
         assert!(stats.speech_p75_rms.is_some());
         assert_eq!(
             evaluate_post_asr_near_field(PostAsrNearFieldInput {
@@ -761,5 +896,98 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn hpf_rejects_dc_offset_and_low_freq_rumble_while_passing_speech() {
+        let mut hpf = HighPassFilter2ndOrder::speech_default();
+        // Settle DC offset of 0.30 across several frames: output must decay to ~0.
+        let dc = vec![0.30f32; 512];
+        let mut dc_rms = 1.0f32;
+        for _ in 0..8 {
+            dc_rms = hpf.frame_rms(&dc);
+        }
+        assert!(
+            dc_rms < 0.001,
+            "85 Hz HPF should eliminate DC offset, got {dc_rms}"
+        );
+
+        // 30 Hz HVAC/desk rumble at RMS 0.10 should be heavily attenuated (> 18 dB).
+        hpf.reset();
+        let mut rumble_rms = 1.0f32;
+        for i in 0..8 {
+            let f = tone_frame(30.0, 0.10, 512, i * 512);
+            rumble_rms = hpf.frame_rms(&f);
+        }
+        assert!(
+            rumble_rms < 0.015,
+            "85 Hz HPF should attenuate 30 Hz rumble, got {rumble_rms}"
+        );
+
+        // 300 Hz speech-band tone at RMS 0.08 should pass nearly unattenuated.
+        hpf.reset();
+        let mut speech_rms = 0.0f32;
+        for i in 0..4 {
+            let f = tone_frame(300.0, 0.08, 512, i * 512);
+            speech_rms = hpf.frame_rms(&f);
+        }
+        assert!(
+            (speech_rms - 0.08).abs() < 0.004,
+            "85 Hz HPF should preserve 300 Hz speech, got {speech_rms}"
+        );
+    }
+
+    #[test]
+    fn hpf_recovers_safely_from_non_finite_samples() {
+        let mut hpf = HighPassFilter2ndOrder::speech_default();
+        let mut dirty = speech_frame(0.05, 512);
+        dirty[10] = f32::NAN;
+        dirty[20] = f32::INFINITY;
+        dirty[30] = f32::NEG_INFINITY;
+        let rms = hpf.frame_rms(&dirty);
+        assert!(rms.is_finite() && rms > 0.0);
+
+        // Subsequent clean frame still produces accurate finite RMS.
+        let clean = speech_frame(0.06, 512);
+        let clean_rms = hpf.frame_rms(&clean);
+        assert!(clean_rms.is_finite() && (clean_rms - 0.06).abs() < 0.01);
+    }
+
+    #[test]
+    fn frame_zero_dc_step_cannot_falsely_open_near_field_gate() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Relaxed, 0.055, 512);
+        let mut gate = NearFieldGate::new(cfg);
+
+        // Even a huge 0.30 DC offset starting on frame 0 with vad_is_voice=true
+        // must produce zero startup spike and never open the gate.
+        let dc = vec![0.30f32; 512];
+        for _ in 0..10 {
+            assert!(
+                !gate.observe(&dc, true),
+                "frame-0 DC step must not open near-field gate"
+            );
+        }
+        assert!(!gate.is_open());
+    }
+
+    #[test]
+    fn dc_and_sub_bass_rumble_cannot_open_near_field_gate() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Balanced, 0.06, 512);
+        let mut gate = NearFieldGate::new(cfg);
+
+        // Let the 30 Hz rumble settle past frame 0 startup transient.
+        for i in 0..10 {
+            let rumble = tone_frame(30.0, 0.08, 512, i * 512);
+            let _ = gate.observe(&rumble, false);
+        }
+        // Even with VAD=true, 30 Hz rumble at 0.08 RMS must stay blocked.
+        for i in 10..20 {
+            let rumble = tone_frame(30.0, 0.08, 512, i * 512);
+            assert!(
+                !gate.observe(&rumble, true),
+                "30 Hz rumble should not open near-field gate"
+            );
+        }
+        assert!(!gate.is_open());
     }
 }

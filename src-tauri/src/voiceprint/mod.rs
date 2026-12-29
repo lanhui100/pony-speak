@@ -146,6 +146,15 @@ impl VoiceprintManager {
             .unwrap_or(false)
     }
 
+    /// Return the enrolled voiceprint profile's median sample RMS without
+    /// loading the ONNX model, for bootstrapping the near-field energy baseline.
+    pub fn median_enrolled_rms(&self) -> Option<f32> {
+        let guard = self.profile.try_read().ok()?;
+        guard
+            .as_ref()
+            .and_then(VoiceprintProfile::median_sample_rms)
+    }
+
     pub fn status(&self) -> VoiceprintStatus {
         let guard = self.profile.read().unwrap_or_else(|e| e.into_inner());
         let (enrolled, count, updated_at) = match guard.as_ref() {
