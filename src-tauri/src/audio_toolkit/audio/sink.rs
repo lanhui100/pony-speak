@@ -265,20 +265,24 @@ impl CaptureSink {
             near_field_baseline_rms,
             rms_hpf: HighPassFilter2ndOrder::speech_default(),
             post_l4_rms_hpf: HighPassFilter2ndOrder::speech_default(),
+            // L4 runs only when RNNoise is off: when RNNoise is on, its
+            // denoiser path feeds `drain_complete_vad_frames` and owns noise
+            // suppression, so running both would double-process the signal.
             spectral_suppressor: (!noise_suppression && policy != VadPolicy::Disabled)
                 .then_some(near_field_config)
                 .flatten()
                 .map(|cfg| SpectralNearFieldSuppressor::new(cfg.sensitivity)),
-            // Pre-size for SmoothedVad 450 ms prefill + current onset bursts
-            // (16 frames for Silero 512, 30 frames for Earshot 256) when L4 is active.
+            // Pre-size for SmoothedVad's 450 ms prefill plus the current onset
+            // burst (17 frames for Silero 512, 31 frames for Earshot 256) so the
+            // first speech rise never reallocates on the audio delivery thread.
             spectral_buf: if !noise_suppression
                 && policy != VadPolicy::Disabled
                 && near_field_config.is_some()
             {
                 let prefill_frames = (450usize * constants::WHISPER_SAMPLE_RATE as usize)
-                    .div_ceil(frame_samples.max(1) * 1000)
+                    .div_ceil(1000 * frame_samples.max(1))
                     + 2;
-                Vec::with_capacity(frame_samples * prefill_frames.max(16))
+                Vec::with_capacity(frame_samples * prefill_frames)
             } else {
                 Vec::new()
             },

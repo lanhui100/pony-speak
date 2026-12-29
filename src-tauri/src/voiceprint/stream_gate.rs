@@ -23,6 +23,10 @@ const SAMPLE_RATE: usize = 16_000;
 pub const PRE_STREAM_STAGE1_SAMPLES: usize = (SAMPLE_RATE * 7) / 10;
 /// Stage 2 trigger length: 2.0 s of 16 kHz speech for gray-zone confirmation.
 pub const PRE_STREAM_STAGE2_SAMPLES: usize = SAMPLE_RATE * 2;
+/// Upper bound on leading near-silence stripped before Stage 1 scoring. Covers
+/// `SmoothedVad`'s 450 ms prefill while ensuring a quiet / low-gain microphone
+/// still fills `pcm_buf` and reaches Stage 1 instead of holding previews forever.
+const MAX_LEAD_STRIP_SAMPLES: usize = (SAMPLE_RATE * 6) / 10;
 /// Margin below `low_threshold` defining the Stage 1 gray zone (widened for 0.7s Stage 1
 /// so borderline short clips defer to 2.0s Stage 2 rather than falsely rejecting).
 const STAGE1_GRAY_MARGIN: f32 = 0.15;
@@ -166,6 +170,9 @@ pub struct StreamGateSession {
     pub sensitivity: VoiceprintSensitivity,
     pub is_hands_free: bool,
     pub near_field_baseline_rms: Option<f32>,
+    /// Leading-silence samples stripped from this session so far, bounded by
+    /// [`MAX_LEAD_STRIP_SAMPLES`] so a low-gain microphone still reaches Stage 1.
+    lead_stripped_samples: usize,
     pcm_buf: Vec<f32>,
     pending_text: Option<(String, String)>,
 }
@@ -180,6 +187,7 @@ impl Default for StreamGateSession {
             sensitivity: VoiceprintSensitivity::Balanced,
             is_hands_free: false,
             near_field_baseline_rms: None,
+            lead_stripped_samples: 0,
             pcm_buf: Vec::new(),
             pending_text: None,
         }
@@ -213,6 +221,7 @@ impl StreamGateSession {
         self.is_hands_free = is_hands_free;
         self.near_field_baseline_rms =
             near_field_baseline_rms.filter(|v| v.is_finite() && *v > 0.0);
+        self.lead_stripped_samples = 0;
         self.pcm_buf.clear();
         self.pending_text = None;
         if gate_active {
@@ -235,6 +244,7 @@ impl StreamGateSession {
         self.session_id = self.session_id.wrapping_add(1);
         self.state = PreviewGateState::Rejected;
         self.stage = PreStreamStage::Done;
+        self.lead_stripped_samples = 0;
         self.pcm_buf.clear();
         self.pending_text = None;
     }
@@ -244,6 +254,7 @@ impl StreamGateSession {
         self.session_id = self.session_id.wrapping_add(1);
         self.state = PreviewGateState::Open;
         self.stage = PreStreamStage::Done;
+        self.lead_stripped_samples = 0;
         self.pcm_buf.clear();
         self.pending_text = None;
     }
@@ -270,7 +281,7 @@ impl StreamGateSession {
             return None;
         }
         let mut active_slice = frame;
-        if self.pcm_buf.is_empty() {
+        if self.pcm_buf.is_empty() && self.lead_stripped_samples < MAX_LEAD_STRIP_SAMPLES {
             const LEAD_SCAN_CHUNK: usize = 512;
             const LEAD_ACTIVE_RMS: f32 = 0.005;
             let mut offset = 0usize;
@@ -291,8 +302,13 @@ impl StreamGateSession {
                 offset = end;
             }
             if offset >= frame.len() {
+                // Whole frame was below the activity floor: spend it from the
+                // bounded lead budget instead of dropping it forever, so a quiet
+                // microphone eventually fills `pcm_buf` and reaches Stage 1.
+                self.lead_stripped_samples = self.lead_stripped_samples.saturating_add(frame.len());
                 return None;
             }
+            self.lead_stripped_samples = self.lead_stripped_samples.saturating_add(offset);
             active_slice = &frame[offset..];
         }
         if self.pcm_buf.len() < PRE_STREAM_STAGE2_SAMPLES {
@@ -349,7 +365,14 @@ impl StreamGateSession {
         score: f32,
         energy_ratio_db: Option<f32>,
     ) -> ApplyScoreAction {
-        if self.session_id != session_id || self.state != PreviewGateState::Pending {
+        let expected_stage = match stage {
+            PreStreamCheckStage::Stage1 => PreStreamStage::CheckingStage1,
+            PreStreamCheckStage::Stage2 => PreStreamStage::CheckingStage2,
+        };
+        if self.session_id != session_id
+            || self.state != PreviewGateState::Pending
+            || self.stage != expected_stage
+        {
             return ApplyScoreAction::Ignore;
         }
         match decide_stage_with_energy(
@@ -680,5 +703,23 @@ mod tests {
         )
         .expect("weak far-field speech (0.007 RMS) should yield valid Stage 1 energy ratio");
         assert!(weak_db < -15.0, "expected < -15 dB, got {weak_db:.2} dB");
+    }
+
+    #[test]
+    fn low_gain_audio_still_reaches_stage1_after_bounded_lead_strip() {
+        let mut gate = StreamGateSession::default();
+        gate.begin(true, 12, VoiceprintSensitivity::Balanced, false);
+        // Sub-threshold frame (RMS 0.001 < 0.005): only the bounded lead budget
+        // may be stripped; afterwards the buffer must fill and fire Stage 1.
+        let quiet = vec![0.001_f32; 512];
+        let mut job = None;
+        for _ in 0..200 {
+            if let Some(found) = gate.push_audio(&quiet) {
+                job = Some(found);
+                break;
+            }
+        }
+        let job = job.expect("quiet low-gain audio must still reach Stage 1");
+        assert_eq!(job.stage, PreStreamCheckStage::Stage1);
     }
 }

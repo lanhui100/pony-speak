@@ -203,7 +203,7 @@ impl SpectralNearFieldSuppressor {
     pub fn flush(&mut self, output: &mut Vec<f32>) {
         let remaining_to_emit = self.total_speech_in.saturating_sub(self.total_speech_out);
         if remaining_to_emit == 0 {
-            self.pending_speech.clear();
+            self.reset_state();
             return;
         }
 
@@ -232,11 +232,19 @@ impl SpectralNearFieldSuppressor {
         // Reset speech-path OLA, Ephraim-Malah, and noise analysis window state so
         // subsequent utterances (after a silence gap) start cleanly without clicks or
         // cross-gap splice transients, while preserving the learned `noise_psd` estimate.
+        self.reset_state();
+    }
+
+    /// Clear per-utterance STFT/OLA, decision-directed gain, and noise-warmup
+    /// state while preserving the learned `noise_psd` estimate.
+    fn reset_state(&mut self) {
         self.pending_speech.clear();
         self.pending_noise.clear();
         self.speech_analysis_buf.fill(0.0);
         self.noise_analysis_buf.fill(0.0);
         self.noise_primed = false;
+        self.noise_warmup_min_psd.fill(f32::INFINITY);
+        self.noise_warmup_hops = 0;
         self.ola_buf.fill(0.0);
         self.prev_post_snr.fill(0.0);
         self.prev_gain.fill(self.gain_floor);
