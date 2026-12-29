@@ -28,6 +28,19 @@ fn main() {
     #[cfg(target_os = "linux")]
     pony_speak_app_lib::disable_gamescope_wsi_layer();
 
+    // Avoid ggml-metal residency-set teardown assertions when a native engine
+    // outlives the Tauri shutdown sequence (#1902). Must run in the binary shell
+    // before transcribe-cpp initializes Metal.
+    #[cfg(target_os = "macos")]
+    if std::env::var("PONY_SPEAK_METAL_RESIDENCY").as_deref() == Ok("1") {
+        std::env::remove_var("GGML_METAL_NO_RESIDENCY");
+    } else {
+        std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
+    }
+
+    // Pin glibc's dynamic mmap threshold before the first large allocation (#1792).
+    pony_speak_app_lib::init_allocator();
+
     // Transcription worker: runs transcribe.cpp in isolation and never touches
     // Tauri, the CLI, or single-instance handling. Checked after the env setup
     // above so the worker inherits it (e.g. the Vulkan layer opt-out).
@@ -35,6 +48,16 @@ fn main() {
         std::process::exit(pony_speak_app_lib::engine_supervisor::run_worker());
     }
 
+    // Detect portable mode before parsing CLI/launching the library.
+    pony_speak_app_lib::portable::init();
+
     let cli_args = CliArgs::parse();
-    pony_speak_app_lib::run(cli_args)
+    match pony_speak_app_lib::run(cli_args) {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            eprintln!("Pony Speak exited with error: {err}");
+            std::process::exit(1);
+        }
+    }
 }

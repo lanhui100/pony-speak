@@ -40,19 +40,33 @@ fn provider_slot() -> &'static RwLock<Option<ActiveProvider>> {
     SLOT.get_or_init(|| RwLock::new(None))
 }
 
+fn runtime_handle_slot() -> &'static RwLock<Option<tokio::runtime::Handle>> {
+    static HANDLE: OnceLock<RwLock<Option<tokio::runtime::Handle>>> = OnceLock::new();
+    HANDLE.get_or_init(|| RwLock::new(None))
+}
+
+/// Inject the host application's Tokio runtime handle so OTLP export reuses
+/// the caller's runtime instead of spawning a private runtime inside the library.
+pub fn set_runtime_handle(handle: tokio::runtime::Handle) {
+    if let Ok(mut slot) = runtime_handle_slot().write() {
+        *slot = Some(handle);
+    }
+}
+
+fn resolve_runtime_handle() -> Option<tokio::runtime::Handle> {
+    if let Ok(slot) = runtime_handle_slot().read() {
+        if let Some(handle) = slot.as_ref() {
+            return Some(handle.clone());
+        }
+    }
+    tokio::runtime::Handle::try_current().ok()
+}
+
 #[derive(Debug)]
 struct GzipAwareHttpClient {
     client: reqwest::Client,
     compress_gzip: bool,
-    runtime: Option<tokio::runtime::Runtime>,
-}
-
-impl Drop for GzipAwareHttpClient {
-    fn drop(&mut self) {
-        if let Some(rt) = self.runtime.take() {
-            rt.shutdown_background();
-        }
-    }
+    runtime_handle: tokio::runtime::Handle,
 }
 
 impl GzipAwareHttpClient {
@@ -68,16 +82,13 @@ impl GzipAwareHttpClient {
         let client = builder
             .build()
             .map_err(|e| format!("Failed to build OTLP HTTP client: {e}"))?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .thread_name("pony-otel-http")
-            .build()
-            .map_err(|e| format!("Failed to build OTLP HTTP runtime: {e}"))?;
+        let runtime_handle = resolve_runtime_handle().ok_or_else(|| {
+            "No Tokio runtime handle available for OTLP HTTP client; call observability::set_runtime_handle first".to_string()
+        })?;
         Ok(Self {
             client,
             compress_gzip: !is_loopback,
-            runtime: Some(runtime),
+            runtime_handle,
         })
     }
 }
@@ -122,10 +133,11 @@ impl HttpClient for GzipAwareHttpClient {
 
         if tokio::runtime::Handle::try_current().is_ok() {
             fut.await
-        } else if let Some(rt) = self.runtime.as_ref() {
-            rt.spawn(fut).await.map_err(|e| Box::new(e) as HttpError)?
         } else {
-            Err("OTLP HTTP runtime unavailable".into())
+            self.runtime_handle
+                .spawn(fut)
+                .await
+                .map_err(|e| Box::new(e) as HttpError)?
         }
     }
 }

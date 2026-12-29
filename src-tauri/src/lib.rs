@@ -12,6 +12,7 @@ mod clipboard;
 mod commands;
 pub mod context;
 pub mod engine_supervisor;
+pub mod error;
 mod hands_free;
 mod helpers;
 mod input;
@@ -42,6 +43,8 @@ pub mod voiceprint;
 pub mod webkit_renderer;
 
 pub use cli::CliArgs;
+pub use error::PonySpeakError;
+pub use memory::init_allocator;
 #[cfg(debug_assertions)]
 use specta_typescript::{BigIntExportBehavior, Typescript};
 use tauri_specta::{collect_commands, collect_events, Builder};
@@ -198,7 +201,7 @@ fn should_force_show_permissions_window(app: &AppHandle) -> bool {
     false
 }
 
-fn initialize_core_logic(app_handle: &AppHandle) {
+fn initialize_core_logic(app_handle: &AppHandle) -> Result<(), PonySpeakError> {
     // Note: Enigo (keyboard/mouse simulation) is NOT initialized here.
     // The frontend is responsible for calling the `initialize_enigo` command
     // after onboarding completes. This avoids triggering permission dialogs
@@ -207,22 +210,24 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Initialize the managers. The audio recorder receives the streaming router
     // explicitly, so always-on microphone startup can wire live-preview frames
     // even before Tauri state is populated.
-    let model_manager =
-        Arc::new(ModelManager::new(app_handle).expect("Failed to initialize model manager"));
+    let model_manager = Arc::new(
+        ModelManager::new(app_handle)
+            .map_err(|e| PonySpeakError::ModelManagerInit(e.to_string()))?,
+    );
     let transcription_manager = Arc::new(
         TranscriptionManager::new(app_handle, model_manager.clone())
-            .expect("Failed to initialize transcription manager"),
+            .map_err(|e| PonySpeakError::TranscriptionManagerInit(e.to_string()))?,
     );
     let recording_manager = Arc::new(
         AudioRecordingManager::new(app_handle, transcription_manager.stream_router())
-            .expect("Failed to initialize recording manager"),
+            .map_err(|e| PonySpeakError::RecordingManagerInit(e.to_string()))?,
     );
-    let history_manager =
-        Arc::new(HistoryManager::new(app_handle).expect("Failed to initialize history manager"));
-    let voiceprint_data_dir = app_handle
-        .path()
-        .app_data_dir()
-        .expect("Failed to resolve app data dir for voiceprint manager");
+    let history_manager = Arc::new(
+        HistoryManager::new(app_handle)
+            .map_err(|e| PonySpeakError::HistoryManagerInit(e.to_string()))?,
+    );
+    let voiceprint_data_dir = portable::app_data_dir(app_handle)
+        .map_err(|e| PonySpeakError::AppDataDir(e.to_string()))?;
     let voiceprint_manager = Arc::new(voiceprint::VoiceprintManager::new(&voiceprint_data_dir));
 
     // Add managers to Tauri's managed state
@@ -256,16 +261,15 @@ fn initialize_core_logic(app_handle: &AppHandle) {
     // Choose the appropriate initial icon based on theme
     let initial_icon_path = tray::get_icon_path(initial_theme, tray::TrayIconState::Idle, false);
 
+    let resolved_icon_path = app_handle
+        .path()
+        .resolve(initial_icon_path, tauri::path::BaseDirectory::Resource)
+        .map_err(|e| PonySpeakError::TrayInit(format!("resolve icon path: {e}")))?;
+    let initial_icon = Image::from_path(resolved_icon_path)
+        .map_err(|e| PonySpeakError::TrayInit(format!("load icon image: {e}")))?;
+
     let mut tray_builder = TrayIconBuilder::with_id("pony-speak")
-        .icon(
-            Image::from_path(
-                app_handle
-                    .path()
-                    .resolve(initial_icon_path, tauri::path::BaseDirectory::Resource)
-                    .unwrap(),
-            )
-            .unwrap(),
-        )
+        .icon(initial_icon)
         .tooltip(tray::tray_tooltip())
         .icon_as_template(true);
 
@@ -343,7 +347,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 app.exit(0);
             }
             id if id.starts_with("model_select:") => {
-                let model_id = id.strip_prefix("model_select:").unwrap().to_string();
+                let Some(model_id) = id.strip_prefix("model_select:").map(str::to_string) else {
+                    return;
+                };
                 let current_model = settings::get_settings(app).selected_model;
                 if model_id == current_model {
                     return;
@@ -362,7 +368,9 @@ fn initialize_core_logic(app_handle: &AppHandle) {
                 });
             }
             id if id.starts_with("language_select:") => {
-                let language = id.strip_prefix("language_select:").unwrap().to_string();
+                let Some(language) = id.strip_prefix("language_select:").map(str::to_string) else {
+                    return;
+                };
                 if let Err(e) =
                     shortcut::change_selected_language_setting(app.clone(), language.clone())
                 {
@@ -375,7 +383,7 @@ fn initialize_core_logic(app_handle: &AppHandle) {
             _ => {}
         })
         .build(app_handle)
-        .unwrap();
+        .map_err(|e| PonySpeakError::TrayInit(e.to_string()))?;
     app_handle.manage(tray);
 
     // Initialize tray menu with idle state
@@ -408,6 +416,8 @@ fn initialize_core_logic(app_handle: &AppHandle) {
 
     // Create the recording overlay window (hidden by default)
     utils::create_recording_overlay(app_handle);
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -673,28 +683,9 @@ fn run_headless_transcription(app: &AppHandle, args: &CliArgs) -> i32 {
     0
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run(cli_args: CliArgs) {
-    // Avoid ggml-metal residency-set teardown assertions when a native engine
-    // outlives the Tauri shutdown sequence (#1902). This must happen before
-    // transcribe-cpp initializes its Metal device. Advanced users can restore
-    // upstream residency behavior with PONY_SPEAK_METAL_RESIDENCY=1.
-    #[cfg(target_os = "macos")]
-    if std::env::var("PONY_SPEAK_METAL_RESIDENCY").as_deref() == Ok("1") {
-        // ggml treats GGML_METAL_NO_RESIDENCY as presence-based, so remove an
-        // inherited value as well when explicitly opting back in.
-        std::env::remove_var("GGML_METAL_NO_RESIDENCY");
-    } else {
-        std::env::set_var("GGML_METAL_NO_RESIDENCY", "1");
-    }
-
-    // Pin glibc's dynamic mmap threshold before the first large allocation,
-    // so per-dictation transient buffers are returned to the OS on free
-    // instead of accumulating in malloc arenas (#1792). No-op off Linux/glibc.
-    memory::init_allocator();
-
-    // Detect portable mode before anything else
-    portable::init();
+pub fn run(cli_args: CliArgs) -> Result<i32, PonySpeakError> {
+    let headless_exit_code = Arc::new(std::sync::Mutex::new(None::<i32>));
+    let headless_exit_code_for_setup = headless_exit_code.clone();
 
     // Parse console logging directives from RUST_LOG, falling back to info-level logging
     // when the variable is unset
@@ -876,7 +867,7 @@ pub fn run(cli_args: CliArgs) {
             Typescript::default().bigint(BigIntExportBehavior::Number),
             "../src/bindings.ts",
         )
-        .expect("Failed to export typescript bindings");
+        .map_err(|e| PonySpeakError::SpectaExport(e.to_string()))?;
 
     let invoke_handler = specta_builder.invoke_handler();
 
@@ -1021,11 +1012,12 @@ pub fn run(cli_args: CliArgs) {
             if headless_mode {
                 let app_handle = app.handle().clone();
                 let model_manager = Arc::new(
-                    ModelManager::new(&app_handle).expect("Failed to initialize model manager"),
+                    ModelManager::new(&app_handle)
+                        .map_err(|e| PonySpeakError::ModelManagerInit(e.to_string()))?,
                 );
                 let transcription_manager = Arc::new(
                     TranscriptionManager::new(&app_handle, model_manager.clone())
-                        .expect("Failed to initialize transcription manager"),
+                        .map_err(|e| PonySpeakError::TranscriptionManagerInit(e.to_string()))?,
                 );
                 managers::transcription::report_compute_devices(&transcription_manager);
                 app_handle.manage(model_manager);
@@ -1033,6 +1025,7 @@ pub fn run(cli_args: CliArgs) {
 
                 let handle = app_handle.clone();
                 let args = cli_args.clone();
+                let exit_slot = headless_exit_code_for_setup.clone();
                 std::thread::spawn(move || {
                     let code = run_headless_guarded(|| run_headless_transcription(&handle, &args));
                     // Drop the loaded engine before exit so its transcription
@@ -1040,13 +1033,15 @@ pub fn run(cli_args: CliArgs) {
                     if let Some(tm) = handle.try_state::<Arc<TranscriptionManager>>() {
                         let _ = tm.unload_model();
                     }
-                    // process::exit (not app.exit, which exits 0 regardless) so the
-                    // exit code propagates to the shell for CI gating. Flush first
-                    // since process::exit runs no destructors / buffer flushes.
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
                     let _ = std::io::stderr().flush();
-                    std::process::exit(code);
+                    if let Ok(mut guard) = exit_slot.lock() {
+                        *guard = Some(code);
+                    }
+                    // Exit the Tauri event loop cleanly and return the exit code
+                    // through `app.run_return(...)` to the binary entrypoint.
+                    handle.exit(code);
                 });
                 return Ok(());
             }
@@ -1125,14 +1120,15 @@ pub fn run(cli_args: CliArgs) {
             // viewer is the sole consumer and only exists in debug mode). This also
             // honors the runtime `--debug` override applied to `settings` above.
             // Build the runtime first: its Trace logs would re-enter spawn() mid-init and deadlock.
-            let _ = tauri::async_runtime::handle();
+            let tokio_handle = tauri::async_runtime::handle().inner().clone();
+            observability::set_runtime_handle(tokio_handle);
             WEBVIEW_LOG_STREAMING.store(settings.debug_mode, Ordering::Relaxed);
             let app_handle = app.handle().clone();
             app.manage(context::ContextCollector::new());
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
             observability::init(settings.trace_reporting_enabled);
-            initialize_core_logic(&app_handle);
+            initialize_core_logic(&app_handle)?;
 
             // Secure Input monitor (macOS): detects stuck secure input that
             // silently blocks keyed shortcuts, warns the user, and activates
@@ -1224,7 +1220,7 @@ pub fn run(cli_args: CliArgs) {
         })
         .invoke_handler(invoke_handler)
         .build(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .map_err(|e| PonySpeakError::TauriBuild(e.to_string()))?;
 
     // Must sit between build() and run(): see the doc comment.
     #[cfg(target_os = "macos")]
@@ -1232,7 +1228,7 @@ pub fn run(cli_args: CliArgs) {
 
     // `app` is only used by the macOS arm.
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    app.run(|app, event| match &event {
+    let tauri_exit_code = app.run_return(|app, event| match &event {
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen { .. } => {
             // Fired when the already-running bundle is launched again from
@@ -1259,4 +1255,11 @@ pub fn run(cli_args: CliArgs) {
         }
         _ => {}
     });
+
+    let final_exit_code = headless_exit_code
+        .lock()
+        .ok()
+        .and_then(|guard| *guard)
+        .unwrap_or(tauri_exit_code);
+    Ok(final_exit_code)
 }
