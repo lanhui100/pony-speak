@@ -1020,6 +1020,7 @@ async fn execute_openai_chat_completion(
     sanitized_endpoint: &str,
     llm_span: &mut crate::observability::LlmChatSpan,
 ) -> Result<Option<String>, String> {
+    let base_url = provider.base_url.trim_end_matches('/');
     debug!("Sending chat completion request to: {}", sanitized_endpoint);
 
     let client = match create_client(provider, &api_key) {
@@ -1389,6 +1390,7 @@ async fn execute_anthropic_message(
     sanitized_endpoint: &str,
     llm_span: &mut crate::observability::LlmChatSpan,
 ) -> Result<Option<String>, String> {
+    let base_url = provider.base_url.trim_end_matches('/');
     debug!(
         "Sending Anthropic Messages request to: {}",
         sanitized_endpoint
