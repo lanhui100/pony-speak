@@ -102,6 +102,8 @@ pub const ATTR_LLM_EDIT_DISTANCE: &str = "pony.llm.edit_distance";
 pub const ATTR_LLM_NORMALIZED_EDIT_DISTANCE: &str = "pony.llm.normalized_edit_distance";
 pub const ATTR_LLM_LENGTH_RATIO: &str = "pony.llm.length_ratio";
 pub const ATTR_LLM_GUARD_REJECT_REASON: &str = "pony.llm.guard_reject_reason";
+pub const ATTR_LLM_SCREENSHOT_SENT: &str = "pony.llm.screenshot_sent";
+pub const ATTR_LLM_VISION_FALLBACK: &str = "pony.llm.vision_fallback";
 
 // Privacy-safe context collection & injection metrics (strictly outside `gen_ai.usage.*`).
 pub const ATTR_CONTEXT_EDITOR_ENABLED: &str = "pony.context.editor_enabled";
@@ -754,6 +756,14 @@ impl LlmChatSpan {
         if let Some(span) = self.span.as_mut() {
             span.set_attribute(KeyValue::new(ATTR_GEN_AI_REQUEST_RETRY_COUNT, retry_count));
         }
+    }
+
+    pub fn record_vision_delivery(&mut self, screenshot_sent: bool, fallback_reason: &'static str) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(ATTR_LLM_SCREENSHOT_SENT, screenshot_sent));
+        span.set_attribute(KeyValue::new(ATTR_LLM_VISION_FALLBACK, fallback_reason));
     }
 
     pub fn record_polish_metrics(

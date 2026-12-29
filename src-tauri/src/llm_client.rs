@@ -131,10 +131,17 @@ fn reasoning_disable_params(provider: &PostProcessProvider) -> ReasoningParams {
 ///
 /// Encapsulating these maps in a struct allows tests and embedded host instances
 /// to isolate endpoint state instead of sharing uncoordinated module globals.
+#[derive(Debug, Clone, Copy)]
+struct VisionRejectionState {
+    consecutive_failures: u8,
+    last_failure_at: Instant,
+    blocked_until: Option<Instant>,
+}
+
 #[derive(Default)]
 pub(crate) struct LlmEndpointCache {
     reasoning_rejections: Mutex<HashSet<String>>,
-    vision_rejections: Mutex<HashSet<String>>,
+    vision_rejections: Mutex<HashMap<String, VisionRejectionState>>,
     prewarm_history: Mutex<HashMap<String, Instant>>,
 }
 
@@ -174,27 +181,86 @@ fn remember_rejection(key: String) {
 /// stalled vision endpoint degrades promptly to a text-only retry.
 const VISION_REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const VISION_REJECTIONS_CAP: usize = 256;
+/// Number of consecutive confirmed vision rejections (HTTP 400/415/422 where
+/// dropping the image succeeds) required before temporarily skipping screenshots.
+const VISION_REJECTION_THRESHOLD: u8 = 2;
+/// Cooldown duration after hitting `VISION_REJECTION_THRESHOLD` so a transient
+/// upstream issue never permanently disables screenshots for the whole session.
+const VISION_REJECTION_COOLDOWN: Duration = Duration::from_secs(300);
+/// Short backoff before a single in-place retry on transient gateway/network errors.
+const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+fn is_transient_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 500 | 502 | 503 | 504 | 520..=524)
+}
+
+fn is_transient_network_error(err: &reqwest::Error) -> bool {
+    !err.is_timeout() && (err.is_connect() || err.is_body())
+}
 
 /// Endpoints (base_url|model) that rejected multimodal image input with HTTP
-/// 400/415/422. Tracked independently of `reasoning_rejections()` so text-only
-/// models skip screenshot uploads on subsequent requests without disabling
-/// reasoning-parameter handling.
-fn vision_rejections() -> &'static Mutex<HashSet<String>> {
+/// 400/415/422. Uses a consecutive-failure + TTL circuit breaker independent of
+/// `reasoning_rejections()` so text-only models skip screenshot uploads during
+/// cooldown while transient upstream glitches self-heal.
+fn vision_rejections() -> &'static Mutex<HashMap<String, VisionRejectionState>> {
     &default_endpoint_cache().vision_rejections
 }
 
-fn is_vision_rejected(key: &str) -> bool {
+fn is_vision_rejected_at(key: &str, now: Instant) -> bool {
     vision_rejections()
         .lock()
-        .map(|set| set.contains(key))
+        .map(|map| {
+            map.get(key)
+                .and_then(|s| s.blocked_until)
+                .is_some_and(|until| now < until)
+        })
         .unwrap_or(false)
 }
 
-fn remember_vision_rejection(key: String) {
-    if let Ok(mut set) = vision_rejections().lock() {
-        if set.len() < VISION_REJECTIONS_CAP {
-            set.insert(key);
+fn is_vision_rejected(key: &str) -> bool {
+    is_vision_rejected_at(key, Instant::now())
+}
+
+fn remember_vision_rejection_at(key: String, now: Instant) {
+    if let Ok(mut map) = vision_rejections().lock() {
+        if !map.contains_key(&key) && map.len() >= VISION_REJECTIONS_CAP {
+            map.retain(|_, s| {
+                s.blocked_until.is_some_and(|until| now < until)
+                    || (s.blocked_until.is_none()
+                        && now.saturating_duration_since(s.last_failure_at)
+                            < VISION_REJECTION_COOLDOWN)
+            });
+            if map.len() >= VISION_REJECTIONS_CAP {
+                return;
+            }
         }
+        let entry = map.entry(key).or_insert(VisionRejectionState {
+            consecutive_failures: 0,
+            last_failure_at: now,
+            blocked_until: None,
+        });
+        let cooldown_expired = entry.blocked_until.is_some_and(|until| now >= until);
+        let half_open_expired = entry.blocked_until.is_none()
+            && now.saturating_duration_since(entry.last_failure_at) >= VISION_REJECTION_COOLDOWN;
+        if cooldown_expired || half_open_expired {
+            entry.consecutive_failures = 0;
+            entry.blocked_until = None;
+        }
+        entry.last_failure_at = now;
+        entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+        if entry.consecutive_failures >= VISION_REJECTION_THRESHOLD {
+            entry.blocked_until = Some(now + VISION_REJECTION_COOLDOWN);
+        }
+    }
+}
+
+fn remember_vision_rejection(key: String) {
+    remember_vision_rejection_at(key, Instant::now());
+}
+
+fn reset_vision_rejection(key: &str) {
+    if let Ok(mut map) = vision_rejections().lock() {
+        map.remove(key);
     }
 }
 
@@ -611,22 +677,113 @@ fn sanitized_url_for_log(url: &str) -> String {
         .unwrap_or_else(|_| "<invalid URL>".to_string())
 }
 
-/// Redact any echoed `data:image/...` base64 URI from a provider error body so
-/// misbehaving proxies cannot leak screenshot bytes into logs or error strings.
+/// Maximum character length emitted by `sanitize_error_body` so multi-megabyte
+/// gateway error payloads never flood local logs.
+const MAX_SANITIZED_ERROR_BODY_CHARS: usize = 512;
+
+/// Redact echoed image data URIs (case-insensitive), long raw base64 runs
+/// (such as Anthropic `source.data`), API keys/Bearer tokens, and `<transcript>`
+/// blocks from provider error bodies, bounding the final output length.
 fn sanitize_error_body(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len().min(512));
-    let mut rest = raw;
-    while let Some(idx) = rest.find("data:image/") {
-        out.push_str(&rest[..idx]);
-        out.push_str("<redacted-image-data>");
-        let after = &rest[idx + "data:image/".len()..];
+    // 1. Strip `<transcript>...</transcript>` blocks (case-insensitive).
+    let mut stage1 = String::with_capacity(raw.len().min(MAX_SANITIZED_ERROR_BODY_CHARS));
+    let lower = raw.to_ascii_lowercase();
+    let mut pos = 0usize;
+    while let Some(rel) = lower[pos..].find("<transcript>") {
+        let start = pos + rel;
+        stage1.push_str(&raw[pos..start]);
+        stage1.push_str("<redacted-transcript>");
+        if let Some(close_rel) = lower[start..].find("</transcript>") {
+            pos = start + close_rel + "</transcript>".len();
+        } else {
+            pos = raw.len();
+            break;
+        }
+    }
+    stage1.push_str(&raw[pos..]);
+
+    // 2. Strip `data:image/...` URIs (case-insensitive, including JSON-escaped `data:image\/`).
+    let mut stage2 = String::with_capacity(stage1.len().min(MAX_SANITIZED_ERROR_BODY_CHARS));
+    let lower2 = stage1.to_ascii_lowercase();
+    let mut pos2 = 0usize;
+    while let Some(rel) = lower2[pos2..].find("data:image") {
+        let start = pos2 + rel;
+        let after_prefix = &lower2[start + "data:image".len()..];
+        if !(after_prefix.starts_with('/') || after_prefix.starts_with("\\/")) {
+            stage2.push_str(&stage1[pos2..start + "data:image".len()]);
+            pos2 = start + "data:image".len();
+            continue;
+        }
+        stage2.push_str(&stage1[pos2..start]);
+        stage2.push_str("<redacted-image-data>");
+        let after = &stage1[start + "data:image".len()..];
         let end = after
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | '}' | ']'))
             .unwrap_or(after.len());
-        rest = &after[end..];
+        pos2 = start + "data:image".len() + end;
     }
-    out.push_str(rest);
-    out
+    stage2.push_str(&stage1[pos2..]);
+
+    // 3. Redact Bearer tokens, `sk-...` keys, and long raw base64 blobs (>= 96 chars).
+    let mut stage3 = String::with_capacity(stage2.len().min(MAX_SANITIZED_ERROR_BODY_CHARS));
+    let bytes = stage2.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let rem = &stage2[i..];
+        if rem.len() >= 7 && rem[..7].eq_ignore_ascii_case("bearer ") {
+            stage3.push_str("Bearer <redacted-token>");
+            i += 7;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && !matches!(bytes[i], b'"' | b'\'' | b',' | b'}' | b']')
+            {
+                i += 1;
+            }
+            continue;
+        }
+        if rem.starts_with("sk-") {
+            let mut j = i + 3;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'-' | b'_'))
+            {
+                j += 1;
+            }
+            if j - i >= 16 {
+                stage3.push_str("<redacted-key>");
+                i = j;
+                continue;
+            }
+        }
+        // Long contiguous base64 payload (e.g. echoed Anthropic `source.data`)
+        if bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'+' | b'/') {
+            let mut j = i;
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'+' | b'/' | b'='))
+            {
+                j += 1;
+            }
+            if j - i >= 96 {
+                stage3.push_str("<redacted-base64>");
+                i = j;
+                continue;
+            }
+        }
+        let ch = rem.chars().next().unwrap();
+        stage3.push(ch);
+        i += ch.len_utf8();
+    }
+
+    // 4. Bound total character length.
+    if stage3.chars().count() > MAX_SANITIZED_ERROR_BODY_CHARS {
+        let mut bounded: String = stage3
+            .chars()
+            .take(MAX_SANITIZED_ERROR_BODY_CHARS)
+            .collect();
+        bounded.push_str("...(truncated)");
+        bounded
+    } else {
+        stage3
+    }
 }
 
 fn report_reqwest_error(context: &str, error: &reqwest::Error) -> String {
@@ -1026,17 +1183,22 @@ async fn execute_openai_chat_completion(
     let client = match create_client(provider, &api_key) {
         Ok(client) => client,
         Err(err) => {
+            llm_span.record_vision_delivery(false, "none");
             llm_span.record_error("Failed to build HTTP client");
             return Err(err);
         }
     };
 
     let key = endpoint_key(provider, model);
-    let image_b64 = screenshot_jpeg_b64
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter(|_| !is_vision_rejected(&key));
+    let raw_image_b64 = screenshot_jpeg_b64.map(str::trim).filter(|s| !s.is_empty());
+    let vision_cooldown_active = raw_image_b64.is_some() && is_vision_rejected(&key);
+    let image_b64 = raw_image_b64.filter(|_| !vision_cooldown_active);
     let mut has_image = image_b64.is_some();
+    let mut vision_fallback: &'static str = if vision_cooldown_active {
+        "cooldown_skipped"
+    } else {
+        "none"
+    };
     let mut plain_user_content = has_image.then(|| user_content.clone());
 
     // Build messages vector
@@ -1079,7 +1241,7 @@ async fn execute_openai_chat_completion(
         },
     });
 
-    let reasoning = if disable_reasoning && !is_known_rejected(&key) {
+    let initial_reasoning = if disable_reasoning && !is_known_rejected(&key) {
         reasoning_disable_params(provider)
     } else {
         ReasoningParams::default()
@@ -1090,7 +1252,7 @@ async fn execute_openai_chat_completion(
         messages,
         stream: false,
         response_format,
-        reasoning,
+        reasoning: initial_reasoning.clone(),
     };
 
     let mut retry_count = 0usize;
@@ -1104,13 +1266,73 @@ async fn execute_openai_chat_completion(
     };
 
     let mut response = match first_req.send().await {
-        Ok(resp) => resp,
+        Ok(resp) => {
+            if is_transient_status(resp.status()) {
+                let transient_status = resp.status();
+                let err_preview = sanitize_error_body(&resp.text().await.unwrap_or_else(|e| {
+                    report_reqwest_error("Failed to read transient error", &e)
+                }));
+                info!(
+                    "Transient gateway error (status {}): {}. Retrying once in {:?}",
+                    transient_status, err_preview, TRANSIENT_RETRY_DELAY
+                );
+                tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+                retry_count += 1;
+                llm_span.set_retry_count(retry_count as _);
+                let retry_req = {
+                    let req = client.post(&url).json(&request_body);
+                    if has_image {
+                        req.timeout(vision_timeout)
+                    } else {
+                        req
+                    }
+                };
+                match retry_req.send().await {
+                    Ok(r) => r,
+                    Err(e) if has_image && e.is_timeout() => {
+                        info!(
+                            "Multimodal transient retry timed out after {:?}; retrying text-only",
+                            vision_timeout
+                        );
+                        has_image = false;
+                        vision_fallback = "timeout";
+                        retry_count += 1;
+                        llm_span.set_retry_count(retry_count as _);
+                        if let Some(last) = request_body.messages.last_mut() {
+                            if let Some(plain) = plain_user_content.take() {
+                                last.content = ChatMessageContent::Text(plain);
+                            }
+                        }
+                        client
+                            .post(&url)
+                            .json(&request_body)
+                            .send()
+                            .await
+                            .map_err(|e| {
+                                llm_span.record_vision_delivery(false, vision_fallback);
+                                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                                llm_span.record_error(&msg);
+                                msg
+                            })?
+                    }
+                    Err(e) => {
+                        llm_span.record_vision_delivery(false, vision_fallback);
+                        let msg = report_reqwest_error("HTTP transient retry failed", &e);
+                        llm_span.record_error(&msg);
+                        return Err(msg);
+                    }
+                }
+            } else {
+                resp
+            }
+        }
         Err(e) if has_image && e.is_timeout() => {
             info!(
                 "Multimodal chat completion timed out after {:?}; retrying text-only",
                 vision_timeout
             );
             has_image = false;
+            vision_fallback = "timeout";
             retry_count += 1;
             llm_span.set_retry_count(retry_count as _);
             if let Some(last) = request_body.messages.last_mut() {
@@ -1124,12 +1346,67 @@ async fn execute_openai_chat_completion(
                 .send()
                 .await
                 .map_err(|e| {
+                    llm_span.record_vision_delivery(false, vision_fallback);
                     let msg = report_reqwest_error("HTTP text-only retry failed", &e);
                     llm_span.record_error(&msg);
                     msg
                 })?
         }
+        Err(e) if is_transient_network_error(&e) => {
+            info!(
+                "Transient network error ({}); retrying once in {:?}",
+                report_reqwest_error("HTTP request failed", &e),
+                TRANSIENT_RETRY_DELAY
+            );
+            tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+            retry_count += 1;
+            llm_span.set_retry_count(retry_count as _);
+            let retry_req = {
+                let req = client.post(&url).json(&request_body);
+                if has_image {
+                    req.timeout(vision_timeout)
+                } else {
+                    req
+                }
+            };
+            match retry_req.send().await {
+                Ok(r) => r,
+                Err(e) if has_image && e.is_timeout() => {
+                    info!(
+                        "Multimodal network retry timed out after {:?}; retrying text-only",
+                        vision_timeout
+                    );
+                    has_image = false;
+                    vision_fallback = "timeout";
+                    retry_count += 1;
+                    llm_span.set_retry_count(retry_count as _);
+                    if let Some(last) = request_body.messages.last_mut() {
+                        if let Some(plain) = plain_user_content.take() {
+                            last.content = ChatMessageContent::Text(plain);
+                        }
+                    }
+                    client
+                        .post(&url)
+                        .json(&request_body)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            llm_span.record_vision_delivery(false, vision_fallback);
+                            let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                            llm_span.record_error(&msg);
+                            msg
+                        })?
+                }
+                Err(e) => {
+                    llm_span.record_vision_delivery(has_image, vision_fallback);
+                    let msg = report_reqwest_error("HTTP transient retry failed", &e);
+                    llm_span.record_error(&msg);
+                    return Err(msg);
+                }
+            }
+        }
         Err(e) => {
+            llm_span.record_vision_delivery(false, vision_fallback);
             let msg = report_reqwest_error("HTTP request failed", &e);
             llm_span.record_error(&msg);
             return Err(msg);
@@ -1147,6 +1424,7 @@ async fn execute_openai_chat_completion(
     //    dropping reasoning fields FIRST (preserving any attached screenshot)
     //    so vision-capable endpoints that reject reasoning params succeed in a
     //    single retry with the screenshot intact.
+    let mut reasoning_stripped_in_step1 = false;
     if !status.is_success()
         && matches!(status.as_u16(), 400 | 422)
         && !request_body.reasoning.is_empty()
@@ -1159,6 +1437,7 @@ async fn execute_openai_chat_completion(
             status, error_text
         );
 
+        reasoning_stripped_in_step1 = true;
         retry_count += 1;
         llm_span.set_retry_count(retry_count as _);
         request_body.reasoning = ReasoningParams::default();
@@ -1178,6 +1457,7 @@ async fn execute_openai_chat_completion(
                     vision_timeout
                 );
                 has_image = false;
+                vision_fallback = "timeout";
                 retry_count += 1;
                 llm_span.set_retry_count(retry_count as _);
                 if let Some(last) = request_body.messages.last_mut() {
@@ -1191,12 +1471,14 @@ async fn execute_openai_chat_completion(
                     .send()
                     .await
                     .map_err(|e| {
+                        llm_span.record_vision_delivery(false, vision_fallback);
                         let msg = report_reqwest_error("HTTP text-only retry failed", &e);
                         llm_span.record_error(&msg);
                         msg
                     })?
             }
             Err(e) => {
+                llm_span.record_vision_delivery(false, vision_fallback);
                 let msg = report_reqwest_error("HTTP retry failed", &e);
                 llm_span.record_error(&msg);
                 return Err(msg);
@@ -1221,15 +1503,20 @@ async fn execute_openai_chat_completion(
     }
 
     // 2. If the request still has an L3 screenshot and returned 400/415/422,
-    //    retry once text-only and remember vision rejection only when dropping
-    //    the image makes it succeed.
+    //    retry text-only while restoring `initial_reasoning` (since step 1 did
+    //    not succeed, reasoning params were not proven unsupported). Only when
+    //    dropping the image makes it succeed do we count a vision rejection.
     if !status.is_success() && has_image && matches!(status.as_u16(), 400 | 415 | 422) {
-        let _ = response.bytes().await;
+        let error_text = sanitize_error_body(&response.text().await.unwrap_or_else(|e| {
+            report_reqwest_error("Failed to read multimodal rejection response", &e)
+        }));
         info!(
-            "Endpoint rejected multimodal request (status {}); retrying text-only",
-            status
+            "Endpoint rejected multimodal request (status {}): {}. Retrying text-only",
+            status, error_text
         );
         has_image = false;
+        vision_fallback = "rejected";
+        request_body.reasoning = initial_reasoning.clone();
         retry_count += 1;
         llm_span.set_retry_count(retry_count as _);
         if let Some(last) = request_body.messages.last_mut() {
@@ -1243,6 +1530,7 @@ async fn execute_openai_chat_completion(
             .send()
             .await
             .map_err(|e| {
+                llm_span.record_vision_delivery(false, vision_fallback);
                 let msg = report_reqwest_error("HTTP text-only retry failed", &e);
                 llm_span.record_error(&msg);
                 msg
@@ -1255,16 +1543,51 @@ async fn execute_openai_chat_completion(
             sanitized_url(response.url())
         );
 
+        // Edge case: endpoint rejects BOTH image AND reasoning fields.
+        if !status.is_success()
+            && reasoning_stripped_in_step1
+            && matches!(status.as_u16(), 400 | 422)
+            && !request_body.reasoning.is_empty()
+        {
+            let err2 = sanitize_error_body(&response.text().await.unwrap_or_else(|e| {
+                report_reqwest_error("Failed to read text-only reasoning rejection", &e)
+            }));
+            info!(
+                "Text-only retry with reasoning disabled also rejected (status {}): {}. Retrying without reasoning fields",
+                status, err2
+            );
+            request_body.reasoning = ReasoningParams::default();
+            retry_count += 1;
+            llm_span.set_retry_count(retry_count as _);
+            response = client
+                .post(&url)
+                .json(&request_body)
+                .send()
+                .await
+                .map_err(|e| {
+                    llm_span.record_vision_delivery(false, vision_fallback);
+                    let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                    llm_span.record_error(&msg);
+                    msg
+                })?;
+            status = response.status();
+            if status.is_success() {
+                remember_rejection(key.clone());
+            }
+        }
+
         if status.is_success() {
             info!(
-                "Text-only retry succeeded; '{}' (model '{}') will skip screenshots from now on",
+                "Text-only retry succeeded for '{}' (model '{}'); recording vision rejection",
                 sanitized_url_for_log(base_url),
                 model
             );
             remember_vision_rejection(key);
         }
+    } else if status.is_success() && has_image {
+        reset_vision_rejection(&key);
     }
-    let _ = has_image;
+    llm_span.record_vision_delivery(has_image, vision_fallback);
 
     if !status.is_success() {
         let error_text = sanitize_error_body(
@@ -1397,11 +1720,15 @@ async fn execute_anthropic_message(
     );
 
     let key = endpoint_key(provider, model);
-    let image_b64 = screenshot_jpeg_b64
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .filter(|_| !is_vision_rejected(&key));
+    let raw_image_b64 = screenshot_jpeg_b64.map(str::trim).filter(|s| !s.is_empty());
+    let vision_cooldown_active = raw_image_b64.is_some() && is_vision_rejected(&key);
+    let image_b64 = raw_image_b64.filter(|_| !vision_cooldown_active);
     let mut has_image = image_b64.is_some();
+    let mut vision_fallback: &'static str = if vision_cooldown_active {
+        "cooldown_skipped"
+    } else {
+        "none"
+    };
     let mut plain_user_content = has_image.then(|| user_content.clone());
 
     let msg_content = if let Some(b64) = image_b64 {
@@ -1432,11 +1759,13 @@ async fn execute_anthropic_message(
     let client = match create_client(provider, &api_key) {
         Ok(client) => client,
         Err(err) => {
+            llm_span.record_vision_delivery(false, vision_fallback);
             llm_span.record_error("Failed to build HTTP client");
             return Err(err);
         }
     };
 
+    let mut retry_count = 0usize;
     let first_req = {
         let req = client.post(&url).json(&request_body);
         if has_image {
@@ -1447,14 +1776,75 @@ async fn execute_anthropic_message(
     };
 
     let mut response = match first_req.send().await {
-        Ok(resp) => resp,
+        Ok(resp) => {
+            if is_transient_status(resp.status()) {
+                let transient_status = resp.status();
+                let err_preview = sanitize_error_body(&resp.text().await.unwrap_or_else(|e| {
+                    report_reqwest_error("Failed to read transient error", &e)
+                }));
+                info!(
+                    "Anthropic transient gateway error (status {}): {}. Retrying once in {:?}",
+                    transient_status, err_preview, TRANSIENT_RETRY_DELAY
+                );
+                tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+                retry_count += 1;
+                llm_span.set_retry_count(retry_count as _);
+                let retry_req = {
+                    let req = client.post(&url).json(&request_body);
+                    if has_image {
+                        req.timeout(VISION_REQUEST_TIMEOUT)
+                    } else {
+                        req
+                    }
+                };
+                match retry_req.send().await {
+                    Ok(r) => r,
+                    Err(e) if has_image && e.is_timeout() => {
+                        info!(
+                            "Multimodal Anthropic retry timed out after {}s; retrying text-only",
+                            VISION_REQUEST_TIMEOUT.as_secs()
+                        );
+                        has_image = false;
+                        vision_fallback = "timeout";
+                        retry_count += 1;
+                        llm_span.set_retry_count(retry_count as _);
+                        if let Some(first) = request_body.messages.first_mut() {
+                            if let Some(plain) = plain_user_content.take() {
+                                first.content = AnthropicMessageContent::Text(plain);
+                            }
+                        }
+                        client
+                            .post(&url)
+                            .json(&request_body)
+                            .send()
+                            .await
+                            .map_err(|e| {
+                                llm_span.record_vision_delivery(false, vision_fallback);
+                                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                                llm_span.record_error(&msg);
+                                msg
+                            })?
+                    }
+                    Err(e) => {
+                        llm_span.record_vision_delivery(false, vision_fallback);
+                        let msg = report_reqwest_error("HTTP transient retry failed", &e);
+                        llm_span.record_error(&msg);
+                        return Err(msg);
+                    }
+                }
+            } else {
+                resp
+            }
+        }
         Err(e) if has_image && e.is_timeout() => {
             info!(
                 "Multimodal Anthropic request timed out after {}s; retrying text-only",
                 VISION_REQUEST_TIMEOUT.as_secs()
             );
             has_image = false;
-            llm_span.set_retry_count(1);
+            vision_fallback = "timeout";
+            retry_count += 1;
+            llm_span.set_retry_count(retry_count as _);
             if let Some(first) = request_body.messages.first_mut() {
                 if let Some(plain) = plain_user_content.take() {
                     first.content = AnthropicMessageContent::Text(plain);
@@ -1466,12 +1856,67 @@ async fn execute_anthropic_message(
                 .send()
                 .await
                 .map_err(|e| {
+                    llm_span.record_vision_delivery(false, vision_fallback);
                     let msg = report_reqwest_error("HTTP text-only retry failed", &e);
                     llm_span.record_error(&msg);
                     msg
                 })?
         }
+        Err(e) if is_transient_network_error(&e) => {
+            info!(
+                "Anthropic transient network error ({}); retrying once in {:?}",
+                report_reqwest_error("HTTP request failed", &e),
+                TRANSIENT_RETRY_DELAY
+            );
+            tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+            retry_count += 1;
+            llm_span.set_retry_count(retry_count as _);
+            let retry_req = {
+                let req = client.post(&url).json(&request_body);
+                if has_image {
+                    req.timeout(VISION_REQUEST_TIMEOUT)
+                } else {
+                    req
+                }
+            };
+            match retry_req.send().await {
+                Ok(r) => r,
+                Err(e) if has_image && e.is_timeout() => {
+                    info!(
+                        "Multimodal Anthropic network retry timed out after {}s; retrying text-only",
+                        VISION_REQUEST_TIMEOUT.as_secs()
+                    );
+                    has_image = false;
+                    vision_fallback = "timeout";
+                    retry_count += 1;
+                    llm_span.set_retry_count(retry_count as _);
+                    if let Some(first) = request_body.messages.first_mut() {
+                        if let Some(plain) = plain_user_content.take() {
+                            first.content = AnthropicMessageContent::Text(plain);
+                        }
+                    }
+                    client
+                        .post(&url)
+                        .json(&request_body)
+                        .send()
+                        .await
+                        .map_err(|e| {
+                            llm_span.record_vision_delivery(false, vision_fallback);
+                            let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                            llm_span.record_error(&msg);
+                            msg
+                        })?
+                }
+                Err(e) => {
+                    llm_span.record_vision_delivery(has_image, vision_fallback);
+                    let msg = report_reqwest_error("HTTP transient retry failed", &e);
+                    llm_span.record_error(&msg);
+                    return Err(msg);
+                }
+            }
+        }
         Err(e) => {
+            llm_span.record_vision_delivery(false, vision_fallback);
             let msg = report_reqwest_error("HTTP request failed", &e);
             llm_span.record_error(&msg);
             return Err(msg);
@@ -1486,13 +1931,17 @@ async fn execute_anthropic_message(
     );
 
     if !status.is_success() && has_image && matches!(status.as_u16(), 400 | 415 | 422) {
-        let _ = response.bytes().await;
+        let error_text = sanitize_error_body(&response.text().await.unwrap_or_else(|e| {
+            report_reqwest_error("Failed to read Anthropic multimodal rejection", &e)
+        }));
         info!(
-            "Anthropic endpoint rejected multimodal request (status {}); retrying text-only",
-            status
+            "Anthropic endpoint rejected multimodal request (status {}): {}. Retrying text-only",
+            status, error_text
         );
         has_image = false;
-        llm_span.set_retry_count(1);
+        vision_fallback = "rejected";
+        retry_count += 1;
+        llm_span.set_retry_count(retry_count as _);
         if let Some(first) = request_body.messages.first_mut() {
             if let Some(plain) = plain_user_content.take() {
                 first.content = AnthropicMessageContent::Text(plain);
@@ -1504,6 +1953,7 @@ async fn execute_anthropic_message(
             .send()
             .await
             .map_err(|e| {
+                llm_span.record_vision_delivery(false, vision_fallback);
                 let msg = report_reqwest_error("HTTP text-only retry failed", &e);
                 llm_span.record_error(&msg);
                 msg
@@ -1518,15 +1968,16 @@ async fn execute_anthropic_message(
 
         if status.is_success() {
             info!(
-                "Anthropic text-only retry succeeded; '{}' (model '{}') will skip screenshots from now on",
+                "Anthropic text-only retry succeeded for '{}' (model '{}'); recording vision rejection",
                 sanitized_url_for_log(base_url),
                 model
             );
             remember_vision_rejection(key);
         }
+    } else if status.is_success() && has_image {
+        reset_vision_rejection(&key);
     }
-
-    let _ = has_image;
+    llm_span.record_vision_delivery(has_image, vision_fallback);
 
     if !status.is_success() {
         let error_text = sanitize_error_body(
@@ -2158,20 +2609,35 @@ mod tests {
     }
 
     #[test]
-    fn vision_rejection_memo_is_independent_from_reasoning_memo() {
+    fn vision_rejection_memo_uses_threshold_ttl_and_is_independent_from_reasoning_memo() {
         let p = provider("custom", "https://vision-isolation.example/v1/");
         let key = endpoint_key(&p, "text-only-model");
-        assert!(!is_vision_rejected(&key));
+        let t0 = Instant::now();
+        assert!(!is_vision_rejected_at(&key, t0));
         assert!(!is_known_rejected(&key));
 
-        remember_vision_rejection(key.clone());
-        assert!(is_vision_rejected(&key));
+        // Single transient rejection does NOT trip the circuit breaker.
+        remember_vision_rejection_at(key.clone(), t0);
+        assert!(!is_vision_rejected_at(&key, t0));
+
+        // Second consecutive rejection activates cooldown.
+        remember_vision_rejection_at(key.clone(), t0 + Duration::from_secs(1));
+        assert!(is_vision_rejected_at(&key, t0 + Duration::from_secs(2)));
+        // Cooldown expires after VISION_REJECTION_COOLDOWN.
+        assert!(!is_vision_rejected_at(
+            &key,
+            t0 + Duration::from_secs(1) + VISION_REJECTION_COOLDOWN + Duration::from_secs(1)
+        ));
+        // Reset clears circuit breaker immediately.
+        reset_vision_rejection(&key);
+        assert!(!is_vision_rejected_at(&key, t0 + Duration::from_secs(2)));
         // Reasoning memo must remain completely unaffected.
         assert!(!is_known_rejected(&key));
     }
 
     #[tokio::test]
-    async fn openai_vision_415_retries_text_only_and_remembers_vision_rejection() {
+    async fn openai_vision_415_retries_text_only_and_trips_cooldown_after_two_consecutive_rejections(
+    ) {
         let (base_url, mut rx) = serve_sequence(vec![
             (
                 "415 Unsupported Media Type",
@@ -2179,39 +2645,43 @@ mod tests {
             ),
             (
                 "200 OK",
-                r#"{"choices":[{"message":{"content":"Polished"},"finish_reason":"stop"}]}"#,
+                r#"{"choices":[{"message":{"content":"First"},"finish_reason":"stop"}]}"#,
+            ),
+            (
+                "415 Unsupported Media Type",
+                r#"{"error":"images not supported"}"#,
             ),
             (
                 "200 OK",
                 r#"{"choices":[{"message":{"content":"Second"},"finish_reason":"stop"}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"Third"},"finish_reason":"stop"}]}"#,
             ),
         ])
         .await;
         let prov = provider("custom", &base_url);
         let model = "text-only-openai-test";
 
-        let res = send_chat_completion_with_system_image_and_telemetry(
+        // 1st call: image rejected -> falls back to text-only, but does NOT trip cooldown yet.
+        let res1 = send_chat_completion_with_system_image_and_telemetry(
             &prov,
             "key".to_string(),
             model,
-            "raw text".to_string(),
+            "raw text 1".to_string(),
             Some("sys".to_string()),
             false,
             Some("ZmFrZV9qcGVn"),
             None,
         )
         .await;
-        assert_eq!(res, Ok(Some("Polished".to_string())));
+        assert_eq!(res1, Ok(Some("First".to_string())));
+        assert!(rx.recv().await.unwrap().contains("image_url"));
+        assert!(!rx.recv().await.unwrap().contains("image_url"));
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
 
-        let req1 = rx.recv().await.unwrap();
-        assert!(req1.contains("image_url"));
-        assert!(req1.contains("ZmFrZV9qcGVn"));
-
-        let req2 = rx.recv().await.unwrap();
-        assert!(!req2.contains("image_url"));
-        assert!(!req2.contains("ZmFrZV9qcGVn"));
-
-        // Subsequent request skips image directly due to VISION_REJECTIONS memo.
+        // 2nd call: tries image again -> rejected again -> trips cooldown.
         let res2 = send_chat_completion_with_system_image_and_telemetry(
             &prov,
             "key".to_string(),
@@ -2224,21 +2694,119 @@ mod tests {
         )
         .await;
         assert_eq!(res2, Ok(Some("Second".to_string())));
-        let req3 = rx.recv().await.unwrap();
-        assert!(!req3.contains("image_url"));
+        assert!(rx.recv().await.unwrap().contains("image_url"));
+        assert!(!rx.recv().await.unwrap().contains("image_url"));
+        assert!(is_vision_rejected(&endpoint_key(&prov, model)));
+
+        // 3rd call: skips image directly during cooldown.
+        let res3 = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw text 3".to_string(),
+            Some("sys".to_string()),
+            false,
+            Some("ZmFrZV9qcGVn"),
+            None,
+        )
+        .await;
+        assert_eq!(res3, Ok(Some("Third".to_string())));
+        assert!(!rx.recv().await.unwrap().contains("image_url"));
     }
 
     #[tokio::test]
-    async fn anthropic_vision_400_retries_text_only_and_remembers_vision_rejection() {
+    async fn openai_vision_fallback_restores_reasoning_disable_params() {
+        let (base_url, mut rx) = serve_sequence(vec![
+            ("400 Bad Request", r#"{"error":"image payload rejected"}"#),
+            ("400 Bad Request", r#"{"error":"image payload rejected"}"#),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"PolishedNoThink"},"finish_reason":"stop"}]}"#,
+            ),
+        ])
+        .await;
+        let prov = provider("custom", &base_url);
+        let model = "vision-restore-reasoning-test";
+
+        let res = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw text".to_string(),
+            Some("sys".to_string()),
+            true,
+            Some("ZmFrZV9qcGVn"),
+            None,
+        )
+        .await;
+        assert_eq!(res, Ok(Some("PolishedNoThink".to_string())));
+
+        // Attempt 0: image + reasoning_effort
+        let req1 = rx.recv().await.unwrap();
+        assert!(req1.contains("image_url"));
+        assert!(req1.contains("reasoning_effort"));
+
+        // Attempt 1 (Step 1): image without reasoning_effort
+        let req2 = rx.recv().await.unwrap();
+        assert!(req2.contains("image_url"));
+        assert!(!req2.contains("reasoning_effort"));
+
+        // Attempt 2 (Step 2): text-only WITH reasoning_effort restored!
+        let req3 = rx.recv().await.unwrap();
+        assert!(!req3.contains("image_url"));
+        assert!(req3.contains("reasoning_effort"));
+        assert!(!is_known_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[tokio::test]
+    async fn openai_transient_522_retries_once_preserving_image_and_reasoning() {
+        let (base_url, mut rx) = serve_sequence(vec![
+            ("522 Origin Connection Time-out", ""),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"RecoveredWithImg"},"finish_reason":"stop"}]}"#,
+            ),
+        ])
+        .await;
+        let prov = provider("custom", &base_url);
+        let model = "transient-522-vision-test";
+
+        let res = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw text".to_string(),
+            Some("sys".to_string()),
+            true,
+            Some("ZmFrZV9qcGVn"),
+            None,
+        )
+        .await;
+        assert_eq!(res, Ok(Some("RecoveredWithImg".to_string())));
+
+        let req1 = rx.recv().await.unwrap();
+        assert!(req1.contains("image_url"));
+        assert!(req1.contains("reasoning_effort"));
+
+        let req2 = rx.recv().await.unwrap();
+        assert!(req2.contains("image_url"));
+        assert!(req2.contains("reasoning_effort"));
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[tokio::test]
+    async fn anthropic_vision_400_retries_text_only_and_trips_after_two_consecutive() {
         let (base_url, mut rx) = serve_sequence(vec![
             ("400 Bad Request", r#"{"error":"vision unsupported"}"#),
-            ("200 OK", r#"{"type":"message","role":"assistant","content":[{"type":"text","text":"Cleaned"}]}"#),
+            ("200 OK", r#"{"type":"message","role":"assistant","content":[{"type":"text","text":"Cleaned1"}]}"#),
+            ("400 Bad Request", r#"{"error":"vision unsupported"}"#),
+            ("200 OK", r#"{"type":"message","role":"assistant","content":[{"type":"text","text":"Cleaned2"}]}"#),
         ])
         .await;
         let prov = anthropic_format_provider(&base_url);
         let model = "text-only-claude-test";
 
-        let res = send_chat_completion_with_system_image_and_telemetry(
+        let res1 = send_chat_completion_with_system_image_and_telemetry(
             &prov,
             "key".to_string(),
             model,
@@ -2249,15 +2817,174 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(res, Ok(Some("Cleaned".to_string())));
+        assert_eq!(res1, Ok(Some("Cleaned1".to_string())));
+        assert!(rx.recv().await.unwrap().contains("YW50aHJvcGljX2pwZWc="));
+        assert!(!rx.recv().await.unwrap().contains("YW50aHJvcGljX2pwZWc="));
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
 
-        let req1 = rx.recv().await.unwrap();
-        assert!(req1.contains("YW50aHJvcGljX2pwZWc="));
-        assert!(req1.contains(r#""media_type":"image/jpeg""#));
-
-        let req2 = rx.recv().await.unwrap();
-        assert!(!req2.contains("YW50aHJvcGljX2pwZWc="));
+        let res2 = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw text 2".to_string(),
+            Some("sys".to_string()),
+            false,
+            Some("YW50aHJvcGljX2pwZWc="),
+            None,
+        )
+        .await;
+        assert_eq!(res2, Ok(Some("Cleaned2".to_string())));
+        assert!(rx.recv().await.unwrap().contains("YW50aHJvcGljX2pwZWc="));
+        assert!(!rx.recv().await.unwrap().contains("YW50aHJvcGljX2pwZWc="));
         assert!(is_vision_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[test]
+    fn vision_rejection_half_open_single_failure_expires_after_cooldown() {
+        let p = provider("custom", "https://half-open.example/v1/");
+        let key = endpoint_key(&p, "half-open-model");
+        let t0 = Instant::now();
+        remember_vision_rejection_at(key.clone(), t0);
+        assert!(!is_vision_rejected_at(&key, t0));
+        let t1 = t0 + VISION_REJECTION_COOLDOWN + Duration::from_secs(5);
+        remember_vision_rejection_at(key.clone(), t1);
+        assert!(!is_vision_rejected_at(&key, t1));
+    }
+
+    #[tokio::test]
+    async fn openai_vision_success_resets_prior_single_rejection() {
+        let (base_url, mut rx) = serve_sequence(vec![
+            ("415 Unsupported Media Type", r#"{"error":"transient"}"#),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"Fallback1"},"finish_reason":"stop"}]}"#,
+            ),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"VisionOk"},"finish_reason":"stop"}]}"#,
+            ),
+            ("415 Unsupported Media Type", r#"{"error":"transient2"}"#),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"Fallback2"},"finish_reason":"stop"}]}"#,
+            ),
+        ])
+        .await;
+        let prov = provider("custom", &base_url);
+        let model = "vision-reset-on-success-test";
+
+        assert_eq!(
+            send_chat_completion_with_system_image_and_telemetry(
+                &prov,
+                "k".into(),
+                model,
+                "a".into(),
+                Some("s".into()),
+                false,
+                Some("aW1n"),
+                None
+            )
+            .await,
+            Ok(Some("Fallback1".to_string()))
+        );
+        let _ = rx.recv().await;
+        let _ = rx.recv().await;
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
+
+        assert_eq!(
+            send_chat_completion_with_system_image_and_telemetry(
+                &prov,
+                "k".into(),
+                model,
+                "b".into(),
+                Some("s".into()),
+                false,
+                Some("aW1n"),
+                None
+            )
+            .await,
+            Ok(Some("VisionOk".to_string()))
+        );
+        assert!(rx.recv().await.unwrap().contains("image_url"));
+
+        assert_eq!(
+            send_chat_completion_with_system_image_and_telemetry(
+                &prov,
+                "k".into(),
+                model,
+                "c".into(),
+                Some("s".into()),
+                false,
+                Some("aW1n"),
+                None
+            )
+            .await,
+            Ok(Some("Fallback2".to_string()))
+        );
+        assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[tokio::test]
+    async fn openai_rejects_both_image_and_reasoning_falls_back_cleanly() {
+        let (base_url, mut rx) = serve_sequence(vec![
+            ("400 Bad Request", r#"{"error":"bad image and reasoning"}"#),
+            ("400 Bad Request", r#"{"error":"bad image"}"#),
+            ("400 Bad Request", r#"{"error":"bad reasoning"}"#),
+            (
+                "200 OK",
+                r#"{"choices":[{"message":{"content":"BothStripped"},"finish_reason":"stop"}]}"#,
+            ),
+        ])
+        .await;
+        let prov = provider("custom", &base_url);
+        let model = "rejects-both-image-and-reasoning-test";
+
+        let res = send_chat_completion_with_system_image_and_telemetry(
+            &prov,
+            "key".to_string(),
+            model,
+            "raw".to_string(),
+            Some("sys".to_string()),
+            true,
+            Some("aW1n"),
+            None,
+        )
+        .await;
+        assert_eq!(res, Ok(Some("BothStripped".to_string())));
+
+        let r1 = rx.recv().await.unwrap();
+        assert!(r1.contains("image_url") && r1.contains("reasoning_effort"));
+        let r2 = rx.recv().await.unwrap();
+        assert!(r2.contains("image_url") && !r2.contains("reasoning_effort"));
+        let r3 = rx.recv().await.unwrap();
+        assert!(!r3.contains("image_url") && r3.contains("reasoning_effort"));
+        let r4 = rx.recv().await.unwrap();
+        assert!(!r4.contains("image_url") && !r4.contains("reasoning_effort"));
+        assert!(is_known_rejected(&endpoint_key(&prov, model)));
+    }
+
+    #[test]
+    fn sanitize_error_body_redacts_base64_tokens_transcript_and_bounds_length() {
+        let long_b64 = "A".repeat(140);
+        let raw = format!(
+            "DATA:IMAGE/jpeg;base64,ABC123 raw={long_b64} Bearer secret_tok_999 sk-abcdefghijklmnop12345 <transcript>private speech</transcript>"
+        );
+        let clean = sanitize_error_body(&raw);
+        assert!(!clean.contains("ABC123"));
+        assert!(!clean.contains(&long_b64));
+        assert!(!clean.contains("secret_tok_999"));
+        assert!(!clean.contains("sk-abcdefghijklmnop12345"));
+        assert!(!clean.contains("private speech"));
+        assert!(clean.contains("<redacted-image-data>"));
+        assert!(clean.contains("<redacted-base64>"));
+        assert!(clean.contains("<redacted-token>"));
+        assert!(clean.contains("<redacted-key>"));
+        assert!(clean.contains("<redacted-transcript>"));
+
+        let huge = "x".repeat(2000);
+        let bounded = sanitize_error_body(&huge);
+        assert!(bounded.ends_with("...(truncated)"));
+        assert!(bounded.chars().count() <= MAX_SANITIZED_ERROR_BODY_CHARS + 20);
     }
 
     #[test]
