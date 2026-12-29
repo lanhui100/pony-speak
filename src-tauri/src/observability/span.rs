@@ -877,3 +877,52 @@ impl Drop for LlmChatSpan {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn near_field_attribute_keys_stay_under_pony_namespace() {
+        let keys = [
+            ATTR_NEAR_FIELD_ENABLED,
+            ATTR_NEAR_FIELD_BASELINE_RMS,
+            ATTR_NEAR_FIELD_ENERGY_RATIO_DB,
+            ATTR_NEAR_FIELD_REJECTED_FRAMES,
+            ATTR_NEAR_FIELD_ACOUSTIC_PENALTY_DB,
+            ATTR_NEAR_FIELD_REJECTION_REASON,
+        ];
+        for key in keys {
+            assert!(
+                key.starts_with("pony.near_field."),
+                "unexpected near-field attribute namespace: {key}"
+            );
+            assert!(
+                !key.starts_with("gen_ai."),
+                "near-field attribute must not pollute gen_ai.*: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_near_field_handles_disabled_trace_and_non_finite_values() {
+        let trace = DictationTrace::start("test-near-field-session");
+        trace.record_near_field(&NearFieldMetrics {
+            enabled: true,
+            baseline_rms: 0.06,
+            energy_ratio_db: Some(-1.5),
+            rejected_frames: 4,
+            acoustic_penalty_db: 1.2,
+            rejection_reason: Some("low_energy_ratio"),
+        });
+        trace.record_near_field(&NearFieldMetrics {
+            enabled: false,
+            baseline_rms: f64::NAN,
+            energy_ratio_db: Some(f64::INFINITY),
+            rejected_frames: 0,
+            acoustic_penalty_db: f64::NEG_INFINITY,
+            rejection_reason: None,
+        });
+        trace.finish();
+    }
+}

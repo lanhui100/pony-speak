@@ -105,8 +105,6 @@ pub fn validate_enrollment_audio(pcm_16k: &[f32]) -> Result<EnrollmentQuality> {
 }
 
 impl VoiceprintProfile {
-    /// Return the median finite positive RMS across enrolled samples, used to
-    /// bootstrap the near-field gate baseline before per-device EMA converges.
     /// Returns the stored near-field calibration RMS if valid, falling back to
     /// the live median of enrolled sample RMS values for legacy v1 profiles.
     pub fn effective_near_field_rms(&self) -> Option<f32> {
@@ -115,6 +113,7 @@ impl VoiceprintProfile {
             .or_else(|| self.median_sample_rms())
     }
 
+    /// Return the median finite positive RMS across enrolled samples.
     pub fn median_sample_rms(&self) -> Option<f32> {
         let mut values: Vec<f32> = self
             .samples

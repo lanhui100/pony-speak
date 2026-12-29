@@ -154,7 +154,7 @@ impl VoiceprintManager {
         let guard = self.profile.try_read().ok()?;
         guard
             .as_ref()
-            .and_then(VoiceprintProfile::median_sample_rms)
+            .and_then(VoiceprintProfile::effective_near_field_rms)
     }
 
     pub fn status(&self) -> VoiceprintStatus {

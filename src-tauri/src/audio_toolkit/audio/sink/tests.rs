@@ -501,4 +501,55 @@ fn capture_sink_spectral_suppressor_attenuates_noise_and_preserves_sample_count(
     assert_eq!(captured.samples.len(), 12 * LARGE_FRAME);
     assert!(captured.samples.iter().all(|s| s.is_finite()));
     assert!(safe_frame_rms(&captured.samples[2 * LARGE_FRAME..]) > 0.08);
+
+    // Run an identical unsuppressed control sink (near_field_config = None) and verify
+    // the spectral suppressor attenuated the noise-only prefill frames.
+    let inner_ctrl = ScriptedVad {
+        frame_samples: LARGE_FRAME,
+        ..Default::default()
+    };
+    let smoothed_ctrl = SmoothedVad::new(Box::new(inner_ctrl), 2, 2, 1);
+    let vad_ctrl = CaptureVad::new(Box::new(smoothed_ctrl), 2, 4);
+    let (tx_ctrl, _rx_ctrl) = mpsc::channel();
+    let mut ctrl_sink = CaptureSink::new(
+        vad_ctrl,
+        VadPolicy::Offline,
+        false,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx_ctrl,
+    );
+    let mut seed2 = 0x1234_5678u32;
+    let mut noise_frame2 = |amp: f32, first_nonzero: bool| -> Vec<f32> {
+        let mut v: Vec<f32> = (0..LARGE_FRAME)
+            .map(|_| {
+                seed2 = seed2.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed2 >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0) * amp
+            })
+            .collect();
+        v[0] = if first_nonzero { amp } else { 0.0 };
+        v
+    };
+    for _ in 0..16 {
+        let nf = noise_frame2(0.03, false);
+        ctrl_sink.process_chunk(chunk(&nf, LARGE_FRAME));
+    }
+    for f in 0..10 {
+        let mut frame = noise_frame2(0.02, true);
+        for (i, slot) in frame.iter_mut().enumerate() {
+            let t = (f * LARGE_FRAME + i) as f32 / 16_000.0;
+            *slot += 0.15 * (2.0 * std::f32::consts::PI * 350.0 * t).sin();
+        }
+        frame[0] = 0.15;
+        ctrl_sink.process_chunk(chunk(&frame, LARGE_FRAME));
+    }
+    let ctrl_captured = ctrl_sink.finish();
+    let suppressed_prefill_rms = safe_frame_rms(&captured.samples[..2 * LARGE_FRAME]);
+    let control_prefill_rms = safe_frame_rms(&ctrl_captured.samples[..2 * LARGE_FRAME]);
+    assert!(
+        suppressed_prefill_rms < control_prefill_rms * 0.70,
+        "L4 suppressor should attenuate noise-only prefill frames (suppressed={suppressed_prefill_rms:.4}, control={control_prefill_rms:.4})"
+    );
 }

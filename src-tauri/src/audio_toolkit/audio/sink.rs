@@ -486,6 +486,7 @@ impl Sink for CaptureSink {
         // The detector needs whole frames, so the final chunk goes in with its
         // zero padding; at most one frame of silence reaches the recording.
         let rms = self.rms_hpf.frame_rms(real);
+        let mut emitted_speech_rms = rms;
         let vad_is_speech = match self
             .vad
             .detector
@@ -499,6 +500,12 @@ impl Sink for CaptureSink {
                     sup.process_speech(frame, &mut self.spectral_buf);
                     if !self.spectral_buf.is_empty() {
                         Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
+                        // Measure speech RMS on the post-L4 emitted signal so CaptureRmsStats,
+                        // learned baseline_rms, and downstream CaptureRmsStats::from_pcm calls
+                        // share a single consistent energy scale.
+                        let tail_start = self.spectral_buf.len().saturating_sub(real.len());
+                        emitted_speech_rms = HighPassFilter2ndOrder::speech_default()
+                            .frame_rms(&self.spectral_buf[tail_start..]);
                     }
                 } else {
                     Self::emit(&mut self.samples, &self.on_audio, frame);
@@ -525,8 +532,8 @@ impl Sink for CaptureSink {
                 false
             }
         };
-        if vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
-            self.record_speech_rms(rms);
+        if vad_is_speech && emitted_speech_rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+            self.record_speech_rms(emitted_speech_rms);
         }
         self.update_auto_send(
             vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,

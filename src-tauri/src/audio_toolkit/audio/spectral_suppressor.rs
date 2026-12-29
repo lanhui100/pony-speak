@@ -571,4 +571,43 @@ mod tests {
         sup.flush(&mut out);
         assert!(safe_frame_rms(&out[256..1792]) > safe_frame_rms(&speech[256..1792]) * 0.85);
     }
+
+    #[test]
+    fn preserves_high_snr_near_field_speech_waveform_fidelity() {
+        let mut sup = SpectralNearFieldSuppressor::new(NearFieldSensitivity::Balanced);
+        let quiet_room = white_noise(0.002, 16_000 / 2, 0xCAFE_BABE);
+        sup.observe_noise(&quiet_room);
+
+        // Multi-harmonic near-field speech proxy (fundamental + 2nd + 3rd formants)
+        let n = 4096;
+        let speech: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / 16_000.0;
+                0.14 * (2.0 * std::f32::consts::PI * 220.0 * t).sin()
+                    + 0.08 * (2.0 * std::f32::consts::PI * 660.0 * t).sin()
+                    + 0.04 * (2.0 * std::f32::consts::PI * 1320.0 * t).sin()
+            })
+            .collect();
+
+        let mut out = Vec::new();
+        sup.process_speech(&speech, &mut out);
+        sup.flush(&mut out);
+        assert_eq!(out.len(), speech.len());
+
+        // Cosine similarity in steady-state interior confirms near-field voiceprint harmonics are undistorted.
+        let a = &speech[512..3584];
+        let b = &out[512..3584];
+        let dot: f64 = a
+            .iter()
+            .zip(b.iter())
+            .map(|(x, y)| (*x as f64) * (*y as f64))
+            .sum();
+        let na: f64 = a.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt();
+        let nb: f64 = b.iter().map(|y| (*y as f64).powi(2)).sum::<f64>().sqrt();
+        let cos = dot / (na * nb);
+        assert!(
+            cos > 0.99,
+            "high-SNR near-field speech cosine similarity should exceed 0.99, got {cos:.5}"
+        );
+    }
 }

@@ -35,7 +35,7 @@ pub const BIMODAL_SPLIT_MIN_SAMPLES: usize = SAMPLE_RATE * 2;
 /// Minimum length (0.75 s) of each half produced by an energy-valley split so
 /// both halves remain reliably scoreable by the speaker embedder.
 const MIN_BIMODAL_SEGMENT_SAMPLES: usize = (SAMPLE_RATE * 3) / 4;
-/// Minimum linear RMS contrast (2.0x ~= 6 dB) between the louder and quieter
+/// Minimum linear RMS contrast (2.5x ~= 8.0 dB) between the louder and quieter
 /// halves required to trigger bimodal energy-valley splitting.
 const BIMODAL_ENERGY_CONTRAST_RATIO: f32 = 2.5;
 
@@ -758,7 +758,7 @@ mod tests {
             pcm.push(0.08 * 1.414 * (2.0 * std::f32::consts::PI * 300.0 * t).sin());
         }
 
-        let split = find_bimodal_energy_split(&pcm).expect("should detect 6+ dB bimodal split");
+        let split = find_bimodal_energy_split(&pcm).expect("should detect 8+ dB bimodal split");
         assert!(
             (split as isize - (SAMPLE_RATE * 3 / 2) as isize).abs() <= (SAMPLE_RATE / 4) as isize,
             "split should be near 1.5s boundary, got sample {}",

@@ -314,8 +314,9 @@ impl std::fmt::Debug for AcousticNearFieldAnalyzer {
 impl AcousticNearFieldAnalyzer {
     pub fn new(frame_samples: usize) -> Self {
         let fft_len = frame_samples
+            .clamp(MIN_ACOUSTIC_ANALYSIS_SAMPLES, 1024)
             .next_power_of_two()
-            .clamp(MIN_ACOUSTIC_ANALYSIS_SAMPLES, 1024);
+            .min(1024);
         let window_len = frame_samples.clamp(MIN_ACOUSTIC_ANALYSIS_SAMPLES, fft_len);
         let mut planner = FftPlanner::<f32>::new();
         let fft = planner.plan_fft_forward(fft_len);
