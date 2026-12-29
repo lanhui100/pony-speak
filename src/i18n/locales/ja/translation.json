@@ -497,6 +497,30 @@
       "noiseSuppression": {
         "label": "環境ノイズ抑制",
         "description": "音声検出と文字起こしの前に、ファンやキーボード音などの周囲のノイズをリアルタイムで抑えます。"
+      },
+      "nearFieldGate": {
+        "label": "Near-Field Voice Filter",
+        "description": "Block distant background voices (such as TVs or nearby conversations) using an adaptive loudness gate learned from your microphone.",
+        "sensitivity": {
+          "title": "Near-Field Sensitivity",
+          "description": "Controls how strictly distant low-volume voices are filtered out.",
+          "options": {
+            "relaxed": "Relaxed",
+            "balanced": "Balanced",
+            "strict": "Strict"
+          },
+          "descriptions": {
+            "relaxed": "Wider tolerance — best for soft speakers or microphones placed farther away.",
+            "balanced": "Recommended everyday balance — blocks distant chatter while keeping natural speech.",
+            "strict": "Aggressive far-field rejection — best for noisy shared offices when speaking close to the mic."
+          }
+        },
+        "resetBaseline": {
+          "title": "Reset Voice Distance Baseline",
+          "description": "Clear the learned near-field volume baseline for the current microphone so it recalibrates automatically.",
+          "button": "Reset Baseline",
+          "done": "Cleared"
+        }
       }
     },
     "advanced": {

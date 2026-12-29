@@ -993,12 +993,14 @@ impl<'a> ChunkedPreviewDecode<'a> {
             unreachable!("resolved above")
         };
         let chunk_count = self.committed_transcripts.len().max(1);
-        let (text, model_detected_language) = join_chunks(self.committed_transcripts);
+        let (text, model_detected_language, mean_token_confidence) =
+            join_chunks(self.committed_transcripts);
         Ok(Some(RunOutcome {
             setup: *setup,
             text,
             model_detected_language,
             chunk_count: Some(chunk_count),
+            mean_token_confidence,
         }))
     }
 }

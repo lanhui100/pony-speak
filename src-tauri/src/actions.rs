@@ -1857,6 +1857,7 @@ impl ShortcutAction for TranscribeAction {
                 // Read now: by the time transcribing ends, another take may
                 // have replaced it.
                 let input_silent = rm.last_input_silent();
+                let (mut capture_rms_stats, capture_device_key) = rm.last_rms_stats_with_device();
                 debug!(
                     "Recording stopped and samples retrieved in {:?}, sample count: {}",
                     stop_recording_time.elapsed(),
@@ -1901,6 +1902,8 @@ impl ShortcutAction for TranscribeAction {
                     // (>= 1s), overlap `finalize_live` with `voiceprint.verify` so accepted
                     // utterances don't pay the 0.6-3.4s voiceprint cost serially before ASR.
                     let mut samples = samples;
+                    let is_hands_free_session = crate::hands_free::is_active();
+                    let mut voiceprint_borderline = false;
                     let mut parallel_live: Option<(
                         Instant,
                         std::time::SystemTime,
@@ -1912,7 +1915,7 @@ impl ShortcutAction for TranscribeAction {
                         ah.try_state::<Arc<crate::voiceprint::VoiceprintManager>>()
                     {
                         let vp_settings = get_settings(&ah);
-                        let is_hands_free = crate::hands_free::is_active();
+                        let is_hands_free = is_hands_free_session;
                         if vp_settings.voiceprint_enabled {
                             // Overlap live finalization only when audio is >= 1s (no short-clip
                             // padding mismatch) and a live stream is actually open.
@@ -1973,6 +1976,19 @@ impl ShortcutAction for TranscribeAction {
                             }
                             drop(vp_span);
 
+                            // Only treat voiceprint as borderline when speaker verification
+                            // actually scored the clip (>= 500ms and non-sentinel score > 0).
+                            let vp_actually_scored = vp_outcome.decision
+                                != crate::voiceprint::VoiceprintDecisionKind::Skipped
+                                && vp_outcome.audio_ms >= 500
+                                && vp_outcome.score.is_finite()
+                                && vp_outcome.score > 0.0;
+                            voiceprint_borderline = vp_actually_scored
+                                && (matches!(
+                                    vp_outcome.decision,
+                                    crate::voiceprint::VoiceprintDecisionKind::AcceptBorderlinePtt
+                                ) || vp_outcome.score < vp_outcome.high_threshold);
+
                             if !vp_outcome.is_accepted() {
                                 info!(
                                     "Voiceprint gate rejected non-target speaker (score={:.3}, high={:.2}, low={:.2}, infer={}ms)",
@@ -2008,6 +2024,11 @@ impl ShortcutAction for TranscribeAction {
                                     let _ = live_handle.await;
                                 }
                                 tm.cancel_stream();
+                                capture_rms_stats = crate::audio_toolkit::CaptureRmsStats::from_pcm(
+                                    &filtered,
+                                    512,
+                                    capture_rms_stats.baseline_rms,
+                                );
                                 samples = filtered;
                             }
 
@@ -2021,6 +2042,7 @@ impl ShortcutAction for TranscribeAction {
 
                     // Apply Whisper short-clip padding after voiceprint gating so
                     // short-utterance verification sees the true unpadded duration.
+                    let unpadded_duration_ms = (samples.len() as i64 * 1000) / 16_000;
                     crate::managers::audio::AudioRecordingManager::pad_short_samples(&mut samples);
 
                     // Save WAV concurrently with transcription
@@ -2120,6 +2142,7 @@ impl ShortcutAction for TranscribeAction {
                             text: transcription,
                             language,
                             metrics,
+                            mean_token_confidence,
                         }) => {
                             debug!(
                                 "Transcription completed in {:?}: '{}'",
@@ -2144,6 +2167,40 @@ impl ShortcutAction for TranscribeAction {
                                 }
                                 dictation_trace.record_outcome(
                                     "noise_filtered",
+                                    effective_post_process,
+                                    false,
+                                );
+                                dictation_trace.finish();
+                                finish_without_text(&ah, false, sample_count, stop_time);
+                                return;
+                            }
+
+                            let nf_settings = get_settings(&ah);
+                            if let Some(reason) = crate::audio_toolkit::evaluate_post_asr_near_field(
+                                crate::audio_toolkit::PostAsrNearFieldInput {
+                                    enabled: nf_settings.near_field_gate_enabled,
+                                    sensitivity: nf_settings.near_field_gate_sensitivity,
+                                    rms_stats: capture_rms_stats,
+                                    text: &transcription,
+                                    audio_duration_ms: unpadded_duration_ms,
+                                    mean_token_confidence,
+                                    voiceprint_borderline,
+                                    is_hands_free: is_hands_free_session,
+                                },
+                            ) {
+                                info!(
+                                    "Dropping far-field utterance post-ASR (reason={:?}, ratio_db={:?}, conf={:?}, vp_borderline={}, duration_ms={})",
+                                    reason,
+                                    capture_rms_stats.energy_ratio_db(),
+                                    mean_token_confidence,
+                                    voiceprint_borderline,
+                                    unpadded_duration_ms
+                                );
+                                if wav_saved {
+                                    let _ = std::fs::remove_file(&wav_path_for_verify);
+                                }
+                                dictation_trace.record_outcome(
+                                    "near_field_rejected",
                                     effective_post_process,
                                     false,
                                 );
@@ -2471,6 +2528,15 @@ impl ShortcutAction for TranscribeAction {
                                                         "Text pasted successfully in {:?}",
                                                         paste_time.elapsed()
                                                     );
+                                                    if let Some(p75) =
+                                                        capture_rms_stats.speech_p75_rms
+                                                    {
+                                                        crate::settings::update_near_field_baseline(
+                                                            &ah_clone,
+                                                            Some(capture_device_key.as_str()),
+                                                            p75,
+                                                        );
+                                                    }
                                                     if !post_process_failed {
                                                         let settings_mem = get_settings(&ah_clone);
                                                         if let Some(cc) = ah_clone

@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 use handy_recorder::{AudioChunk, Sink};
 
 use crate::audio_toolkit::{
-    audio::{AudioVisualiser, RealtimeDenoiser},
+    audio::{
+        compute_p75_rms, safe_frame_rms, AudioVisualiser, CaptureRmsStats, NearFieldGateConfig,
+        RealtimeDenoiser, DEFAULT_NEAR_FIELD_BASELINE_RMS,
+    },
     constants,
     vad::{VadFrame, VoiceActivityDetector},
 };
@@ -158,14 +161,6 @@ impl AutoSendTracker {
     }
 }
 
-fn frame_rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
-    (sum_sq / samples.len() as f32).sqrt()
-}
-
 /// What a finished recording hands back.
 pub struct CapturedAudio {
     /// 16 kHz mono samples that passed the VAD policy.
@@ -173,6 +168,8 @@ pub struct CapturedAudio {
     /// Every sample received (pre-VAD) was exactly zero, e.g. a muted mic.
     /// False when no audio arrived at all.
     pub input_silent: bool,
+    /// Active speech RMS summary for near-field baseline adaptation and post-ASR gating.
+    pub rms_stats: CaptureRmsStats,
     /// The detector the recording borrowed, for the next one.
     pub vad: CaptureVad,
 }
@@ -197,7 +194,14 @@ pub struct CaptureSink {
     ready: Option<mpsc::Sender<()>>,
     samples: Vec<f32>,
     heard_sound: bool,
+    speech_frame_rms: Vec<f32>,
+    max_speech_rms: f32,
+    near_field_baseline_rms: f32,
 }
+
+/// Cap per-recording RMS samples (~64 s at 32 ms/frame) so long recordings
+/// never accumulate unbounded statistics vectors.
+const MAX_RMS_STAT_FRAMES: usize = 2_000;
 
 /// Spectrum window at 16 kHz: 32 ms, near the overlay's ~30 Hz refresh.
 const VISUALIZER_WINDOW: usize = 512;
@@ -206,18 +210,24 @@ const VISUALIZER_BUCKETS: usize = 16;
 impl CaptureSink {
     /// A sink for one recording. Resets the detector and applies the policy's
     /// hangover tail, so no state carries over from the previous recording.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         mut vad: CaptureVad,
         policy: VadPolicy,
         noise_suppression: bool,
+        near_field_config: Option<NearFieldGateConfig>,
         auto_send_hooks: Option<AutoSendHooks>,
         on_levels: LevelCallback,
         on_audio: AudioFrameCallback,
         ready: mpsc::Sender<()>,
     ) -> Self {
+        let near_field_baseline_rms = near_field_config
+            .map(|cfg| crate::audio_toolkit::audio::sanitize_baseline(cfg.baseline_rms))
+            .unwrap_or(DEFAULT_NEAR_FIELD_BASELINE_RMS);
         if policy != VadPolicy::Disabled {
             let hangover = vad.hangover_for(policy);
             vad.detector.set_hangover_frames(hangover);
+            vad.detector.set_near_field_gate(near_field_config);
             vad.detector.reset();
         }
         let frame_samples = vad.frame_samples();
@@ -248,6 +258,9 @@ impl CaptureSink {
             ready: Some(ready),
             samples: Vec::new(),
             heard_sound: false,
+            speech_frame_rms: Vec::new(),
+            max_speech_rms: 0.0,
+            near_field_baseline_rms,
         }
     }
 
@@ -309,10 +322,17 @@ impl CaptureSink {
                 );
             }
         }
+        let rms_stats = CaptureRmsStats {
+            speech_p75_rms: compute_p75_rms(&self.speech_frame_rms),
+            max_frame_rms: self.max_speech_rms,
+            active_speech_frames: self.speech_frame_rms.len(),
+            baseline_rms: self.near_field_baseline_rms,
+        };
         CapturedAudio {
             samples: self.samples,
             // `ready` is spent on the first chunk, so `None` means audio came.
             input_silent: self.ready.is_none() && !self.heard_sound,
+            rms_stats,
             vad: self.vad,
         }
     }
@@ -341,7 +361,7 @@ impl CaptureSink {
             self.vad_frame_buf
                 .copy_from_slice(&self.vad_pending[..frame_samples]);
             self.vad_pending.drain(..frame_samples);
-            let rms = frame_rms(&self.vad_frame_buf);
+            let rms = safe_frame_rms(&self.vad_frame_buf);
             let vad_is_speech = match self
                 .vad
                 .detector
@@ -354,10 +374,24 @@ impl CaptureSink {
                 }
                 VadFrame::Noise => false,
             };
+            if vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+                self.record_speech_rms(rms);
+            }
             self.update_auto_send(
                 vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,
                 frame_samples,
             );
+        }
+    }
+
+    fn record_speech_rms(&mut self, rms: f32) {
+        if rms.is_finite() && rms > 0.0 {
+            if rms > self.max_speech_rms {
+                self.max_speech_rms = rms;
+            }
+            if self.speech_frame_rms.len() < MAX_RMS_STAT_FRAMES {
+                self.speech_frame_rms.push(rms);
+            }
         }
     }
 
@@ -389,8 +423,11 @@ impl Sink for CaptureSink {
                 (self.on_levels)(levels);
             }
             if self.policy == VadPolicy::Disabled {
-                let rms = frame_rms(&self.denoised_buf);
+                let rms = safe_frame_rms(&self.denoised_buf);
                 let len = self.denoised_buf.len();
+                if rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
+                    self.record_speech_rms(rms);
+                }
                 Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
                 self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, len);
                 return;
@@ -405,7 +442,10 @@ impl Sink for CaptureSink {
         }
 
         if self.policy == VadPolicy::Disabled {
-            let rms = frame_rms(real);
+            let rms = safe_frame_rms(real);
+            if rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
+                self.record_speech_rms(rms);
+            }
             Self::emit(&mut self.samples, &self.on_audio, real);
             self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, real.len());
             return;
@@ -413,7 +453,7 @@ impl Sink for CaptureSink {
 
         // The detector needs whole frames, so the final chunk goes in with its
         // zero padding; at most one frame of silence reaches the recording.
-        let rms = frame_rms(real);
+        let rms = safe_frame_rms(real);
         let vad_is_speech = match self
             .vad
             .detector
@@ -426,6 +466,9 @@ impl Sink for CaptureSink {
             }
             VadFrame::Noise => false,
         };
+        if vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+            self.record_speech_rms(rms);
+        }
         self.update_auto_send(
             vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,
             real.len(),

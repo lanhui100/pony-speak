@@ -1,6 +1,6 @@
 use anyhow::Result;
 
-use crate::audio_toolkit::constants;
+use crate::audio_toolkit::{audio::NearFieldGateConfig, constants};
 
 pub const VAD_PREFILL_MS: u64 = 450;
 pub const VAD_OFFLINE_HANGOVER_MS: u64 = 450;
@@ -44,6 +44,10 @@ pub trait VoiceActivityDetector: Send + Sync {
     /// Set the post-speech hangover tail (in backend-sized frames) applied to
     /// subsequent frames. Detectors without a smoothing tail can ignore this.
     fn set_hangover_frames(&mut self, _frames: usize) {}
+
+    /// Configure (or disable with `None`) the near-field hysteresis energy gate.
+    /// Detectors without near-field gating can ignore this.
+    fn set_near_field_gate(&mut self, _config: Option<NearFieldGateConfig>) {}
 
     /// End-of-recording diagnostic snapshot, taken after the final frame.
     /// Purely observational — implementations must not change what they emit.

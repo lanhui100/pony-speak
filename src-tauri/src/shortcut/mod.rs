@@ -1525,6 +1525,37 @@ pub fn change_noise_suppression_setting(app: AppHandle, enabled: bool) -> Result
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_near_field_gate_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.near_field_gate_enabled = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_near_field_gate_sensitivity_setting(
+    app: AppHandle,
+    sensitivity: crate::audio_toolkit::NearFieldSensitivity,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.near_field_gate_sensitivity = sensitivity;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn reset_near_field_baseline(app: AppHandle) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    let key = settings::near_field_device_key(settings.selected_microphone.as_deref());
+    settings.near_field_rms_baselines.remove(&key);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_auto_send_on_silence_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.auto_send_on_silence = enabled;

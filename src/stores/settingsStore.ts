@@ -7,6 +7,7 @@ import type {
   AutoSendPace,
   VoiceprintScope,
   VoiceprintSensitivity,
+  NearFieldSensitivity,
   PostProcessApiFormat,
   ChineseScript,
   TranscribeAcceleratorSetting,
@@ -209,6 +210,24 @@ const settingUpdaters: {
   vad_enabled: (value) => commands.changeVadEnabledSetting(value as boolean),
   noise_suppression_enabled: (value) =>
     commands.changeNoiseSuppressionSetting(value as boolean),
+  near_field_gate_enabled: async (value) => {
+    const result = await commands.changeNearFieldGateEnabledSetting(
+      value as boolean,
+    );
+    if (result.status === "error") {
+      notify({ title: result.error });
+      throw new Error(result.error);
+    }
+  },
+  near_field_gate_sensitivity: async (value) => {
+    const result = await commands.changeNearFieldGateSensitivitySetting(
+      value as NearFieldSensitivity,
+    );
+    if (result.status === "error") {
+      notify({ title: result.error });
+      throw new Error(result.error);
+    }
+  },
   voiceprint_enabled: (value) =>
     commands.changeVoiceprintEnabledSetting(value as boolean),
   voiceprint_scope: (value) =>
