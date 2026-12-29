@@ -96,10 +96,10 @@ const MicIcon: React.FC<{ className?: string }> = ({ className }) => (
 );
 
 /**
- * Tight-fit capsule overlay (`recording_overlay` window).
+ * Capsule overlay (`recording_overlay` window).
  * Renders the circular deactivated mic icon, ultra-slim waveform pill, or
- * compact notice / clipboard badge directly inside the native frosted-glass
- * window with zero transparent outer padding (no clipped shadow lines).
+ * compact notice / clipboard badge. Tight-fit on macOS/Linux; 14px symmetric
+ * transparent outer padding on Windows so arcs and ambient shadow never clip.
  */
 const CapsuleOverlay: React.FC = () => {
   const { t } = useTranslation();
@@ -418,6 +418,11 @@ const needsPreviewSpace = (committed: string, tentative: string): boolean => {
   return true;
 };
 
+interface PreviewPlacementEvent {
+  vertical: "above" | "below";
+  horizontal: "left" | "center" | "right";
+}
+
 const PreviewOverlay: React.FC = () => {
   const { t } = useTranslation();
   const [isVisible, setIsVisible] = useState(false);
@@ -430,6 +435,9 @@ const PreviewOverlay: React.FC = () => {
   });
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [dockPosition, setDockPosition] = useState<OverlayPosition>("bottom");
+  const [placement, setPlacement] = useState<PreviewPlacementEvent | null>(
+    null,
+  );
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
@@ -442,9 +450,20 @@ const PreviewOverlay: React.FC = () => {
   }>({ visible: false, width: 0, height: 0 });
 
   const direction = getLanguageDirection(i18n.language);
-  const verticalClass = isTopPosition(dockPosition) ? "top" : "bottom";
-  const horizontalClass =
-    dockPosition === "top_left" || dockPosition === "bottom_left"
+  const verticalClass = placement
+    ? placement.vertical === "below"
+      ? "top"
+      : "bottom"
+    : isTopPosition(dockPosition)
+      ? "top"
+      : "bottom";
+  const horizontalClass = placement
+    ? placement.horizontal === "left"
+      ? "align-left"
+      : placement.horizontal === "right"
+        ? "align-right"
+        : ""
+    : dockPosition === "top_left" || dockPosition === "bottom_left"
       ? "align-left"
       : dockPosition === "top_right" || dockPosition === "bottom_right"
         ? "align-right"
@@ -476,7 +495,17 @@ const PreviewOverlay: React.FC = () => {
       register(
         await listen<OverlayPosition>("overlay-position-changed", (event) => {
           setDockPosition(event.payload);
+          setPlacement(null);
         }),
+      );
+
+      register(
+        await listen<PreviewPlacementEvent>(
+          "overlay-preview-placement",
+          (event) => {
+            setPlacement(event.payload);
+          },
+        ),
       );
 
       register(
@@ -651,7 +680,10 @@ const PreviewOverlay: React.FC = () => {
   ]);
 
   return (
-    <div dir="ltr" className={`ov-preview-root ${verticalClass} ${horizontalClass}`}>
+    <div
+      dir="ltr"
+      className={`ov-preview-root ${verticalClass} ${horizontalClass}`}
+    >
       {showPreviewBubble && (
         <div
           ref={probeRef}
