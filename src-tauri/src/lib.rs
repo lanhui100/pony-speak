@@ -293,7 +293,8 @@ fn initialize_core_logic(
     let mut tray_builder = TrayIconBuilder::with_id("pony-speak")
         .icon(initial_icon)
         .tooltip(tray::tray_tooltip())
-        .icon_as_template(true);
+        // Keep pearlescent white tile & vermilion accent intact on macOS instead of monochrome template tinting.
+        .icon_as_template(false);
 
     // Windows notification-area convention: left click opens the app, right click
     // shows the menu. Elsewhere (macOS menu bar, Linux) the menu stays on left click.
