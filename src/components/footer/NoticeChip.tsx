@@ -42,18 +42,22 @@ const NoticeChip: React.FC = () => {
         ? errorText
         : warningText;
 
+  const toneClasses =
+    errors > 0
+      ? "border-error/30 bg-error-wash text-error hover:bg-error/20 aria-expanded:bg-error/20"
+      : "border-warning/30 bg-warning-wash text-warning hover:bg-warning/20 aria-expanded:bg-warning/20";
+
   return (
     <button
       type="button"
       data-notices
       aria-expanded={panelOpen}
+      aria-controls="notice-panel"
       onClick={panelOpen ? hide : openPanel}
-      className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm text-ink-2 transition-colors hover:text-text aria-expanded:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
+      className={`flex h-7 max-w-[220px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[11px] font-medium transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary ${toneClasses}`}
     >
-      <NoticeBadgeIcon
-        className={`h-3 w-3 ${errors > 0 ? "text-error" : "text-warning"}`}
-      />
-      {chipText}
+      <NoticeBadgeIcon className="h-3 w-3 shrink-0" />
+      <span className="truncate">{chipText}</span>
     </button>
   );
 };

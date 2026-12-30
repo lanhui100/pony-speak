@@ -820,7 +820,9 @@
       "showMore": "Meer tonen",
       "showLess": "Minder tonen",
       "dropTitle": "Loslaten om te transcriberen",
-      "dropDescription": "Het verschijnt in de geschiedenis."
+      "dropDescription": "Het verschijnt in de geschiedenis.",
+      "polishFailed": "Bewerking mislukt · Ruwe tekst",
+      "polishFailedTooltip": "AI-nabewerking is mislukt; de ruwe transcriptie is opgeslagen."
     },
     "debug": {
       "title": "Probleemoplossing",

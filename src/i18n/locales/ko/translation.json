@@ -820,7 +820,9 @@
       "showMore": "더 보기",
       "showLess": "간략히 보기",
       "dropTitle": "놓아서 받아쓰기",
-      "dropDescription": "기록에 표시됩니다."
+      "dropDescription": "기록에 표시됩니다.",
+      "polishFailed": "다듬기 실패 · 원문",
+      "polishFailedTooltip": "이 항목의 AI 후처리에 실패하여 원본 전사 텍스트가 저장되었습니다."
     },
     "debug": {
       "title": "디버그",

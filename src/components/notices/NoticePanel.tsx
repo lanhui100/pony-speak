@@ -80,7 +80,11 @@ const NoticeCard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       if (event.key === "Escape") hide();
     };
     const handleClickOutside = (event: MouseEvent) => {
-      if (!(event.target as Element).closest("[data-notices]")) hide();
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.closest("[data-notices]")
+      )
+        hide();
     };
     document.addEventListener("keydown", handleKeyDown);
     document.addEventListener("mousedown", handleClickOutside);
@@ -90,12 +94,14 @@ const NoticeCard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     };
   }, [panelOpen, hide]);
 
-  // Over dialogs. Onboarding has no footer, and its Continue button is where
-  // the card would be, so there it sits below the window's top bar.
-  const position = footerShown ? "bottom-9" : "top-14";
+  // Over dialogs. In the main window, NoticeChip sits in the h-11 top-right
+  // header, so the panel opens directly below it (`top-12`). During onboarding
+  // there is no header bar, so it sits slightly lower at `top-14`.
+  const position = footerShown ? "top-12" : "top-14";
 
   return (
     <div
+      id="notice-panel"
       data-notices
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}

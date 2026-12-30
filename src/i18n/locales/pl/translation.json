@@ -820,7 +820,9 @@
       "showMore": "Pokaż więcej",
       "showLess": "Pokaż mniej",
       "dropTitle": "Upuść, aby transkrybować",
-      "dropDescription": "Pojawi się w historii."
+      "dropDescription": "Pojawi się w historii.",
+      "polishFailed": "Błąd poprawy · Surowy tekst",
+      "polishFailedTooltip": "Przetwarzanie końcowe AI nie powiodło się; zapisano surową transkrypcję."
     },
     "debug": {
       "title": "Debugowanie",

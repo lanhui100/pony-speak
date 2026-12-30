@@ -820,7 +820,9 @@
       "showMore": "Daha fazla göster",
       "showLess": "Daha az göster",
       "dropTitle": "Yazıya dökmek için bırakın",
-      "dropDescription": "Geçmiş'te görünecek."
+      "dropDescription": "Geçmiş'te görünecek.",
+      "polishFailed": "Düzenleme başarısız · Ham metin",
+      "polishFailedTooltip": "Yapay zeka son işlemesi başarısız oldu; ham metin kaydedildi."
     },
     "debug": {
       "title": "Hata Ayıklama",

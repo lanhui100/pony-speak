@@ -820,7 +820,9 @@
       "showMore": "Xem thêm",
       "showLess": "Thu gọn",
       "dropTitle": "Thả để chép lời",
-      "dropDescription": "Nó sẽ xuất hiện trong Lịch sử."
+      "dropDescription": "Nó sẽ xuất hiện trong Lịch sử.",
+      "polishFailed": "Chỉnh sửa thất bại · Văn bản gốc",
+      "polishFailedTooltip": "Xử lý hậu kỳ AI thất bại; bản ghi gốc đã được lưu."
     },
     "debug": {
       "title": "Gỡ lỗi",

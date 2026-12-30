@@ -820,7 +820,9 @@
       "showMore": "Zobrazit více",
       "showLess": "Zobrazit méně",
       "dropTitle": "Pusťte pro přepis",
-      "dropDescription": "Zobrazí se v historii."
+      "dropDescription": "Zobrazí se v historii.",
+      "polishFailed": "Úprava selhala · Původní text",
+      "polishFailedTooltip": "Post-processing pomocí AI selhal; byl uložen původní přepis."
     },
     "debug": {
       "title": "Ladění",

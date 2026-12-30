@@ -820,7 +820,9 @@
       "showMore": "显示更多",
       "showLess": "收起",
       "dropTitle": "拖放到此处进行转录",
-      "dropDescription": "它会出现在历史记录中。"
+      "dropDescription": "它会出现在历史记录中。",
+      "polishFailed": "润色失败 · 原文",
+      "polishFailedTooltip": "该条记录的 AI 润色失败，已回退保存原始转写文本。"
     },
     "debug": {
       "title": "调试",

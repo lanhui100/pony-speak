@@ -820,7 +820,9 @@
       "showMore": "Mostra di più",
       "showLess": "Mostra di meno",
       "dropTitle": "Rilascia per trascrivere",
-      "dropDescription": "Comparirà nella cronologia."
+      "dropDescription": "Comparirà nella cronologia.",
+      "polishFailed": "Rifinitura non riuscita · Testo originale",
+      "polishFailedTooltip": "La post-elaborazione IA non è riuscita; è stata salvata la trascrizione originale."
     },
     "debug": {
       "title": "Debug",

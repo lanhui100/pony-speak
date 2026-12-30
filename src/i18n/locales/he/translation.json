@@ -820,7 +820,9 @@
       "showMore": "הצג עוד",
       "showLess": "הצג פחות",
       "dropTitle": "שחררו כדי לתמלל",
-      "dropDescription": "הוא יופיע בהיסטוריה."
+      "dropDescription": "הוא יופיע בהיסטוריה.",
+      "polishFailed": "הליטוש נכשל · טקסט גולמי",
+      "polishFailedTooltip": "העיבוד המשלים ב-AI נכשל; התמלול הגולמי נשמר."
     },
     "debug": {
       "title": "ניפוי שגיאות",

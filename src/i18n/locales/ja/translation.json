@@ -820,7 +820,9 @@
       "showMore": "もっと見る",
       "showLess": "閉じる",
       "dropTitle": "ドロップして文字起こし",
-      "dropDescription": "履歴に表示されます。"
+      "dropDescription": "履歴に表示されます。",
+      "polishFailed": "整形失敗 · 原文",
+      "polishFailedTooltip": "この項目の AI 後処理に失敗したため、元の文字起こしが保存されました。"
     },
     "debug": {
       "title": "デバッグ",

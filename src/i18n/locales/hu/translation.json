@@ -820,7 +820,9 @@
       "showMore": "Több megjelenítése",
       "showLess": "Kevesebb megjelenítése",
       "dropTitle": "Engedd el az átíráshoz",
-      "dropDescription": "Megjelenik az Előzményekben."
+      "dropDescription": "Megjelenik az Előzményekben.",
+      "polishFailed": "Javítás sikertelen · Nyers szöveg",
+      "polishFailedTooltip": "Az AI utófeldolgozás sikertelen volt; a nyers átirat lett elmentve."
     },
     "debug": {
       "title": "Hibakeresés",

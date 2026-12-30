@@ -820,7 +820,9 @@
       "showMore": "Show more",
       "showLess": "Show less",
       "dropTitle": "Drop to transcribe",
-      "dropDescription": "It'll show up in History."
+      "dropDescription": "It'll show up in History.",
+      "polishFailed": "Polish failed · Raw text",
+      "polishFailedTooltip": "AI post-processing failed for this entry, so the raw transcription was saved."
     },
     "debug": {
       "title": "Debug",

@@ -820,7 +820,9 @@
       "showMore": "Mehr anzeigen",
       "showLess": "Weniger anzeigen",
       "dropTitle": "Zum Transkribieren ablegen",
-      "dropDescription": "Es erscheint im Verlauf."
+      "dropDescription": "Es erscheint im Verlauf.",
+      "polishFailed": "Aufbereitung fehlgeschlagen · Rohtext",
+      "polishFailedTooltip": "Die KI-Nachbearbeitung ist fehlgeschlagen; der Rohtext wurde gespeichert."
     },
     "debug": {
       "title": "Debug",

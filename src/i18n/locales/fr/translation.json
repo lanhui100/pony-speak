@@ -820,7 +820,9 @@
       "showMore": "Afficher plus",
       "showLess": "Afficher moins",
       "dropTitle": "Déposez pour transcrire",
-      "dropDescription": "Il apparaîtra dans l'historique."
+      "dropDescription": "Il apparaîtra dans l'historique.",
+      "polishFailed": "Échec de retouche · Texte brut",
+      "polishFailedTooltip": "Le post-traitement IA a échoué ; la transcription brute a été enregistrée."
     },
     "debug": {
       "title": "Débogage",

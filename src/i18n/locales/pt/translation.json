@@ -820,7 +820,9 @@
       "showMore": "Mostrar mais",
       "showLess": "Mostrar menos",
       "dropTitle": "Solte para transcrever",
-      "dropDescription": "Ele aparecerá no histórico."
+      "dropDescription": "Ele aparecerá no histórico.",
+      "polishFailed": "Falha no polimento · Texto original",
+      "polishFailedTooltip": "O pós-processamento por IA falhou; a transcrição original foi salva."
     },
     "debug": {
       "title": "Depuração",

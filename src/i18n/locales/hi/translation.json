@@ -820,7 +820,9 @@
       "showMore": "और दिखाएँ",
       "showLess": "कम दिखाएँ",
       "dropTitle": "ट्रांसक्राइब करने के लिए छोड़ें",
-      "dropDescription": "यह इतिहास में दिखाई देगा।"
+      "dropDescription": "यह इतिहास में दिखाई देगा।",
+      "polishFailed": "सुधार विफल · मूल पाठ",
+      "polishFailedTooltip": "AI पोस्ट-प्रोसेसिंग विफल रही; मूल ट्रांसक्रिप्शन सहेजा गया।"
     },
     "debug": {
       "title": "डिबग",

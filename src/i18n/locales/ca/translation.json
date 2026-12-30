@@ -820,7 +820,9 @@
       "showMore": "Mostra'n més",
       "showLess": "Mostra'n menys",
       "dropTitle": "Deixa anar per transcriure",
-      "dropDescription": "Apareixerà a l'historial."
+      "dropDescription": "Apareixerà a l'historial.",
+      "polishFailed": "Error de polit · Text original",
+      "polishFailedTooltip": "Ha fallat el postprocessament d'IA; s'ha desat la transcripció original."
     },
     "debug": {
       "title": "Depuració",

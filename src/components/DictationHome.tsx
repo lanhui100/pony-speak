@@ -18,6 +18,8 @@ import { HandsFreeMode } from "./settings/HandsFreeMode";
 import { ShortcutInput } from "./settings/ShortcutInput";
 import { AutoSendPace } from "./settings/AutoSendPace";
 import { copyToClipboard } from "./settings/history/clipboard";
+import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
+import { isPostProcessDegraded } from "@/components/settings/history/status";
 import { formatDateTime } from "@/utils/dateFormat";
 
 interface DictationHomeProps {
@@ -221,12 +223,25 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
 
               return (
                 <div key={entry.id} className="px-4 py-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-ink-3 tabular-nums">
-                      {formatDateTime(String(entry.timestamp), i18n.language)}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[11px] text-ink-3 tabular-nums shrink-0">
+                        {formatDateTime(String(entry.timestamp), i18n.language)}
+                      </span>
+                      {isPostProcessDegraded(entry) && (
+                        <span
+                          className="inline-flex items-center gap-1 min-w-0 rounded-md border border-warning/30 bg-warning-wash px-1.5 py-0.5 text-[10.5px] font-medium text-warning"
+                          title={t("settings.history.polishFailedTooltip")}
+                        >
+                          <NoticeBadgeIcon className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">
+                            {t("settings.history.polishFailed")}
+                          </span>
+                        </span>
+                      )}
+                    </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {isLatest && hasPostProcessed && (
                         <button
                           type="button"

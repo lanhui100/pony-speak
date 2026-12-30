@@ -820,7 +820,9 @@
       "showMore": "Visa mer",
       "showLess": "Visa mindre",
       "dropTitle": "Släpp för att transkribera",
-      "dropDescription": "Den visas i historiken."
+      "dropDescription": "Den visas i historiken.",
+      "polishFailed": "Förbättring misslyckades · Råtext",
+      "polishFailedTooltip": "AI-efterbehandlingen misslyckades; råtranskriberingen sparades."
     },
     "debug": {
       "title": "Felsökning",

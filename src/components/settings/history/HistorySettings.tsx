@@ -34,7 +34,9 @@ import {
 import { formatDateTime } from "@/utils/dateFormat";
 import { AudioPlayer, AudioPlayerGroup } from "../../ui/AudioPlayer";
 import { Button } from "../../ui/Button";
+import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
 import { copyToClipboard } from "./clipboard";
+import { isPostProcessDegraded } from "./status";
 import {
   pickAndTranscribeFiles,
   useFileReadsStore,
@@ -467,8 +469,19 @@ const HistoryEntryComponent: React.FC<HistoryEntryProps> = ({
   return (
     <div className="px-4 py-2 pb-5 flex flex-col gap-3">
       <div className="flex justify-between items-center gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <p className="text-sm font-medium shrink-0">{formattedDate}</p>
+          {!retrying && isPostProcessDegraded(entry) && (
+            <span
+              className="inline-flex items-center gap-1 min-w-0 max-w-full rounded-md border border-warning/30 bg-warning-wash px-1.5 py-0.5 text-[11px] font-medium text-warning"
+              title={t("settings.history.polishFailedTooltip")}
+            >
+              <NoticeBadgeIcon className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {t("settings.history.polishFailed")}
+              </span>
+            </span>
+          )}
           {entry.source_name && (
             <span
               className="flex items-center gap-1 min-w-0 text-sm text-ink-3"

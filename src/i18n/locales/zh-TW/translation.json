@@ -820,7 +820,9 @@
       "showMore": "顯示更多",
       "showLess": "收合",
       "dropTitle": "拖放到此處進行轉錄",
-      "dropDescription": "它會出現在歷史記錄中。"
+      "dropDescription": "它會出現在歷史記錄中。",
+      "polishFailed": "潤飾失敗 · 原文",
+      "polishFailedTooltip": "此筆記錄的 AI 潤飾失敗，已回退儲存原始轉寫文字。"
     },
     "debug": {
       "title": "偵錯",

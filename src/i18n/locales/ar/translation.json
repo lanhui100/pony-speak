@@ -820,7 +820,9 @@
       "showMore": "عرض المزيد",
       "showLess": "عرض أقل",
       "dropTitle": "أفلت الملف لنسخه",
-      "dropDescription": "سيظهر في السجل."
+      "dropDescription": "سيظهر في السجل.",
+      "polishFailed": "فشل التحسين · النص الأصلي",
+      "polishFailedTooltip": "فشلت المعالجة اللاحقة بالذكاء الاصطناعي؛ تم حفظ النص الأصلي."
     },
     "debug": {
       "title": "تصحيح الأخطاء",
