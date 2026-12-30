@@ -130,6 +130,52 @@ const POST_PROCESS_TIMEOUT: Duration = Duration::from_secs(60);
 /// doesn't reset the tray or hide the overlay of a newer one.
 static RECORDING_SESSION: AtomicU64 = AtomicU64::new(0);
 
+/// Highest recording session ID that has already claimed paste/clipboard delivery.
+/// Guarantees that a concurrent `CommitPreviewAction` and `TranscribeAction` paste
+/// thread can never both paste for the same utterance.
+static LAST_PASTED_SESSION: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically claims paste delivery for `session_id` (returns `false` if this
+/// session or a newer session has already claimed paste).
+fn claim_paste_for_session(session_id: u64) -> bool {
+    if session_id == 0 {
+        return true;
+    }
+    LAST_PASTED_SESSION
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
+            (prev < session_id).then_some(session_id)
+        })
+        .is_ok()
+}
+
+/// Tracks the captured foreground window handle for the most recent utterance
+/// session so `CommitPreviewAction` enforces the same focus-change protection
+/// even after `TranscribeAction::stop` detaches the `UtteranceSession`.
+static LAST_SESSION_WINDOW_HANDLE: Lazy<std::sync::Mutex<Option<(u64, Option<isize>)>>> =
+    Lazy::new(|| std::sync::Mutex::new(None));
+
+fn record_session_window_handle(session_id: u64, window_handle: Option<isize>) {
+    if let Ok(mut guard) = LAST_SESSION_WINDOW_HANDLE.lock() {
+        *guard = Some((session_id, window_handle));
+    }
+}
+
+fn lookup_session_window_handle(session_id: u64) -> Option<isize> {
+    LAST_SESSION_WINDOW_HANDLE
+        .lock()
+        .ok()
+        .and_then(|guard| match *guard {
+            Some((sid, handle)) if sid == session_id => handle,
+            _ => None,
+        })
+}
+
+/// Advance the recording session counter so any in-flight cancelled pipeline
+/// yields overlay/tray/shortcut ownership immediately.
+pub(crate) fn bump_recording_session() {
+    RECORDING_SESSION.fetch_add(1, Ordering::SeqCst);
+}
+
 /// Drop guard that finishes the transcription pipeline, including immediate
 /// model unloading on early exits.
 struct FinishGuard(AppHandle, Arc<TranscriptionManager>, u64);
@@ -313,6 +359,7 @@ fn capture_utterance_session(
             } else {
                 None
             };
+            record_session_window_handle(session, window.window_handle);
             if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
                 if let Some(entry) = guard.get_mut(&session) {
                     entry.window = window;
@@ -330,6 +377,7 @@ fn capture_utterance_session(
     #[cfg(not(target_os = "macos"))]
     {
         let window = crate::active_app::capture_active_window();
+        record_session_window_handle(session, window.window_handle);
         let trace = crate::observability::DictationTrace::start_with_metadata(
             &trace_session_uuid,
             trigger_mode,
@@ -1747,6 +1795,7 @@ impl ShortcutAction for TranscribeAction {
 
         let binding_id = binding_id.to_string();
         crate::hands_free::clear_paused_by_user();
+        crate::hands_free::begin_utterance_preview();
         let session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
         let trigger_mode = if shortcut_str == "hands_free" {
             crate::observability::TriggerMode::HandsFree
@@ -1994,6 +2043,7 @@ impl ShortcutAction for TranscribeAction {
             (None::<i32>, switched)
         };
         let captured_window_handle = target_window.window_handle;
+        record_session_window_handle(utterance_session.session_id, captured_window_handle);
         let captured_app_category = target_window.polish_category();
 
         // If user switched windows mid-recording, invalidate start_ctx to
@@ -2067,8 +2117,10 @@ impl ShortcutAction for TranscribeAction {
                         trace.finish();
                     }
                     tm.cancel_stream();
-                    utils::hide_recording_overlay(&ah);
-                    set_tray_state(&ah, TrayIconState::Idle);
+                    if RECORDING_SESSION.load(Ordering::SeqCst) == utterance_session.session_id {
+                        utils::hide_recording_overlay(&ah);
+                        set_tray_state(&ah, TrayIconState::Idle);
+                    }
                     return;
                 }
 
@@ -2352,8 +2404,11 @@ impl ShortcutAction for TranscribeAction {
                             false,
                         );
                         dictation_trace.finish();
-                        utils::hide_recording_overlay(&ah);
-                        set_tray_state(&ah, TrayIconState::Idle);
+                        if RECORDING_SESSION.load(Ordering::SeqCst) == utterance_session.session_id
+                        {
+                            utils::hide_recording_overlay(&ah);
+                            set_tray_state(&ah, TrayIconState::Idle);
+                        }
                         return;
                     }
 
@@ -2502,8 +2557,12 @@ impl ShortcutAction for TranscribeAction {
                                     false,
                                 );
                                 dictation_trace.finish();
-                                utils::hide_recording_overlay(&ah);
-                                set_tray_state(&ah, TrayIconState::Idle);
+                                if RECORDING_SESSION.load(Ordering::SeqCst)
+                                    == utterance_session.session_id
+                                {
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                }
                                 return;
                             }
                             let effective_target_window = desktop_snapshot
@@ -2575,8 +2634,12 @@ impl ShortcutAction for TranscribeAction {
                                     false,
                                 );
                                 dictation_trace.finish();
-                                utils::hide_recording_overlay(&ah);
-                                set_tray_state(&ah, TrayIconState::Idle);
+                                if RECORDING_SESSION.load(Ordering::SeqCst)
+                                    == utterance_session.session_id
+                                {
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                }
                                 return;
                             };
 
@@ -2588,8 +2651,12 @@ impl ShortcutAction for TranscribeAction {
                                     processed.post_process_failed,
                                 );
                                 dictation_trace.finish();
-                                utils::hide_recording_overlay(&ah);
-                                set_tray_state(&ah, TrayIconState::Idle);
+                                if RECORDING_SESSION.load(Ordering::SeqCst)
+                                    == utterance_session.session_id
+                                {
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                }
                                 return;
                             }
 
@@ -2628,8 +2695,12 @@ impl ShortcutAction for TranscribeAction {
                                     processed.post_process_failed,
                                 );
                                 dictation_trace.finish();
-                                utils::hide_recording_overlay(&ah);
-                                set_tray_state(&ah, TrayIconState::Idle);
+                                if RECORDING_SESSION.load(Ordering::SeqCst)
+                                    == utterance_session.session_id
+                                {
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                }
                                 return;
                             };
 
@@ -2672,8 +2743,10 @@ impl ShortcutAction for TranscribeAction {
                                                     trace.finish();
                                                 }
                                             }
-                                            utils::hide_recording_overlay(&ah_clone);
-                                            set_tray_state(&ah_clone, TrayIconState::Idle);
+                                            if RECORDING_SESSION.load(Ordering::SeqCst) == session {
+                                                utils::hide_recording_overlay(&ah_clone);
+                                                set_tray_state(&ah_clone, TrayIconState::Idle);
+                                            }
                                             return;
                                         }
 
@@ -2721,6 +2794,33 @@ impl ShortcutAction for TranscribeAction {
                                                 focus_changed,
                                                 focus_editability,
                                             );
+
+                                        // Re-check cancellation and atomically claim paste right before
+                                        // committing so a concurrent `CommitPreviewAction` pressed during
+                                        // the editability probe can never cause a duplicate paste.
+                                        if rm_for_paste.was_cancelled_since(cancel_generation)
+                                            || !claim_paste_for_session(session)
+                                        {
+                                            debug!(
+                                                "Transcription paste skipped: cancelled or already committed for session {}",
+                                                session
+                                            );
+                                            if let Ok(mut guard) = paste_trace_for_thread.lock() {
+                                                if let Some(trace) = guard.take() {
+                                                    trace.record_outcome(
+                                                        crate::hands_free::take_cancel_outcome(),
+                                                        effective_post_process,
+                                                        post_process_failed,
+                                                    );
+                                                    trace.finish();
+                                                }
+                                            }
+                                            if owns_ui() {
+                                                utils::hide_recording_overlay(&ah_clone);
+                                                set_tray_state(&ah_clone, TrayIconState::Idle);
+                                            }
+                                            return;
+                                        }
 
                                         let (outcome, notice, trace_outcome_override) = if blocked_by_focus_change {
                                             info!(
@@ -2866,6 +2966,7 @@ impl ShortcutAction for TranscribeAction {
                                             (false, None) => {}
                                         }
                                         if owns_ui() {
+                                            crate::hands_free::clear_latest_preview_text();
                                             set_tray_state(&ah_clone, TrayIconState::Idle);
                                         }
                                         let outcome_label = trace_outcome_override.unwrap_or(
@@ -2921,8 +3022,12 @@ impl ShortcutAction for TranscribeAction {
                                                 trace.finish();
                                             }
                                         }
-                                        utils::hide_recording_overlay(&ah);
-                                        set_tray_state(&ah, TrayIconState::Idle);
+                                        if RECORDING_SESSION.load(Ordering::SeqCst)
+                                            == utterance_session.session_id
+                                        {
+                                            utils::hide_recording_overlay(&ah);
+                                            set_tray_state(&ah, TrayIconState::Idle);
+                                        }
                                         emit_transcription_complete(
                                             &ah,
                                             TranscriptionOutcome::Failed,
@@ -2943,8 +3048,12 @@ impl ShortcutAction for TranscribeAction {
                                     false,
                                 );
                                 dictation_trace.finish();
-                                utils::hide_recording_overlay(&ah);
-                                set_tray_state(&ah, TrayIconState::Idle);
+                                if RECORDING_SESSION.load(Ordering::SeqCst)
+                                    == utterance_session.session_id
+                                {
+                                    utils::hide_recording_overlay(&ah);
+                                    set_tray_state(&ah, TrayIconState::Idle);
+                                }
                                 return;
                             }
 
@@ -2993,8 +3102,10 @@ impl ShortcutAction for TranscribeAction {
                 }
                 // Tear down any streaming worker so its channel doesn't leak.
                 tm.cancel_stream();
-                utils::hide_recording_overlay(&ah);
-                set_tray_state(&ah, TrayIconState::Idle);
+                if RECORDING_SESSION.load(Ordering::SeqCst) == utterance_session.session_id {
+                    utils::hide_recording_overlay(&ah);
+                    set_tray_state(&ah, TrayIconState::Idle);
+                }
                 if !cancelled {
                     emit_transcription_complete(&ah, TranscriptionOutcome::Empty, 0, stop_time);
                 }
@@ -3013,11 +3124,199 @@ struct CancelAction;
 
 impl ShortcutAction for CancelAction {
     fn start(&self, app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
-        utils::cancel_current_operation(app);
+        utils::cancel_and_clear_preview(app);
     }
 
     fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
         // Nothing to do on stop for cancel
+    }
+}
+
+// Commit Preview Action: immediately pastes the current live preview text
+// without waiting for further ASR generation or LLM polishing.
+struct CommitPreviewAction;
+
+impl ShortcutAction for CommitPreviewAction {
+    fn start(&self, app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        let source_session = RECORDING_SESSION.load(Ordering::SeqCst);
+        let captured_window_handle = lookup_session_window_handle(source_session);
+
+        let preview_text = crate::hands_free::take_latest_preview_text();
+        let trimmed = preview_text.trim().to_string();
+        if trimmed.is_empty() {
+            debug!("CommitPreviewAction ignored: no live preview text available");
+            return;
+        }
+
+        if !claim_paste_for_session(source_session) {
+            debug!(
+                "CommitPreviewAction ignored: paste already claimed for session {}",
+                source_session
+            );
+            return;
+        }
+
+        let settings = get_settings(app);
+        let keep_hands_free = crate::hands_free::is_active() && settings.hands_free_mode;
+
+        info!(
+            "CommitPreviewAction triggered: pushing {} preview chars directly (keep_hands_free={})",
+            trimmed.chars().count(),
+            keep_hands_free
+        );
+
+        // Advance session id so any in-flight cancelled pipeline knows it no
+        // longer owns the overlay or tray.
+        let commit_session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+
+        if !keep_hands_free {
+            shortcut::unregister_cancel_shortcut(app);
+        }
+
+        // Cancel recording and streaming/batch transcription FIRST so no
+        // in-flight worker can emit trailing preview text after we clear it.
+        let audio_manager = app.state::<Arc<AudioRecordingManager>>();
+        let recording_was_active = audio_manager.is_recording();
+        audio_manager.cancel_recording();
+
+        let tm = app.state::<Arc<TranscriptionManager>>();
+        tm.cancel_stream();
+        tm.cancel_transcription();
+
+        clear_active_utterance_with_outcome("commit_preview");
+        crate::hands_free::clear_semantic_turn_ended();
+        crate::hands_free::clear_latest_preview_text();
+        crate::managers::transcription::emit_stream_text_unconditional(app, "", "");
+
+        if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+            coordinator.notify_cancel(recording_was_active);
+        }
+
+        if keep_hands_free {
+            crate::managers::transcription::emit_stream_listening(app);
+            let _ = app.emit_to("recording_overlay", "hands-free-state", "listening");
+        }
+
+        let ah_clone = app.clone();
+        std::thread::Builder::new()
+            .name("commit-preview-paste".into())
+            .spawn(move || {
+                let owns_ui = || RECORDING_SESSION.load(Ordering::SeqCst) == commit_session;
+
+                let pre_check_hwnd = crate::active_app::get_foreground_window_handle();
+                let hwnd_matched =
+                    captured_window_handle.map(|expected| pre_check_hwnd == Some(expected));
+                let focus_changed = hwnd_matched == Some(false);
+                let focus_editability = if focus_changed {
+                    let editability = crate::active_app::detect_foreground_focus_editability();
+                    let post_check_hwnd = crate::active_app::get_foreground_window_handle();
+                    if post_check_hwnd != pre_check_hwnd {
+                        info!(
+                            "Foreground window shifted again during commit_preview editability probe; treating as non-editable"
+                        );
+                        crate::active_app::FocusEditability::NotEditable
+                    } else {
+                        editability
+                    }
+                } else {
+                    crate::active_app::FocusEditability::Unknown
+                };
+                let blocked_by_focus_change = crate::active_app::should_block_paste_on_focus_change(
+                    focus_changed,
+                    focus_editability,
+                );
+
+                let (notice, focus_copied) = if blocked_by_focus_change {
+                    info!(
+                        "Foreground window changed before commit_preview; copying preview text to clipboard instead of pasting into another window"
+                    );
+                    match crate::clipboard::copy_text_to_clipboard(&ah_clone, &trimmed) {
+                        Ok(()) => {
+                            let _ = ah_clone.emit("dictation-focus-changed", true);
+                            if owns_ui() {
+                                notices::clear(&ah_clone, NoticeSource::Dictation);
+                            }
+                            (None, true)
+                        }
+                        Err(e) => {
+                            error!(
+                                "Failed to copy live preview text to clipboard after focus change: {}",
+                                e
+                            );
+                            (
+                                Some(Notice::new(NoticeCode::PasteFailed, NoticeSource::Dictation)),
+                                false,
+                            )
+                        }
+                    }
+                } else {
+                    match utils::paste(trimmed, ah_clone.clone()) {
+                        Ok(utils::PasteOutcome::Pasted) => {
+                            debug!("Committed live preview text directly to screen");
+                            if owns_ui() {
+                                notices::clear(&ah_clone, NoticeSource::Dictation);
+                            }
+                            (None, false)
+                        }
+                        Ok(utils::PasteOutcome::Blocked) => (
+                            Some(Notice::new(
+                                NoticeCode::PasteBlockedElevated,
+                                NoticeSource::Dictation,
+                            )),
+                            false,
+                        ),
+                        Err(e) => {
+                            error!("Failed to paste live preview text: {}", e);
+                            (
+                                Some(Notice::new(NoticeCode::PasteFailed, NoticeSource::Dictation)),
+                                false,
+                            )
+                        }
+                    }
+                };
+
+                if keep_hands_free {
+                    match (owns_ui(), notice) {
+                        (true, Some(n)) => notices::raise(&ah_clone, n),
+                        (true, None) if focus_copied => {
+                            utils::show_focus_copied_overlay(&ah_clone);
+                        }
+                        (false, Some(n)) => notices::raise_without_overlay(&ah_clone, n),
+                        _ => {}
+                    }
+                    if owns_ui() && !focus_copied {
+                        crate::managers::transcription::emit_stream_listening(&ah_clone);
+                        let _ =
+                            ah_clone.emit_to("recording_overlay", "hands-free-state", "listening");
+                    }
+                    let resume_delay = if focus_copied { 3100 } else { 100 };
+                    crate::hands_free::on_utterance_completed(&ah_clone, true, resume_delay);
+                } else {
+                    match (owns_ui(), notice) {
+                        (true, Some(n)) => notices::raise(&ah_clone, n),
+                        (true, None) => {
+                            if focus_copied {
+                                utils::show_focus_copied_overlay(&ah_clone);
+                            } else {
+                                utils::hide_recording_overlay(&ah_clone);
+                            }
+                        }
+                        (false, Some(n)) => notices::raise_without_overlay(&ah_clone, n),
+                        (false, None) => {}
+                    }
+                    if owns_ui() {
+                        set_tray_state(&ah_clone, TrayIconState::Idle);
+                    }
+                }
+            })
+            .unwrap_or_else(|e| {
+                error!("Failed to spawn commit-preview paste thread: {}", e);
+                std::thread::spawn(|| {})
+            });
+    }
+
+    fn stop(&self, _app: &AppHandle, _binding_id: &str, _shortcut_str: &str) {
+        // Fires on press only
     }
 }
 
@@ -3075,6 +3374,10 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
     map.insert(
         "cancel".to_string(),
         Arc::new(CancelAction) as Arc<dyn ShortcutAction>,
+    );
+    map.insert(
+        "commit_preview".to_string(),
+        Arc::new(CommitPreviewAction) as Arc<dyn ShortcutAction>,
     );
     map.insert(
         "hands_free_toggle".to_string(),

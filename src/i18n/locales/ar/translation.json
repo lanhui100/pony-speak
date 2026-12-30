@@ -345,6 +345,10 @@
             "name": "اختصار الإلغاء",
             "description": ".اختصار لوحة المفاتيح لإلغاء التسجيل الحالي"
           },
+          "commit_preview": {
+            "name": "Commit Preview Immediately",
+            "description": "Immediately paste the current live preview text without waiting for further transcription or AI polishing."
+          },
           "transcribe_with_post_process": {
             "name": "مفتاح المعالجة اللاحقة",
             "description": "اختياري: مفتاح اختصار مخصص يطبق دائماً المعالجة اللاحقة بالذكاء الاصطناعي على التفريغ الصوتي."

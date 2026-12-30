@@ -220,30 +220,70 @@ unsafe fn process_integrity_level(
 /// Centralized cancellation function that can be called from anywhere in the app.
 /// Handles cancelling both recording and transcription operations and updates UI state.
 pub fn cancel_current_operation(app: &AppHandle) {
-    cancel_current_operation_with_outcome(app, "cancelled");
+    cancel_current_operation_inner(app, "cancelled", false);
+}
+
+/// Clears the current preview and aborts in-flight transcription/polishing.
+/// When Hands-Free listening is active, returns cleanly to the cleared
+/// listening state instead of transitioning to `deactivated`.
+pub fn cancel_and_clear_preview(app: &AppHandle) {
+    cancel_current_operation_inner(app, "cancelled", true);
 }
 
 /// Centralized cancellation function that records a custom trace outcome
 /// (e.g. `"paused_by_user"` for Hands-Free mid-speech pause).
 pub fn cancel_current_operation_with_outcome(app: &AppHandle, outcome: &str) {
-    info!("Initiating operation cancellation (outcome={})...", outcome);
+    cancel_current_operation_inner(app, outcome, false);
+}
 
-    crate::actions::clear_active_utterance_with_outcome(outcome);
-    crate::hands_free::clear_active();
+fn cancel_current_operation_inner(app: &AppHandle, outcome: &str, keep_hands_free_active: bool) {
+    info!(
+        "Initiating operation cancellation (outcome={}, keep_hands_free_active={})...",
+        outcome, keep_hands_free_active
+    );
 
-    // Unregister the cancel shortcut asynchronously
-    shortcut::unregister_cancel_shortcut(app);
+    let stay_in_hands_free = keep_hands_free_active
+        && crate::hands_free::is_active()
+        && crate::settings::get_settings(app).hands_free_mode;
 
-    // Cancel any ongoing recording
+    if stay_in_hands_free {
+        // Advance session counter before cancelling so in-flight tasks and
+        // FinishGuard do not hide the overlay or unregister session shortcuts.
+        crate::actions::bump_recording_session();
+    } else {
+        crate::hands_free::clear_active();
+        // Unregister the dynamic session shortcuts asynchronously
+        shortcut::unregister_cancel_shortcut(app);
+    }
+
+    // Cancel any ongoing recording and streaming/batch transcription FIRST so
+    // no in-flight worker can emit trailing preview text after we clear it.
     let audio_manager = app.state::<Arc<AudioRecordingManager>>();
     let recording_was_active = audio_manager.is_recording();
     audio_manager.cancel_recording();
 
-    // Abandon any live streaming transcription, and stop a transcription
-    // already in progress
     let tm = app.state::<Arc<TranscriptionManager>>();
     tm.cancel_stream();
     tm.cancel_transcription();
+
+    crate::actions::clear_active_utterance_with_outcome(outcome);
+    crate::hands_free::clear_semantic_turn_ended();
+    crate::hands_free::clear_latest_preview_text();
+    crate::managers::transcription::emit_stream_text_unconditional(app, "", "");
+
+    if stay_in_hands_free {
+        if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+            coordinator.notify_cancel(recording_was_active);
+            crate::managers::transcription::emit_stream_listening(app);
+            let _ = app.emit_to("recording_overlay", "hands-free-state", "listening");
+            coordinator.start_if_idle("transcribe", "hands_free");
+        } else {
+            crate::managers::transcription::emit_stream_listening(app);
+            let _ = app.emit_to("recording_overlay", "hands-free-state", "listening");
+        }
+        info!("Operation cancelled - cleared preview and returned to Hands-Free listening state");
+        return;
+    }
 
     // Update tray icon and hide overlay
     set_tray_state(app, crate::tray::TrayIconState::Idle);

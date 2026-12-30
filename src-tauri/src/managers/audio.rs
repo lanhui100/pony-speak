@@ -1195,6 +1195,7 @@ impl AudioRecordingManager {
             let current_settings = get_settings(&self.app_handle);
             let noise_suppression = current_settings.noise_suppression_enabled;
             crate::hands_free::clear_semantic_turn_ended();
+            crate::hands_free::begin_utterance_preview();
             let auto_send_enabled = crate::hands_free::is_active();
             let (semantic_silence, fallback_silence) =
                 current_settings.auto_send_pace.silence_windows();
@@ -1206,6 +1207,7 @@ impl AudioRecordingManager {
                         crate::hands_free::trigger_auto_send(&app_for_send);
                     }),
                     is_semantic_turn_ended: Arc::new(crate::hands_free::is_semantic_turn_ended),
+                    preview_text_generation: Arc::new(crate::hands_free::preview_text_generation),
                     on_speech_resumed: Arc::new(move || {
                         crate::hands_free::clear_semantic_turn_ended();
                         crate::actions::trigger_hands_free_context_capture(&app_for_ctx);
