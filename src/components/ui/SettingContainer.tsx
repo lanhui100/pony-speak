@@ -2,7 +2,7 @@ import React from "react";
 import { InfoTooltip } from "./InfoTooltip";
 
 interface SettingContainerProps {
-  title: string;
+  title: React.ReactNode;
   description: string;
   children: React.ReactNode;
   descriptionMode?: "inline" | "tooltip";

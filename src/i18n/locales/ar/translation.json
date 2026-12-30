@@ -786,7 +786,7 @@
           "backendPaddle": "Active: PaddleOCR (PP-OCRv4)",
           "backendWinrt": "Active: Windows System OCR (fallback)",
           "backendVision": "Active: macOS Vision OCR",
-          "download": "Download (~{{size}} MB)",
+          "download": "Download",
           "downloading": "Downloading… {{percent}}%",
           "cancel": "Cancel",
           "delete": "Delete Model",

@@ -25,14 +25,15 @@ use tauri::{AppHandle, Emitter};
 
 use crate::context::paddle_ocr::{
     PaddleOcrEngine, PADDLE_OCR_DET_FILENAME, PADDLE_OCR_DET_SHA256, PADDLE_OCR_DET_SIZE_BYTES,
-    PADDLE_OCR_DET_URL, PADDLE_OCR_MODEL_SUBDIR, PADDLE_OCR_REC_FILENAME, PADDLE_OCR_REC_SHA256,
-    PADDLE_OCR_REC_SIZE_BYTES, PADDLE_OCR_REC_URL, PADDLE_OCR_TOTAL_SIZE_BYTES,
+    PADDLE_OCR_DET_URLS, PADDLE_OCR_HF_COMMIT, PADDLE_OCR_MODEL_SUBDIR, PADDLE_OCR_REC_FILENAME,
+    PADDLE_OCR_REC_SHA256, PADDLE_OCR_REC_SIZE_BYTES, PADDLE_OCR_REC_URLS,
+    PADDLE_OCR_TOTAL_SIZE_BYTES,
 };
 use crate::settings::ModelUnloadTimeout;
 
 const PROGRESS_EVENT_NAME: &str = "ocr-model-download-progress";
 const STATUS_EVENT_NAME: &str = "ocr-model-status-changed";
-const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
+const MAX_MIRROR_ROUNDS: usize = 2;
 const AUTO_DOWNLOAD_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 
 /// Status snapshot exposed to the frontend settings UI.
@@ -60,7 +61,7 @@ pub struct OcrModelDownloadProgress {
 
 struct ArtifactSpec {
     name: &'static str,
-    url: &'static str,
+    urls: &'static [&'static str],
     expected_size: u64,
     expected_sha256: &'static str,
 }
@@ -68,13 +69,13 @@ struct ArtifactSpec {
 const ARTIFACTS: [ArtifactSpec; 2] = [
     ArtifactSpec {
         name: PADDLE_OCR_DET_FILENAME,
-        url: PADDLE_OCR_DET_URL,
+        urls: PADDLE_OCR_DET_URLS,
         expected_size: PADDLE_OCR_DET_SIZE_BYTES,
         expected_sha256: PADDLE_OCR_DET_SHA256,
     },
     ArtifactSpec {
         name: PADDLE_OCR_REC_FILENAME,
-        url: PADDLE_OCR_REC_URL,
+        urls: PADDLE_OCR_REC_URLS,
         expected_size: PADDLE_OCR_REC_SIZE_BYTES,
         expected_sha256: PADDLE_OCR_REC_SHA256,
     },
@@ -349,8 +350,8 @@ impl OcrModelManager {
 
         let client = reqwest::Client::builder()
             .user_agent("Pony-Speak")
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(60))
+            .connect_timeout(Duration::from_secs(8))
+            .read_timeout(Duration::from_secs(45))
             .build()
             .context("Failed to build HTTP client")?;
 
@@ -405,37 +406,53 @@ impl OcrModelManager {
         final_path: &Path,
         base_completed_bytes: u64,
     ) -> Result<()> {
+        let hf_endpoint = std::env::var("HF_ENDPOINT").ok();
+        let urls = resolve_candidate_urls(spec, hf_endpoint.as_deref());
         let mut last_err: Option<anyhow::Error> = None;
 
-        for attempt in 1..=MAX_DOWNLOAD_ATTEMPTS {
-            if self.download_cancelled.load(Ordering::Acquire) {
-                return Err(anyhow!("OCR model download cancelled"));
+        for round in 1..=MAX_MIRROR_ROUNDS {
+            for (idx, url) in urls.iter().enumerate() {
+                if self.download_cancelled.load(Ordering::Acquire) {
+                    return Err(anyhow!("OCR model download cancelled"));
+                }
+
+                match self
+                    .download_single_attempt(
+                        client,
+                        app,
+                        spec,
+                        url,
+                        final_path,
+                        base_completed_bytes,
+                    )
+                    .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(e) => {
+                        if self.download_cancelled.load(Ordering::Acquire) {
+                            return Err(anyhow!("OCR model download cancelled"));
+                        }
+                        warn!(
+                            "OCR model {} download failed (round {}/{}, mirror {}/{} {}): {e:#}",
+                            spec.name,
+                            round,
+                            MAX_MIRROR_ROUNDS,
+                            idx + 1,
+                            urls.len(),
+                            url
+                        );
+                        last_err = Some(e);
+                    }
+                }
             }
 
-            match self
-                .download_single_attempt(client, app, spec, final_path, base_completed_bytes)
-                .await
-            {
-                Ok(()) => return Ok(()),
-                Err(e) => {
+            if round < MAX_MIRROR_ROUNDS {
+                // Brief cancellable pause before retrying mirrors on the next round.
+                for _ in 0..5 {
                     if self.download_cancelled.load(Ordering::Acquire) {
                         return Err(anyhow!("OCR model download cancelled"));
                     }
-                    warn!(
-                        "OCR model {} download attempt {}/{} failed: {e:#}",
-                        spec.name, attempt, MAX_DOWNLOAD_ATTEMPTS
-                    );
-                    last_err = Some(e);
-                    if attempt < MAX_DOWNLOAD_ATTEMPTS {
-                        // Poll cancellation in short slices during backoff.
-                        let steps = attempt * 10;
-                        for _ in 0..steps {
-                            if self.download_cancelled.load(Ordering::Acquire) {
-                                return Err(anyhow!("OCR model download cancelled"));
-                            }
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
-                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }
         }
@@ -448,11 +465,12 @@ impl OcrModelManager {
         client: &reqwest::Client,
         app: &AppHandle,
         spec: &ArtifactSpec,
+        url: &str,
         final_path: &Path,
         base_completed_bytes: u64,
     ) -> Result<()> {
         let response = client
-            .get(spec.url)
+            .get(url)
             .send()
             .await
             .with_context(|| format!("Failed to start download for {}", spec.name))?
@@ -618,6 +636,25 @@ impl OcrModelManager {
     }
 }
 
+fn resolve_candidate_urls(spec: &ArtifactSpec, hf_endpoint: Option<&str>) -> Vec<String> {
+    let mut urls = Vec::with_capacity(spec.urls.len() + 1);
+    if let Some(raw) = hf_endpoint {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            urls.push(format!(
+                "{trimmed}/SWHL/RapidOCR/resolve/{PADDLE_OCR_HF_COMMIT}/PP-OCRv4/{}",
+                spec.name
+            ));
+        }
+    }
+    for &u in spec.urls {
+        if !urls.iter().any(|existing| existing == u) {
+            urls.push(u.to_string());
+        }
+    }
+    urls
+}
+
 fn part_path_for(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".part");
@@ -763,5 +800,53 @@ mod tests {
         assert!(mgr
             .recognize_4bpp_if_ready(&buf, 16, 16, true, &cancel)
             .is_none());
+    }
+
+    #[test]
+    fn artifacts_have_multiple_https_mirrors_with_modelscope_first() {
+        for spec in &ARTIFACTS {
+            assert!(
+                spec.urls.len() >= 3,
+                "{} should have multiple fallback mirrors",
+                spec.name
+            );
+            assert!(
+                spec.urls[0].starts_with("https://www.modelscope.cn/"),
+                "{} should try ModelScope mirror first",
+                spec.name
+            );
+            for &url in spec.urls {
+                assert!(
+                    url.starts_with("https://"),
+                    "mirror URL must be HTTPS: {url}"
+                );
+                assert!(
+                    url.ends_with(spec.name),
+                    "mirror URL must match artifact filename: {url}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_candidate_urls_prepends_valid_hf_endpoint_and_dedups() {
+        let spec = &ARTIFACTS[0];
+        let custom = resolve_candidate_urls(spec, Some("https://mirror.example.com/"));
+        assert_eq!(
+            custom[0],
+            format!(
+                "https://mirror.example.com/SWHL/RapidOCR/resolve/{}/PP-OCRv4/{}",
+                PADDLE_OCR_HF_COMMIT, spec.name
+            )
+        );
+        assert_eq!(custom.len(), spec.urls.len() + 1);
+
+        let deduped = resolve_candidate_urls(spec, Some("https://hf-mirror.com"));
+        assert_eq!(deduped.len(), spec.urls.len());
+        assert!(deduped[0].starts_with("https://hf-mirror.com/"));
+
+        let invalid = resolve_candidate_urls(spec, Some("not-a-url"));
+        assert_eq!(invalid.len(), spec.urls.len());
+        assert_eq!(invalid[0], spec.urls[0]);
     }
 }
