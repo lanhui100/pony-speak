@@ -181,7 +181,10 @@ pub fn extract_window_title_terms(window_title: &str) -> Vec<String> {
         let seg = seg
             .strip_prefix('[')
             .and_then(|inner| inner.strip_suffix(']'))
-            .or_else(|| seg.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')))
+            .or_else(|| {
+                seg.strip_prefix('(')
+                    .and_then(|inner| inner.strip_suffix(')'))
+            })
             .unwrap_or(seg)
             .trim();
         if seg.is_empty()
@@ -772,7 +775,10 @@ mod tests {
         // Multi-segment title with an inline secret must fail closed entirely.
         let secret_title = "actions.rs - sk-proj-abcdefghijklmnopqrstuvwxyz123456 - Cursor";
         let terms = extract_window_title_terms(secret_title);
-        assert!(terms.is_empty(), "expected fail-closed on inline secret, got {terms:?}");
+        assert!(
+            terms.is_empty(),
+            "expected fail-closed on inline secret, got {terms:?}"
+        );
 
         let pem_title = "-----BEGIN PRIVATE KEY----- - Cursor";
         assert!(extract_window_title_terms(pem_title).is_empty());

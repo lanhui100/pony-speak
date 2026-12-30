@@ -183,7 +183,12 @@ pub fn collect_on_worker(
             .window_handle
             .and_then(capture_window_bgra)
             .and_then(|(raw_bgra, width, height)| {
-                downscale_4bpp_max_edge(&raw_bgra, width, height, OCR_MAX_EDGE.max(MULTIMODAL_MAX_EDGE))
+                downscale_4bpp_max_edge(
+                    &raw_bgra,
+                    width,
+                    height,
+                    OCR_MAX_EDGE.max(MULTIMODAL_MAX_EDGE),
+                )
             })
     } else {
         None

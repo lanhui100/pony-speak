@@ -2569,7 +2569,10 @@ mod tests {
             v["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/jpeg;base64,SECRET_IMG_B64"
         );
-        assert_eq!(v["messages"][0]["content"][1]["image_url"]["detail"], "auto");
+        assert_eq!(
+            v["messages"][0]["content"][1]["image_url"]["detail"],
+            "auto"
+        );
 
         let dbg = format!("{req:?}");
         assert!(!dbg.contains("SECRET_IMG_B64"));

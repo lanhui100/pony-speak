@@ -270,8 +270,7 @@ fn is_common_english_stopword(token: &str) -> bool {
     let lower = token.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "to"
-            | "of"
+        "to" | "of"
             | "in"
             | "is"
             | "on"
@@ -768,8 +767,14 @@ mod tests {
 
         let terms = extract_ocr_vocabulary_terms(&lines).expect("no secrets");
         // High-signal tech identifiers must not be evicted by prose bigrams.
-        assert!(terms.iter().any(|t| t == "job_copilot"), "missing job_copilot in {terms:?}");
-        assert!(terms.iter().any(|t| t == "PonySpeak"), "missing PonySpeak in {terms:?}");
+        assert!(
+            terms.iter().any(|t| t == "job_copilot"),
+            "missing job_copilot in {terms:?}"
+        );
+        assert!(
+            terms.iter().any(|t| t == "PonySpeak"),
+            "missing PonySpeak in {terms:?}"
+        );
         // Stopwords, code keywords, cross-sentence pairs, and >24 char phrases must be excluded.
         assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("in rust")));
         assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("fn main")));
