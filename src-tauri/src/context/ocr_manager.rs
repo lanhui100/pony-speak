@@ -31,6 +31,7 @@ use crate::context::paddle_ocr::{
 use crate::settings::ModelUnloadTimeout;
 
 const PROGRESS_EVENT_NAME: &str = "ocr-model-download-progress";
+const STATUS_EVENT_NAME: &str = "ocr-model-status-changed";
 const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
 const AUTO_DOWNLOAD_COOLDOWN_MS: u64 = 10 * 60 * 1000;
 
@@ -295,13 +296,18 @@ impl OcrModelManager {
             return Err(anyhow!("OCR model download already in progress"));
         }
 
-        struct ResetFlag<'a>(&'a AtomicBool);
+        struct ResetFlag<'a> {
+            mgr: &'a OcrModelManager,
+            app: &'a AppHandle,
+        }
         impl Drop for ResetFlag<'_> {
             fn drop(&mut self) {
-                self.0.store(false, Ordering::Release);
+                self.mgr.downloading.store(false, Ordering::Release);
+                let _ = self.app.emit(STATUS_EVENT_NAME, self.mgr.status());
             }
         }
-        let _reset = ResetFlag(&self.downloading);
+        let _reset = ResetFlag { mgr: self, app };
+        let _ = app.emit(STATUS_EVENT_NAME, self.status());
 
         // Atomically check suppression (for background auto-downloads) or
         // clear suppression (for explicit user downloads) under

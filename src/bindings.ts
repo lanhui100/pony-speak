@@ -1255,6 +1255,28 @@ async changeVoiceprintSegmentFilterSetting(enabled: boolean) : Promise<Result<nu
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async getOcrModelStatus() : Promise<OcrModelStatus> {
+    return await TAURI_INVOKE("get_ocr_model_status");
+},
+async downloadOcrModel() : Promise<Result<OcrModelStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("download_ocr_model") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cancelOcrModelDownload() : Promise<OcrModelStatus> {
+    return await TAURI_INVOKE("cancel_ocr_model_download");
+},
+async deleteOcrModel() : Promise<Result<OcrModelStatus, string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("delete_ocr_model") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -1389,6 +1411,8 @@ export type VoiceprintScope = "hands_free_only" | "always"
 export type VoiceprintSensitivity = "relaxed" | "balanced" | "strict"
 export type NearFieldSensitivity = "relaxed" | "balanced" | "strict"
 export type VoiceprintStatus = { model_downloaded: boolean; model_downloading: boolean; model_size_mb: number; profile_enrolled: boolean; sample_count: number; recommended_samples: number; updated_at: number | null }
+export type OcrModelDownloadProgress = { downloaded: number; total: number; percentage: number }
+export type OcrModelStatus = { downloaded: boolean; downloading: boolean; size_mb: number; active_backend: string; recommended: boolean }
 export type VoiceprintTestResult = { score: number; decision: VoiceprintDecisionKind; high_threshold: number; low_threshold: number; audio_ms: number; infer_ms: number }
 export type AutoSendPace = "compact" | "natural" | "relaxed"
 export type AutoSubmitKey = "enter" | "ctrl_enter" | "cmd_enter"

@@ -769,11 +769,24 @@
         },
         "screenOcr": {
           "label": "On-Device Screen Vocabulary (OCR)",
-          "description": "Extract technical terms visible in the active window locally via on-device OCR to fix homophones. No screenshots leave your device."
+          "description": "Extract technical terms visible in the active window locally via on-device OCR to fix homophones. No screenshots leave your device. Mutually exclusive with Window Screenshot (automatically skipped when screenshot is active)."
         },
         "multimodal": {
           "label": "Attach Window Screenshot (Cloud Vision)",
-          "description": "Send a compressed screenshot of the active window to your cloud LLM provider for richer visual context. Automatically skipped on password fields or detected secrets."
+          "description": "Send a compressed screenshot of the active window to your cloud LLM provider for richer visual context (takes precedence over on-device OCR). Automatically skipped on password fields or detected secrets."
+        },
+        "ocrModel": {
+          "label": "Enhanced On-Device OCR (PaddleOCR)",
+          "description": "Optional ~{{size}} MB PP-OCRv4 model for higher accuracy on dark-theme IDEs and mixed Chinese/English text. Automatically falls back to system OCR when not downloaded.",
+          "standbyNote": "Standby while Window Screenshot is enabled (only used if your model does not support vision).",
+          "backendPaddle": "Active: PaddleOCR (PP-OCRv4)",
+          "backendWinrt": "Active: Windows System OCR (fallback)",
+          "backendVision": "Active: macOS Vision OCR",
+          "download": "Download (~{{size}} MB)",
+          "downloading": "Downloading… {{percent}}%",
+          "cancel": "Cancel",
+          "delete": "Delete Model",
+          "downloaded": "Downloaded"
         }
       }
     },
