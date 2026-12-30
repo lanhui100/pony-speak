@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Tanılama",
+      "errorLogsTitle": "Son Hata ve Uyarı Günlükleri",
+      "errorLogsDescription": "Yerel günlük dosyasındaki son uyarı ve hataları inceleyin (kimlik bilgileri otomatik gizlenir) ve sorun giderme için kopyalayın.",
+      "filterAll": "Tümü",
+      "filterError": "Hata",
+      "filterWarn": "Uyarı",
+      "searchPlaceholder": "Modül veya mesaja göre filtrele...",
+      "refresh": "Yenile",
+      "copyAll": "Günlükleri Kopyala",
+      "copied": "Kopyalandı",
+      "openFolder": "Klasörü Aç",
+      "loading": "Hata günlükleri yükleniyor...",
+      "empty": "Son uyarı veya hata kaydı yok.",
+      "noMatches": "Geçerli filtreyle eşleşen günlük yok.",
+      "loadError": "Hata günlükleri okunamadı: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} hata",
     "warningOne": "{{n}} uyarı",
     "warningMany": "{{n}} uyarı",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Tanılama ayrıntılarını kopyala",
+    "copied": "Kopyalandı"
   },
   "appLanguage": {
     "title": "Uygulama Dili",

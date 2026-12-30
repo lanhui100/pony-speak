@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "निदान",
+      "errorLogsTitle": "हालैका त्रुटि र चेतावनी लगहरू",
+      "errorLogsDescription": "स्थानीय लग फाइलबाट हालैका चेतावनी र त्रुटिहरू हेर्नुहोस् (गोप्य कुञ्जीहरू स्वतः लुकाइएका छन्) र प्रतिलिपि गर्नुहोस्।",
+      "filterAll": "सबै",
+      "filterError": "त्रुटि",
+      "filterWarn": "चेतावनी",
+      "searchPlaceholder": "मोड्युल वा सन्देशद्वारा फिल्टर गर्नुहोस्...",
+      "refresh": "ताजा पार्नुहोस्",
+      "copyAll": "लग प्रतिलिपि गर्नुहोस्",
+      "copied": "प्रतिलिपि गरियो",
+      "openFolder": "फोल्डर खोल्नुहोस्",
+      "loading": "त्रुटि लगहरू लोड हुँदैछन्...",
+      "empty": "कुनै हालैका चेतावनी वा त्रुटिहरू छैनन्।",
+      "noMatches": "हालको फिल्टरसँग मिल्ने लग प्रविष्टि छैन।",
+      "loadError": "त्रुटि लगहरू पढ्न असफल भयो: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} त्रुटिहरू",
     "warningOne": "{{n}} चेतावनी",
     "warningMany": "{{n}} चेतावनीहरू",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "निदान विवरण प्रतिलिपि गर्नुहोस्",
+    "copied": "प्रतिलिपि गरियो"
   },
   "appLanguage": {
     "title": "एपको भाषा",

@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnostik",
+      "errorLogsTitle": "Senaste fel- och varningsloggar",
+      "errorLogsDescription": "Granska senaste varningar och fel från den lokala loggfilen (nycklar döljs automatiskt) och kopiera för felsökning.",
+      "filterAll": "Alla",
+      "filterError": "Fel",
+      "filterWarn": "Varning",
+      "searchPlaceholder": "Filtrera efter modul eller meddelande...",
+      "refresh": "Uppdatera",
+      "copyAll": "Kopiera loggar",
+      "copied": "Kopierad",
+      "openFolder": "Öppna mapp",
+      "loading": "Läser in felloggar...",
+      "empty": "Inga senaste varningar eller fel registrerade.",
+      "noMatches": "Inga loggposter matchar filtret.",
+      "loadError": "Kunde inte läsa felloggar: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} fel",
     "warningOne": "{{n}} varning",
     "warningMany": "{{n}} varningar",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Kopiera diagnostikdetaljer",
+    "copied": "Kopierad"
   },
   "appLanguage": {
     "title": "Applikationsspråk",

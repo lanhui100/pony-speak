@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "진단 및 로그",
+      "errorLogsTitle": "최근 오류 및 경고 로그",
+      "errorLogsDescription": "로컬 로그 파일의 최근 경고와 오류(자격 증명은 자동 마스킹)를 확인하고 문제 해결을 위해 복사합니다.",
+      "filterAll": "전체",
+      "filterError": "오류",
+      "filterWarn": "경고",
+      "searchPlaceholder": "모듈 또는 메시지로 필터링...",
+      "refresh": "새로고침",
+      "copyAll": "로그 복사",
+      "copied": "복사됨",
+      "openFolder": "폴더 열기",
+      "loading": "오류 로그를 불러오는 중...",
+      "empty": "기록된 최근 경고나 오류가 없습니다.",
+      "noMatches": "현재 필터와 일치하는 로그 항목이 없습니다.",
+      "loadError": "오류 로그를 읽지 못했습니다: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "오류 {{n}}개",
     "warningOne": "경고 {{n}}개",
     "warningMany": "경고 {{n}}개",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "진단 정보 복사",
+    "copied": "복사됨"
   },
   "appLanguage": {
     "title": "애플리케이션 언어",

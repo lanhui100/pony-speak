@@ -1089,6 +1089,23 @@
         "label": "長語音分段過濾",
         "description": "對較長錄音（>= 4.5 秒）以滑動視窗自動剔除非本人語音片段後再轉寫。"
       }
+    },
+    "diagnostics": {
+      "title": "診斷與日誌",
+      "errorLogsTitle": "最近錯誤與警告日誌",
+      "errorLogsDescription": "檢視本機日誌中的最新警告與錯誤記錄（已自動遮蔽金鑰），支援一鍵複製以便排錯。",
+      "filterAll": "全部",
+      "filterError": "錯誤",
+      "filterWarn": "警告",
+      "searchPlaceholder": "依模組或關鍵字篩選...",
+      "refresh": "重新整理",
+      "copyAll": "一鍵複製",
+      "copied": "已複製",
+      "openFolder": "開啟資料夾",
+      "loading": "正在載入錯誤日誌...",
+      "empty": "尚無錯誤或警告日誌記錄。",
+      "noMatches": "沒有符合目前篩選條件的日誌。",
+      "loadError": "讀取錯誤日誌失敗：{{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} 個錯誤",
     "warningOne": "{{n}} 個警告",
     "warningMany": "{{n}} 個警告",
-    "errorsAndWarnings": "{{errors}}，{{warnings}}"
+    "errorsAndWarnings": "{{errors}}，{{warnings}}",
+    "copyDiagnostic": "複製診斷資訊",
+    "copied": "已複製"
   },
   "appLanguage": {
     "title": "應用程式語言",

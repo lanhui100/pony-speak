@@ -12,6 +12,7 @@ import { VolumeSlider } from "./settings/VolumeSlider";
 import { AutostartToggle } from "./settings/AutostartToggle";
 import { AppLanguageSelector } from "./settings/AppLanguageSelector";
 import { SoftwareUpdateCard } from "./settings/about/SoftwareUpdateCard";
+import { ErrorLogsCard } from "./settings/about/ErrorLogsCard";
 
 export const SystemTab: React.FC = () => {
   const { t } = useTranslation();
@@ -46,6 +47,9 @@ export const SystemTab: React.FC = () => {
 
       {/* 4. Updates */}
       <SoftwareUpdateCard />
+
+      {/* 5. Diagnostics & Error Logs */}
+      <ErrorLogsCard />
     </div>
   );
 };

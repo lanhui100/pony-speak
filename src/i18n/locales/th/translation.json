@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "การวินิจฉัย",
+      "errorLogsTitle": "บันทึกข้อผิดพลาดและคำเตือนล่าสุด",
+      "errorLogsDescription": "ตรวจสอบคำเตือนและข้อผิดพลาดล่าสุดจากไฟล์บันทึกในเครื่อง (ซ่อนข้อมูลลับอัตโนมัติ) และคัดลอกเพื่อแก้ไขปัญหา",
+      "filterAll": "ทั้งหมด",
+      "filterError": "ข้อผิดพลาด",
+      "filterWarn": "คำเตือน",
+      "searchPlaceholder": "กรองตามโมดูลหรือข้อความ...",
+      "refresh": "รีเฟรช",
+      "copyAll": "คัดลอกบันทึก",
+      "copied": "คัดลอกแล้ว",
+      "openFolder": "เปิดโฟลเดอร์",
+      "loading": "กำลังโหลดบันทึกข้อผิดพลาด...",
+      "empty": "ไม่มีคำเตือนหรือข้อผิดพลาดล่าสุด",
+      "noMatches": "ไม่มีรายการบันทึกที่ตรงกับตัวกรอง",
+      "loadError": "ไม่สามารถอ่านบันทึกข้อผิดพลาดได้: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "ข้อผิดพลาด {{n}} รายการ",
     "warningOne": "คำเตือน {{n}} รายการ",
     "warningMany": "คำเตือน {{n}} รายการ",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "คัดลอกรายละเอียดการวินิจฉัย",
+    "copied": "คัดลอกแล้ว"
   },
   "appLanguage": {
     "title": "ภาษาของแอป",

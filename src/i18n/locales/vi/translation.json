@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Chẩn đoán",
+      "errorLogsTitle": "Nhật ký lỗi và cảnh báo gần đây",
+      "errorLogsDescription": "Xem các cảnh báo và lỗi gần đây từ tệp nhật ký cục bộ (tự động ẩn khóa bí mật) và sao chép để khắc phục sự cố.",
+      "filterAll": "Tất cả",
+      "filterError": "Lỗi",
+      "filterWarn": "Cảnh báo",
+      "searchPlaceholder": "Lọc theo mô-đun hoặc nội dung...",
+      "refresh": "Làm mới",
+      "copyAll": "Sao chép nhật ký",
+      "copied": "Đã sao chép",
+      "openFolder": "Mở thư mục",
+      "loading": "Đang tải nhật ký lỗi...",
+      "empty": "Không có cảnh báo hoặc lỗi nào gần đây.",
+      "noMatches": "Không có mục nhật ký nào khớp bộ lọc.",
+      "loadError": "Không thể đọc nhật ký lỗi: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} lỗi",
     "warningOne": "{{n}} cảnh báo",
     "warningMany": "{{n}} cảnh báo",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Sao chép thông tin chẩn đoán",
+    "copied": "Đã sao chép"
   },
   "appLanguage": {
     "title": "Ngôn ngữ ứng dụng",

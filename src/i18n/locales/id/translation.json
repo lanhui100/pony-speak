@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnostik",
+      "errorLogsTitle": "Log Kesalahan & Peringatan Terbaru",
+      "errorLogsDescription": "Periksa peringatan dan kesalahan terbaru dari file log lokal (kredensial otomatis disamarkan) lalu salin untuk pemecahan masalah.",
+      "filterAll": "Semua",
+      "filterError": "Kesalahan",
+      "filterWarn": "Peringatan",
+      "searchPlaceholder": "Filter menurut modul atau pesan...",
+      "refresh": "Muat ulang",
+      "copyAll": "Salin Log",
+      "copied": "Disalin",
+      "openFolder": "Buka Folder",
+      "loading": "Memuat log kesalahan...",
+      "empty": "Tidak ada peringatan atau kesalahan terbaru.",
+      "noMatches": "Tidak ada entri log yang cocok dengan filter.",
+      "loadError": "Gagal membaca log kesalahan: {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} kesalahan",
     "warningOne": "{{n}} peringatan",
     "warningMany": "{{n}} peringatan",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Salin detail diagnostik",
+    "copied": "Disalin"
   },
   "appLanguage": {
     "title": "Bahasa Aplikasi",

@@ -1089,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnostics",
+      "errorLogsTitle": "Journaux d'erreurs et d'avertissements récents",
+      "errorLogsDescription": "Consultez les avertissements et erreurs récents du journal local (identifiants masqués automatiquement) et copiez-les pour le dépannage.",
+      "filterAll": "Tous",
+      "filterError": "Erreur",
+      "filterWarn": "Avertissement",
+      "searchPlaceholder": "Filtrer par module ou message...",
+      "refresh": "Actualiser",
+      "copyAll": "Copier les journaux",
+      "copied": "Copié",
+      "openFolder": "Ouvrir le dossier",
+      "loading": "Chargement des journaux d'erreurs...",
+      "empty": "Aucun avertissement ni erreur récent enregistré.",
+      "noMatches": "Aucune entrée ne correspond au filtre actuel.",
+      "loadError": "Impossible de lire les journaux d'erreurs : {{error}}"
     }
   },
   "footer": {
@@ -1155,7 +1172,9 @@
     "errorMany": "{{n}} erreurs",
     "warningOne": "{{n}} avertissement",
     "warningMany": "{{n}} avertissements",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Copier les détails de diagnostic",
+    "copied": "Copié"
   },
   "appLanguage": {
     "title": "Langue de l'application",

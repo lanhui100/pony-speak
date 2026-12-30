@@ -1,10 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { X } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 import type { NoticeLevel } from "@/bindings";
 import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
 import { noticeDisplay } from "@/lib/notices";
-import { type LocalNotice, useNoticeStore } from "@/stores/noticeStore";
+import { copyToClipboard } from "@/components/settings/history/clipboard";
+import { type LocalNotice, notify, useNoticeStore } from "@/stores/noticeStore";
+import { useUpdateStore } from "@/stores/updateStore";
+import { formatNoticeDiagnostic } from "./formatDiagnostic";
 
 // Longer than a usual toast: a notice can carry a raw error worth reading.
 const TOAST_MS = 8000;
@@ -27,7 +30,40 @@ const NoticeRow: React.FC<NoticeRowProps> = ({
   onDismiss,
 }) => {
   const { t } = useTranslation();
+  const currentVersion = useUpdateStore((s) => s.currentVersion);
+  const [copied, setCopied] = useState(false);
+  const mountedRef = useRef(true);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const color = level === "error" ? "text-error" : "text-warning";
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const text = formatNoticeDiagnostic({
+      version: currentVersion,
+      level,
+      title,
+      explanation,
+      detail,
+    });
+    const ok = await copyToClipboard(text);
+    if (!mountedRef.current) return;
+    if (!ok) {
+      notify({ title: t("settings.history.copyError") });
+      return;
+    }
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setCopied(false);
+    }, 2000);
+  };
 
   return (
     <div className="flex items-start gap-2.5 px-3 py-2.5">
@@ -46,14 +82,31 @@ const NoticeRow: React.FC<NoticeRowProps> = ({
           </button>
         )}
       </div>
-      <button
-        type="button"
-        aria-label={t("common.close")}
-        onClick={onDismiss}
-        className="-me-1 -mt-0.5 shrink-0 cursor-pointer rounded-md p-1 text-ink-3 transition-colors hover:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
+      <div className="-me-1 -mt-0.5 flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          aria-label={
+            copied ? t("notices.copied") : t("notices.copyDiagnostic")
+          }
+          title={copied ? t("notices.copied") : t("notices.copyDiagnostic")}
+          onClick={() => void handleCopy()}
+          className="cursor-pointer rounded-md p-1 text-ink-3 transition-colors hover:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
+        >
+          {copied ? (
+            <Check className="h-3.5 w-3.5 text-text" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+        </button>
+        <button
+          type="button"
+          aria-label={t("common.close")}
+          onClick={onDismiss}
+          className="cursor-pointer rounded-md p-1 text-ink-3 transition-colors hover:text-text focus:outline-none focus-visible:ring-1 focus-visible:ring-logo-primary"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
     </div>
   );
 };
@@ -64,13 +117,14 @@ const NoticeCard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const footerShown = useNoticeStore((s) => s.footerShown);
   const hide = useNoticeStore((s) => s.hide);
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   // `toasts` changes with every new notice, which restarts the time.
   useEffect(() => {
-    if (panelOpen || hovered) return;
+    if (panelOpen || hovered || focused) return;
     const timer = setTimeout(hide, TOAST_MS);
     return () => clearTimeout(timer);
-  }, [panelOpen, hovered, toasts, hide]);
+  }, [panelOpen, hovered, focused, toasts, hide]);
 
   // Only the open list closes this way. A toast ends by itself, and dialogs
   // and shortcut capture have their own use for Escape.
@@ -105,6 +159,12 @@ const NoticeCard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       data-notices
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setFocused(false);
+        }
+      }}
       className={`fixed ${position} end-4 z-[60] max-h-[60vh] w-80 divide-y divide-line overflow-y-auto rounded-lg border border-line bg-background text-xs text-ink-2 shadow-lg motion-safe:animate-rise`}
     >
       {children}
