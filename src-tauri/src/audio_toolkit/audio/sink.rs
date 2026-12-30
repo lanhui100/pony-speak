@@ -13,9 +13,11 @@ use crate::audio_toolkit::{
     vad::{VadFrame, VoiceActivityDetector},
 };
 
-/// Minimum accumulated active-speech samples (~300 ms at 16 kHz) before
-/// post-speech silence is allowed to trigger auto-send.
-const MIN_AUTO_SEND_SPEECH_SAMPLES: usize = (constants::WHISPER_SAMPLE_RATE as usize * 3) / 10;
+/// Minimum accumulated active-speech samples (~160 ms at 16 kHz, 5 Silero
+/// frames) before post-speech silence is allowed to trigger auto-send.
+/// Blocks brief 1-3 frame clicks/taps while allowing brisk 2-syllable replies
+/// (e.g. "同意", "好的").
+const MIN_AUTO_SEND_SPEECH_SAMPLES: usize = (constants::WHISPER_SAMPLE_RATE as usize * 4) / 25;
 /// Default silence confirmation window after `smart-turn-v3.2` confirms a semantic turn ended.
 const DEFAULT_AUTO_SEND_SEMANTIC_SILENCE: Duration = Duration::from_millis(1200);
 /// Default fallback silence confirmation window when no semantic turn signal is available.
@@ -91,6 +93,11 @@ pub struct AutoSendHooks {
     pub on_auto_send: Arc<dyn Fn() + Send + Sync + 'static>,
     /// Returns true if `smart-turn-v3.2` has confirmed semantic turn completion.
     pub is_semantic_turn_ended: Arc<dyn Fn() -> bool + Send + Sync + 'static>,
+    /// Returns the monotonic generation of non-empty streaming preview updates
+    /// for the current utterance (`0` when no preview text has been emitted yet).
+    /// Ensures short/soft replies visible in preview still auto-send after
+    /// post-speech silence while refreshing the silence window as text grows.
+    pub preview_text_generation: Arc<dyn Fn() -> u64 + Send + Sync + 'static>,
     /// Invoked when fresh active speech resumes so a stale semantic-turn flag is cleared.
     pub on_speech_resumed: Arc<dyn Fn() + Send + Sync + 'static>,
     /// Silence confirmation window after `smart-turn-v3.2` confirms semantic completion.
@@ -103,6 +110,7 @@ pub struct AutoSendHooks {
 pub(crate) struct AutoSendTracker {
     speech_samples: usize,
     last_speech_at: Option<Instant>,
+    last_preview_generation: u64,
     fired: bool,
     semantic_silence: Duration,
     fallback_silence: Duration,
@@ -120,6 +128,7 @@ impl AutoSendTracker {
         Self {
             speech_samples: 0,
             last_speech_at: None,
+            last_preview_generation: 0,
             fired: false,
             semantic_silence,
             fallback_silence,
@@ -131,19 +140,34 @@ impl AutoSendTracker {
         &mut self,
         is_active_speech: bool,
         frame_samples: usize,
+        extra_speech_samples: usize,
         now: Instant,
         semantic_turn_ended: bool,
+        preview_generation: u64,
     ) -> (bool, bool) {
         if self.fired {
             return (false, false);
         }
+        if extra_speech_samples > 0 {
+            self.speech_samples = self.speech_samples.saturating_add(extra_speech_samples);
+            if self.last_speech_at.is_none() {
+                self.last_speech_at = Some(now);
+            }
+        }
         if is_active_speech {
             self.speech_samples = self.speech_samples.saturating_add(frame_samples);
             self.last_speech_at = Some(now);
+            if preview_generation > 0 {
+                self.last_preview_generation = preview_generation;
+            }
             return (false, true);
         }
 
-        if self.speech_samples < MIN_AUTO_SEND_SPEECH_SAMPLES {
+        if preview_generation > 0 && preview_generation != self.last_preview_generation {
+            self.last_preview_generation = preview_generation;
+            self.last_speech_at = Some(now);
+        }
+        if self.speech_samples < MIN_AUTO_SEND_SPEECH_SAMPLES && preview_generation == 0 {
             return (false, false);
         }
         let Some(last_speech) = self.last_speech_at else {
@@ -187,6 +211,9 @@ pub struct CaptureSink {
     vad_frame_buf: Vec<f32>,
     auto_send_hooks: Option<AutoSendHooks>,
     auto_send_tracker: AutoSendTracker,
+    /// Voiced samples above `AUTO_SEND_SPEECH_RMS_FLOOR` withheld during
+    /// `SmoothedVad` onset accumulation, credited once speech is confirmed.
+    pending_onset_speech_samples: usize,
     visualizer: AudioVisualiser,
     on_levels: LevelCallback,
     on_audio: AudioFrameCallback,
@@ -248,6 +275,7 @@ impl CaptureSink {
             vad_frame_buf: vec![0.0; frame_samples],
             auto_send_hooks,
             auto_send_tracker,
+            pending_onset_speech_samples: 0,
             visualizer: AudioVisualiser::new(
                 constants::WHISPER_SAMPLE_RATE,
                 VISUALIZER_WINDOW,
@@ -378,16 +406,24 @@ impl CaptureSink {
         }
     }
 
-    fn update_auto_send(&mut self, is_active_speech: bool, frame_samples: usize) {
+    fn update_auto_send(
+        &mut self,
+        is_active_speech: bool,
+        frame_samples: usize,
+        extra_speech_samples: usize,
+    ) {
         let Some(hooks) = self.auto_send_hooks.as_ref() else {
             return;
         };
         let semantic_ended = (hooks.is_semantic_turn_ended)();
+        let preview_generation = (hooks.preview_text_generation)();
         let (should_fire, speech_active) = self.auto_send_tracker.observe(
             is_active_speech,
             frame_samples,
+            extra_speech_samples,
             Instant::now(),
             semantic_ended,
+            preview_generation,
         );
         if speech_active {
             (hooks.on_speech_resumed)();
@@ -403,7 +439,7 @@ impl CaptureSink {
                 .copy_from_slice(&self.vad_pending[..frame_samples]);
             self.vad_pending.drain(..frame_samples);
             let rms = self.rms_hpf.frame_rms(&self.vad_frame_buf);
-            let vad_is_speech = match self
+            let (vad_is_speech, onset_credit) = match self
                 .vad
                 .detector
                 .push_frame(&self.vad_frame_buf)
@@ -411,17 +447,26 @@ impl CaptureSink {
             {
                 VadFrame::Speech(frame) => {
                     Self::emit(&mut self.samples, &self.on_audio, frame);
-                    true
+                    (true, std::mem::take(&mut self.pending_onset_speech_samples))
                 }
-                VadFrame::Noise => false,
+                VadFrame::Noise => {
+                    if self.vad.detector.is_in_onset() {
+                        if rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+                            self.pending_onset_speech_samples = self
+                                .pending_onset_speech_samples
+                                .saturating_add(frame_samples);
+                        }
+                    } else {
+                        self.pending_onset_speech_samples = 0;
+                    }
+                    (false, 0)
+                }
             };
-            if vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+            let is_active = vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR;
+            if is_active {
                 self.record_speech_rms(rms);
             }
-            self.update_auto_send(
-                vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,
-                frame_samples,
-            );
+            self.update_auto_send(is_active, frame_samples, onset_credit);
         }
     }
 
@@ -470,7 +515,7 @@ impl Sink for CaptureSink {
                     self.record_speech_rms(rms);
                 }
                 Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
-                self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, len);
+                self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, len, 0);
                 return;
             }
             self.vad_pending.extend_from_slice(&self.denoised_buf);
@@ -488,7 +533,7 @@ impl Sink for CaptureSink {
                 self.record_speech_rms(rms);
             }
             Self::emit(&mut self.samples, &self.on_audio, real);
-            self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, real.len());
+            self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, real.len(), 0);
             return;
         }
 
@@ -496,7 +541,7 @@ impl Sink for CaptureSink {
         // zero padding; at most one frame of silence reaches the recording.
         let rms = self.rms_hpf.frame_rms(real);
         let mut emitted_speech_rms = rms;
-        let vad_is_speech = match self
+        let (vad_is_speech, onset_credit) = match self
             .vad
             .detector
             .push_frame(chunk.samples)
@@ -520,9 +565,18 @@ impl Sink for CaptureSink {
                 } else {
                     Self::emit(&mut self.samples, &self.on_audio, frame);
                 }
-                true
+                (true, std::mem::take(&mut self.pending_onset_speech_samples))
             }
             VadFrame::Noise => {
+                let in_onset = self.vad.detector.is_in_onset();
+                if in_onset {
+                    if rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+                        self.pending_onset_speech_samples =
+                            self.pending_onset_speech_samples.saturating_add(real.len());
+                    }
+                } else {
+                    self.pending_onset_speech_samples = 0;
+                }
                 if let Some(sup) = self.spectral_suppressor.as_mut() {
                     // On Speech -> Noise transition, flush the utterance OLA tail so
                     // the next utterance starts with clean overlap-add & SNR state.
@@ -535,21 +589,19 @@ impl Sink for CaptureSink {
                         self.post_l4_rms_hpf.reset();
                     }
                     // Never feed withheld near-field speech onset frames into noise PSD.
-                    if !self.vad.detector.is_in_onset() {
+                    if !in_onset {
                         sup.observe_noise(real);
                     }
                 }
                 self.was_in_speech = false;
-                false
+                (false, 0)
             }
         };
         if vad_is_speech && emitted_speech_rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
             self.record_speech_rms(emitted_speech_rms);
         }
-        self.update_auto_send(
-            vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR,
-            real.len(),
-        );
+        let is_active = vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR;
+        self.update_auto_send(is_active, real.len(), onset_credit);
     }
 }
 

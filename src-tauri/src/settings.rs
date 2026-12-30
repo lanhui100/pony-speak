@@ -1276,6 +1276,26 @@ pub fn get_default_settings() -> AppSettings {
         },
     );
     #[cfg(target_os = "windows")]
+    let default_commit_preview_shortcut = "ctrl+shift+enter";
+    #[cfg(target_os = "macos")]
+    let default_commit_preview_shortcut = "option+shift+enter";
+    #[cfg(target_os = "linux")]
+    let default_commit_preview_shortcut = "ctrl+alt+shift+enter";
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let default_commit_preview_shortcut = "alt+shift+enter";
+
+    bindings.insert(
+        "commit_preview".to_string(),
+        ShortcutBinding {
+            id: "commit_preview".to_string(),
+            name: "Commit Preview Immediately".to_string(),
+            description: "Immediately paste the current live preview text without waiting for further transcription or polishing."
+                .to_string(),
+            default_binding: default_commit_preview_shortcut.to_string(),
+            current_binding: default_commit_preview_shortcut.to_string(),
+        },
+    );
+    #[cfg(target_os = "windows")]
     let default_hands_free_shortcut = "ctrl+shift+h";
     #[cfg(target_os = "macos")]
     let default_hands_free_shortcut = "option+shift+h";

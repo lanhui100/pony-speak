@@ -345,6 +345,10 @@
             "name": "קיצור מקשים לביטול",
             "description": "קיצור המקלדת לביטול ההקלטה הנוכחית."
           },
+          "commit_preview": {
+            "name": "Commit Preview Immediately",
+            "description": "Immediately paste the current live preview text without waiting for further transcription or AI polishing."
+          },
           "transcribe_with_post_process": {
             "name": "קיצור לעיבוד משלים",
             "description": "אופציונלי: קיצור מקשים ייעודי שתמיד מפעיל עיבוד AI על התמלול."

@@ -345,6 +345,10 @@
             "name": "Бърз клавиш за отказ",
             "description": "Клавишната комбинация за отмяна на текущия запис."
           },
+          "commit_preview": {
+            "name": "Commit Preview Immediately",
+            "description": "Immediately paste the current live preview text without waiting for further transcription or AI polishing."
+          },
           "transcribe_with_post_process": {
             "name": "Бърз клавиш за постобработка",
             "description": "По избор: отделна комбинация, която винаги прилага ИИ постобработка върху транскрипцията."

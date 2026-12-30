@@ -345,6 +345,10 @@
             "name": "Annulleringsgenvej",
             "description": "Tastaturgenvejen til at annullere den aktuelle optagelse."
           },
+          "commit_preview": {
+            "name": "Commit Preview Immediately",
+            "description": "Immediately paste the current live preview text without waiting for further transcription or AI polishing."
+          },
           "transcribe_with_post_process": {
             "name": "Genvej til efterbehandling",
             "description": "Valgfrit: En dedikeret genvej, der altid anvender AI-efterbehandling på din transskription."

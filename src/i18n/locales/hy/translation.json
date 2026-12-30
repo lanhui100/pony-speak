@@ -345,6 +345,10 @@
             "name": "Չեղարկման դյուրանցում",
             "description": "Ստեղնային դյուրանցումը՝ ընթացիկ ձայնագրումը չեղարկելու համար։"
           },
+          "commit_preview": {
+            "name": "Commit Preview Immediately",
+            "description": "Immediately paste the current live preview text without waiting for further transcription or AI polishing."
+          },
           "transcribe_with_post_process": {
             "name": "Հետմշակման արագ ստեղն",
             "description": "Ընտրովի՝ առանձին արագ ստեղն, որը միշտ կատարում է ձեր տառադարձման ԱԲ հետմշակումը։"

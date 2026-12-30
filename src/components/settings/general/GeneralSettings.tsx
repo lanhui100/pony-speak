@@ -41,7 +41,10 @@ export const GeneralSettings: React.FC = () => {
         ) : (
           <ShortcutInput shortcutId="push_to_talk" grouped={true} />
         )}
-        {/* Cancel shortcut remains hidden on Linux because of dynamic shortcut instability. */}
+        {/* Dynamic session shortcuts remain hidden on Linux because of dynamic shortcut instability. */}
+        {!isLinux && (
+          <ShortcutInput shortcutId="commit_preview" grouped={true} />
+        )}
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}
       </SettingsGroup>
       <SettingsGroup title={t("settings.languages.title")}>

@@ -477,7 +477,7 @@ mod imp {
         let mut wanted: Vec<(String, ShortcutBinding, bool)> = Vec::new();
         if eligible {
             for (id, binding) in &settings.bindings {
-                if id == "cancel" {
+                if id == "cancel" || id == "commit_preview" {
                     if !state.cancel_requested.load(Ordering::SeqCst) {
                         continue;
                     }

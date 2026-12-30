@@ -1637,11 +1637,20 @@ fn agreed_language(transcripts: &[Transcript]) -> Option<String> {
         .filter(|first| detected.all(|language| language.as_ref() == Some(first)))
 }
 
+pub(crate) fn emit_stream_listening(app_handle: &AppHandle) {
+    let _ = StreamPhaseEvent {
+        phase: StreamPhase::Listening,
+        kind: None,
+    }
+    .emit(app_handle);
+}
+
 pub(crate) fn emit_stream_text_unconditional(
     app_handle: &AppHandle,
     committed: &str,
     tentative: &str,
 ) {
+    crate::hands_free::set_latest_preview_text(committed, tentative);
     let _ = StreamTextEvent {
         committed: committed.to_string(),
         tentative: tentative.to_string(),

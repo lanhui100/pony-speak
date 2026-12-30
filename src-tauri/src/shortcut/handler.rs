@@ -172,6 +172,17 @@ pub fn handle_shortcut_event(
         return;
     }
 
+    // Commit-preview binding: immediately paste current live preview text on press
+    // during an active dictation session without waiting for ASR finalize or LLM polish.
+    if binding_id == "commit_preview" {
+        let audio_manager = app.state::<Arc<AudioRecordingManager>>();
+        let dictation_active = audio_manager.is_recording() || crate::overlay::is_session_showing();
+        if dictation_active && is_pressed {
+            action.start(app, binding_id, hotkey_string);
+        }
+        return;
+    }
+
     // Hands-Free toggle: trigger only on key press so release never double-toggles
     if binding_id == "hands_free_toggle" {
         if is_pressed {

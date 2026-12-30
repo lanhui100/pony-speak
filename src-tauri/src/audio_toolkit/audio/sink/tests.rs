@@ -224,66 +224,66 @@ fn auto_send_tracker_respects_semantic_and_fallback_windows() {
     let t0 = Instant::now();
     let mut tracker = AutoSendTracker::new();
 
-    // Below minimum speech (300ms = 4800 samples): silence never fires
-    assert_eq!(tracker.observe(true, 1600, t0, false), (false, true));
+    // Below minimum speech (160ms = 2560 samples) with no preview text: silence never fires
+    assert_eq!(tracker.observe(true, 1600, 0, t0, false, 0), (false, true));
     assert_eq!(
-        tracker.observe(false, 512, t0 + Duration::from_secs(3), true),
+        tracker.observe(false, 512, 0, t0 + Duration::from_secs(3), true, 0),
         (false, false)
     );
 
-    // Accumulate >= 4800 samples of active speech
+    // Accumulate >= 2560 samples of active speech
     let t1 = t0 + Duration::from_secs(4);
-    assert_eq!(tracker.observe(true, 4000, t1, false), (false, true));
+    assert_eq!(tracker.observe(true, 1200, 0, t1, false, 0), (false, true));
 
     // Default Natural pace: 1200ms semantic / 3000ms fallback
     assert_eq!(
-        tracker.observe(false, 512, t1 + Duration::from_millis(1150), true),
+        tracker.observe(false, 512, 0, t1 + Duration::from_millis(1150), true, 0),
         (false, false)
     );
     assert_eq!(
-        tracker.observe(false, 512, t1 + Duration::from_millis(1250), false),
+        tracker.observe(false, 512, 0, t1 + Duration::from_millis(1250), false, 0),
         (false, false)
     );
     assert_eq!(
-        tracker.observe(false, 512, t1 + Duration::from_millis(1250), true),
+        tracker.observe(false, 512, 0, t1 + Duration::from_millis(1250), true, 0),
         (true, false)
     );
     // Fires at most once per session
     assert_eq!(
-        tracker.observe(false, 512, t1 + Duration::from_secs(5), true),
+        tracker.observe(false, 512, 0, t1 + Duration::from_secs(5), true, 0),
         (false, false)
     );
 
     // Default Natural fallback without semantic turn fires at >= 3000ms
     let mut fallback = AutoSendTracker::new();
-    assert_eq!(fallback.observe(true, 6000, t0, false), (false, true));
+    assert_eq!(fallback.observe(true, 6000, 0, t0, false, 0), (false, true));
     assert_eq!(
-        fallback.observe(false, 512, t0 + Duration::from_millis(2900), false),
+        fallback.observe(false, 512, 0, t0 + Duration::from_millis(2900), false, 0),
         (false, false)
     );
     assert_eq!(
-        fallback.observe(false, 512, t0 + Duration::from_millis(3050), false),
+        fallback.observe(false, 512, 0, t0 + Duration::from_millis(3050), false, 0),
         (true, false)
     );
 
     // Custom Compact (900/2000) and Relaxed (1800/4000) windows
     let (compact_sem, compact_fb) = crate::settings::AutoSendPace::Compact.silence_windows();
     let mut compact = AutoSendTracker::with_windows(compact_sem, compact_fb);
-    assert_eq!(compact.observe(true, 6000, t0, false), (false, true));
+    assert_eq!(compact.observe(true, 6000, 0, t0, false, 0), (false, true));
     assert_eq!(
-        compact.observe(false, 512, t0 + Duration::from_millis(950), true),
+        compact.observe(false, 512, 0, t0 + Duration::from_millis(950), true, 0),
         (true, false)
     );
 
     let (relaxed_sem, relaxed_fb) = crate::settings::AutoSendPace::Relaxed.silence_windows();
     let mut relaxed = AutoSendTracker::with_windows(relaxed_sem, relaxed_fb);
-    assert_eq!(relaxed.observe(true, 6000, t0, false), (false, true));
+    assert_eq!(relaxed.observe(true, 6000, 0, t0, false, 0), (false, true));
     assert_eq!(
-        relaxed.observe(false, 512, t0 + Duration::from_millis(3900), false),
+        relaxed.observe(false, 512, 0, t0 + Duration::from_millis(3900), false, 0),
         (false, false)
     );
     assert_eq!(
-        relaxed.observe(false, 512, t0 + Duration::from_millis(4050), false),
+        relaxed.observe(false, 512, 0, t0 + Duration::from_millis(4050), false, 0),
         (true, false)
     );
 }
@@ -551,5 +551,146 @@ fn capture_sink_spectral_suppressor_attenuates_noise_and_preserves_sample_count(
     assert!(
         suppressed_prefill_rms < control_prefill_rms * 0.70,
         "L4 suppressor should attenuate noise-only prefill frames (suppressed={suppressed_prefill_rms:.4}, control={control_prefill_rms:.4})"
+    );
+}
+
+#[test]
+fn auto_send_tracker_fires_on_short_two_syllable_reply_and_preview_text() {
+    use super::AutoSendTracker;
+    use std::time::{Duration, Instant};
+
+    let t0 = Instant::now();
+
+    // 1. Brisk 2-syllable reply (~160 ms = 2560 samples) fires after fallback silence
+    let mut short_reply = AutoSendTracker::new();
+    assert_eq!(
+        short_reply.observe(true, 2560, 0, t0, false, 0),
+        (false, true)
+    );
+    assert_eq!(
+        short_reply.observe(false, 512, 0, t0 + Duration::from_millis(2950), false, 0),
+        (false, false)
+    );
+    assert_eq!(
+        short_reply.observe(false, 512, 0, t0 + Duration::from_millis(3050), false, 0),
+        (true, false)
+    );
+
+    // 2. Preview text emitted ("同意") triggers auto-send even when active speech
+    //    was shorter than MIN_AUTO_SEND_SPEECH_SAMPLES (e.g. 128 ms)
+    let mut short_with_preview = AutoSendTracker::new();
+    assert_eq!(
+        short_with_preview.observe(true, 2048, 0, t0, false, 1),
+        (false, true)
+    );
+    assert_eq!(
+        short_with_preview.observe(false, 512, 0, t0 + Duration::from_millis(3050), false, 1),
+        (true, false)
+    );
+
+    // 3. Soft whisper below RMS floor (0 active speech samples) refreshes the silence
+    //    anchor whenever preview generation advances, and auto-sends after silence once
+    //    preview stops changing.
+    let mut soft_with_preview = AutoSendTracker::new();
+    let t_preview_1 = t0 + Duration::from_millis(500);
+    assert_eq!(
+        soft_with_preview.observe(false, 512, 0, t_preview_1, false, 1),
+        (false, false)
+    );
+    let t_preview_2 = t_preview_1 + Duration::from_millis(2000);
+    // New preview token arrives: refreshes last_speech_at to t_preview_2.
+    assert_eq!(
+        soft_with_preview.observe(false, 512, 0, t_preview_2, false, 2),
+        (false, false)
+    );
+    // 1500ms after t_preview_2 (3500ms after t_preview_1): must NOT fire mid-sentence.
+    assert_eq!(
+        soft_with_preview.observe(
+            false,
+            512,
+            0,
+            t_preview_2 + Duration::from_millis(1500),
+            false,
+            2
+        ),
+        (false, false)
+    );
+    // 3050ms after t_preview_2 with no further preview change: fires auto-send.
+    assert_eq!(
+        soft_with_preview.observe(
+            false,
+            512,
+            0,
+            t_preview_2 + Duration::from_millis(3050),
+            false,
+            2
+        ),
+        (true, false)
+    );
+}
+
+#[test]
+fn capture_sink_credits_withheld_onset_frames_toward_auto_send() {
+    use crate::audio_toolkit::vad::SmoothedVad;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    const ONSET_TEST_FRAME: usize = 512;
+
+    let inner = ScriptedVad {
+        frame_samples: ONSET_TEST_FRAME,
+        ..Default::default()
+    };
+    // prefill=2, hangover=2, onset=2 (first 1 voiced frame is withheld during onset)
+    let smoothed = SmoothedVad::new(Box::new(inner), 2, 2, 2);
+    let fired = Arc::new(AtomicBool::new(false));
+    let hooks = super::AutoSendHooks {
+        on_auto_send: {
+            let fired = Arc::clone(&fired);
+            Arc::new(move || fired.store(true, Ordering::SeqCst))
+        },
+        is_semantic_turn_ended: Arc::new(|| false),
+        preview_text_generation: Arc::new(|| 0),
+        on_speech_resumed: Arc::new(|| {}),
+        semantic_silence: Duration::from_millis(50),
+        fallback_silence: Duration::from_millis(10),
+    };
+    let on_levels: LevelCallback = Arc::new(|_| {});
+    let on_audio: AudioFrameCallback = Arc::new(|_| {});
+    let (ready_tx, _ready) = mpsc::channel();
+
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(smoothed), 2, ONSET_TEST_FRAME),
+        VadPolicy::Streaming,
+        false,
+        None,
+        Some(hooks),
+        on_levels,
+        on_audio,
+        ready_tx,
+    );
+
+    // 5 voiced frames (5 * 512 = 2560 samples = 160 ms):
+    // Frame 1 is withheld in onset (VadFrame::Noise, is_in_onset == true);
+    // Frames 2..=5 emit VadFrame::Speech. Without onset credit, only 4 * 512 = 2048
+    // samples would be counted (< 2560), so auto-send would never fire.
+    // Shift index by +1 so speech[0] != 0.0 (ScriptedVad checks frame[0] != 0.0).
+    let speech: Vec<f32> = (0..ONSET_TEST_FRAME)
+        .map(|i| (((i + 1) as f32) * 300.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.1)
+        .collect();
+    for _ in 0..5 {
+        sink.process_chunk(chunk(&speech, ONSET_TEST_FRAME));
+    }
+    assert_eq!(sink.auto_send_tracker.speech_samples, 5 * ONSET_TEST_FRAME);
+
+    // Post-speech silence past fallback_silence (10 ms) fires auto-send.
+    std::thread::sleep(Duration::from_millis(20));
+    let silence = vec![0.0; ONSET_TEST_FRAME];
+    for _ in 0..6 {
+        sink.process_chunk(chunk(&silence, ONSET_TEST_FRAME));
+    }
+    assert!(
+        fired.load(Ordering::SeqCst),
+        "auto-send should fire once withheld onset frames are credited"
     );
 }

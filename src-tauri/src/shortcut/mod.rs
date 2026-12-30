@@ -34,7 +34,7 @@ use crate::settings::{
 /// `hands_free_toggle` binding is never registered.
 pub fn should_register_binding(id: &str, settings: &AppSettings) -> bool {
     match id {
-        "cancel" | "hands_free_toggle" => false,
+        "cancel" | "commit_preview" | "hands_free_toggle" => false,
         "transcribe_with_post_process" => settings.post_process_enabled,
         "transcribe" => settings.hands_free_mode,
         "push_to_talk" => !settings.hands_free_mode,
@@ -78,10 +78,15 @@ pub fn init_shortcuts(app: &AppHandle) {
 /// Written synchronously by start/stop, so it always holds the latest request.
 static CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the cancel shortcut is actually registered with the backend.
+/// The exact `cancel` binding currently registered with the active backend.
 /// The lock also serializes reconciliation passes.
 #[cfg(not(target_os = "linux"))]
-static CANCEL_REGISTERED: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+static CANCEL_REGISTERED: std::sync::Mutex<Option<ShortcutBinding>> = std::sync::Mutex::new(None);
+
+/// The exact `commit_preview` binding currently registered with the active backend.
+#[cfg(not(target_os = "linux"))]
+static COMMIT_PREVIEW_REGISTERED: std::sync::Mutex<Option<ShortcutBinding>> =
+    std::sync::Mutex::new(None);
 
 /// Register the cancel shortcut (called when recording starts)
 pub fn register_cancel_shortcut(app: &AppHandle) {
@@ -125,25 +130,75 @@ fn reconcile_cancel_shortcut(app: &AppHandle) {
 
     #[cfg(not(target_os = "linux"))]
     {
-        let mut registered = CANCEL_REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
         let requested = CANCEL_REQUESTED.load(Ordering::SeqCst);
-        if requested == *registered {
-            return;
+        let settings = get_settings(app);
+        reconcile_dynamic_binding(app, "cancel", requested, &CANCEL_REGISTERED, &settings);
+        reconcile_dynamic_binding(
+            app,
+            "commit_preview",
+            requested,
+            &COMMIT_PREVIEW_REGISTERED,
+            &settings,
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reconcile_dynamic_binding(
+    app: &AppHandle,
+    id: &str,
+    requested: bool,
+    state: &std::sync::Mutex<Option<ShortcutBinding>>,
+    settings: &AppSettings,
+) {
+    let mut registered = state.lock().unwrap_or_else(|e| e.into_inner());
+    let desired = if requested {
+        settings.bindings.get(id).cloned()
+    } else {
+        None
+    };
+
+    let same = match (registered.as_ref(), desired.as_ref()) {
+        (Some(cur), Some(want)) => cur.current_binding == want.current_binding,
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+
+    if let Some(old_binding) = registered.take() {
+        if let Err(e) = unregister_shortcut(app, old_binding) {
+            error!("Failed to unregister {} shortcut: {}", id, e);
         }
+    }
 
-        let Some(cancel_binding) = get_settings(app).bindings.get("cancel").cloned() else {
-            return;
-        };
+    if let Some(new_binding) = desired {
+        match register_shortcut(app, new_binding.clone()) {
+            Ok(()) => *registered = Some(new_binding),
+            Err(e) => error!("Failed to register {} shortcut: {}", id, e),
+        }
+    }
+}
 
-        if requested {
-            match register_shortcut(app, cancel_binding) {
-                Ok(()) => *registered = true,
-                Err(e) => error!("Failed to register cancel shortcut: {}", e),
-            }
-        } else {
-            match unregister_shortcut(app, cancel_binding) {
-                Ok(()) => *registered = false,
-                Err(e) => error!("Failed to unregister cancel shortcut: {}", e),
+#[cfg(not(target_os = "linux"))]
+fn unregister_dynamic_shortcuts_for_impl(app: &AppHandle, implementation: KeyboardImplementation) {
+    for (id, state) in [
+        ("cancel", &CANCEL_REGISTERED),
+        ("commit_preview", &COMMIT_PREVIEW_REGISTERED),
+    ] {
+        let mut registered = state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(binding) = registered.take() {
+            let result = match implementation {
+                KeyboardImplementation::Tauri => tauri_impl::unregister_shortcut(app, binding),
+                KeyboardImplementation::Hotkeys => hotkeys::unregister_shortcut(app, binding),
+                KeyboardImplementation::None => Ok(()),
+            };
+            if let Err(e) = result {
+                warn!(
+                    "Failed to unregister dynamic shortcut '{}' during switch: {}",
+                    id, e
+                );
             }
         }
     }
@@ -221,20 +276,26 @@ pub fn change_binding(
         }
     };
 
-    // If this is the cancel binding, just update the settings and return
-    // It's managed dynamically, so we don't register/unregister here
-    if id == "cancel" {
-        if let Some(mut b) = settings.bindings.get(&id).cloned() {
-            b.current_binding = binding;
-            settings.bindings.insert(id.clone(), b.clone());
-            settings::write_settings(&app, settings);
-            crate::secure_input::reconcile_fallback(&app);
-            return Ok(BindingResponse {
-                success: true,
-                binding: Some(b.clone()),
-                error: None,
-            });
+    // Dynamic session-only bindings ("cancel", "commit_preview") are
+    // registered only while dictating, so just validate & update settings here.
+    if id == "cancel" || id == "commit_preview" {
+        if let Err(e) =
+            validate_shortcut_for_implementation(&binding, settings.keyboard_implementation)
+        {
+            warn!("change_binding validation error: {}", e);
+            return Err(e);
         }
+        let mut updated = binding_to_modify;
+        updated.current_binding = binding;
+        settings.bindings.insert(id.clone(), updated.clone());
+        settings::write_settings(&app, settings);
+        schedule_cancel_reconcile(&app);
+        crate::secure_input::reconcile_fallback(&app);
+        return Ok(BindingResponse {
+            success: true,
+            binding: Some(updated),
+            error: None,
+        });
     }
 
     let should_register = should_register_binding(&id, &settings);
@@ -320,7 +381,7 @@ pub fn reset_binding(app: AppHandle, id: String) -> Result<BindingResponse, Stri
 /// by the recording lifecycle.
 pub fn suspend_all_shortcuts(app: &AppHandle) {
     for (id, binding) in settings::get_bindings(app) {
-        if id == "cancel" {
+        if id == "cancel" || id == "commit_preview" {
             continue;
         }
         if let Err(e) = unregister_shortcut(app, binding) {
@@ -419,7 +480,8 @@ pub fn change_keyboard_implementation_setting(
 
     // Initialize new implementation if needed (Hotkeys needs state)
     if new_impl == KeyboardImplementation::Hotkeys && initialize_hotkeys_with_rollback(&app)? {
-        // Shortcuts already registered during init.
+        // Shortcuts already registered during init; re-apply active dynamic bindings.
+        schedule_cancel_reconcile(&app);
         crate::secure_input::reconcile_fallback(&app);
         return Ok(ImplementationChangeResult {
             success: true,
@@ -429,6 +491,7 @@ pub fn change_keyboard_implementation_setting(
 
     // Register all shortcuts with new implementation, resetting invalid ones
     let reset_bindings = register_all_shortcuts_for_implementation(&app, new_impl);
+    schedule_cancel_reconcile(&app);
     crate::secure_input::reconcile_fallback(&app);
 
     // Emit event to notify frontend of the change
@@ -495,11 +558,14 @@ fn parse_keyboard_implementation(s: &str) -> KeyboardImplementation {
 
 /// Unregister all shortcuts for the current implementation
 fn unregister_all_shortcuts(app: &AppHandle, implementation: KeyboardImplementation) {
+    #[cfg(not(target_os = "linux"))]
+    unregister_dynamic_shortcuts_for_impl(app, implementation);
+
     let bindings = settings::get_bindings(app);
 
     for (id, binding) in bindings {
         // Skip cancel shortcut as it's dynamically registered
-        if id == "cancel" {
+        if id == "cancel" || id == "commit_preview" {
             continue;
         }
 
@@ -1767,6 +1833,10 @@ mod tests {
             "pageup",
             "pagedown",
             "printscreen",
+            "enter",
+            "ctrl+shift+enter",
+            "option+shift+enter",
+            "ctrl+alt+shift+enter",
         ] {
             assert!(key.parse::<Shortcut>().is_ok(), "Tauri rejected {key}");
             assert!(key.parse::<Hotkey>().is_ok(), "Hotkeys rejected {key}");
