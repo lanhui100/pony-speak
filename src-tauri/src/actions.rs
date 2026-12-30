@@ -622,6 +622,7 @@ fn match_whitespace_padded_context_tag(lower_slice: &str) -> Option<usize> {
         "selected_text",
         "recent_history",
         "reference_vocabulary",
+        "screen_ocr_terms",
         "app_context",
     ];
     let bytes = lower_slice.as_bytes();
@@ -669,6 +670,8 @@ fn sanitize_transcript_tags(input: &str) -> String {
             "<recent_history>",
             "</reference_vocabulary>",
             "<reference_vocabulary>",
+            "</screen_ocr_terms>",
+            "<screen_ocr_terms>",
             "</app_context>",
             "<app_context>",
             "＜/transcript＞",
@@ -683,6 +686,8 @@ fn sanitize_transcript_tags(input: &str) -> String {
             "＜recent_history＞",
             "＜/reference_vocabulary＞",
             "＜reference_vocabulary＞",
+            "＜/screen_ocr_terms＞",
+            "＜screen_ocr_terms＞",
             "＜/app_context＞",
             "＜app_context＞",
         ];
@@ -1134,8 +1139,14 @@ async fn post_process_transcription_with_telemetry(
         .context_editor_enabled
         .then(|| desktop_context.and_then(|d| d.editor.as_ref()))
         .flatten();
-    // Apple Intelligence disables L2 screen vocabulary to preserve on-device token headroom.
-    let ocr_terms: &[String] = if is_apple_intelligence || !settings.context_screen_ocr_enabled {
+    let vision_rejected = crate::llm_client::is_provider_vision_rejected(provider, &model);
+    let visual_mode = crate::context::resolve_visual_context_mode(settings, vision_rejected);
+    let effective_ocr_enabled = matches!(visual_mode, crate::context::VisualContextMode::Ocr);
+    let effective_multimodal_enabled =
+        matches!(visual_mode, crate::context::VisualContextMode::Screenshot);
+
+    // Strictly mutually exclusive: OCR terms are only emitted in Ocr mode.
+    let ocr_terms: &[String] = if !effective_ocr_enabled {
         &[]
     } else {
         desktop_context
@@ -1143,11 +1154,10 @@ async fn post_process_transcription_with_telemetry(
             .map(|v| v.terms.as_slice())
             .unwrap_or(&[])
     };
-    // When screen OCR is opted in and desktop capture passed sensitivity checks,
-    // extract sanitized project/file terms from non-chat/non-email window titles
-    // (e.g. `job_copilot - Cursor`) and prioritize them ahead of raw OCR terms.
+    // Extract sanitized project/file terms from non-chat/non-email window titles
+    // (e.g. `job_copilot - Cursor`) when desktop capture passed sensitivity checks.
     let window_title_terms: Vec<String> = if !is_apple_intelligence
-        && settings.context_screen_ocr_enabled
+        && (effective_ocr_enabled || effective_multimodal_enabled)
         && desktop_context.is_some()
     {
         effective_window
@@ -1164,24 +1174,23 @@ async fn post_process_transcription_with_telemetry(
     } else {
         Vec::new()
     };
-    let merged_screen_terms: Vec<String> = if window_title_terms.is_empty() {
-        ocr_terms.to_vec()
-    } else {
+    let merged_screen_terms: Vec<String> = if effective_ocr_enabled {
         let mut combined = Vec::with_capacity(window_title_terms.len() + ocr_terms.len());
-        combined.extend(window_title_terms);
+        combined.extend(window_title_terms.iter().cloned());
         combined.extend(ocr_terms.iter().cloned());
         combined
+    } else {
+        Vec::new()
     };
     let screen_terms: &[String] = &merged_screen_terms;
-    // L3 multimodal screenshot is cloud-only; Apple Intelligence never receives screenshots.
-    let mut screenshot_jpeg_b64: Option<&str> =
-        if is_apple_intelligence || !settings.context_multimodal_screenshot_enabled {
-            None
-        } else {
-            desktop_context
-                .and_then(|d| d.screenshot_jpeg_b64.as_deref())
-                .filter(|s| !s.is_empty())
-        };
+    // L3 multimodal screenshot is strictly mutually exclusive with L2 OCR.
+    let mut screenshot_jpeg_b64: Option<&str> = if !effective_multimodal_enabled {
+        None
+    } else {
+        desktop_context
+            .and_then(|d| d.screenshot_jpeg_b64.as_deref())
+            .filter(|s| !s.is_empty())
+    };
     let empty_slice: &[String] = &[];
     let recent_utterances = if settings.context_session_memory_enabled {
         session_recall
@@ -1190,13 +1199,28 @@ async fn post_process_transcription_with_telemetry(
     } else {
         empty_slice
     };
-    let session_terms = if settings.context_session_memory_enabled {
+    let base_session_terms = if settings.context_session_memory_enabled {
         session_recall
             .map(|r| r.session_terms.as_slice())
             .unwrap_or(empty_slice)
     } else {
         empty_slice
     };
+    // In Screenshot mode with session memory enabled, keep exact L1 window-title
+    // project/file terms in `<reference_vocabulary>` while keeping `<screen_ocr_terms>`
+    // completely empty (preserves static system_prompt prefix caching).
+    let merged_session_terms: Vec<String> = if effective_multimodal_enabled
+        && settings.context_session_memory_enabled
+        && !window_title_terms.is_empty()
+    {
+        let mut combined = Vec::with_capacity(base_session_terms.len() + window_title_terms.len());
+        combined.extend(base_session_terms.iter().cloned());
+        combined.extend(window_title_terms);
+        combined
+    } else {
+        base_session_terms.to_vec()
+    };
+    let session_terms: &[String] = &merged_session_terms;
 
     let effective_app_name = effective_window.and_then(|w| w.app_name.as_deref());
     let has_rich_context = editor_ctx.is_some()
@@ -1208,17 +1232,16 @@ async fn post_process_transcription_with_telemetry(
         .is_some_and(|s| !s.trim().is_empty());
     let context_features_enabled = settings.context_editor_enabled
         || settings.context_session_memory_enabled
-        || (!is_apple_intelligence
-            && (settings.context_screen_ocr_enabled
-                || settings.context_multimodal_screenshot_enabled));
+        || effective_ocr_enabled
+        || effective_multimodal_enabled;
     let use_structured_xml = has_rich_context
         || (context_features_enabled && (effective_app_name.is_some() || scene_hint.is_some()));
 
     let context_rules = crate::context::budget::build_context_handling_system_rules_with_vision(
         settings.context_editor_enabled,
         settings.context_session_memory_enabled,
-        settings.context_screen_ocr_enabled && !is_apple_intelligence,
-        settings.context_multimodal_screenshot_enabled && !is_apple_intelligence,
+        effective_ocr_enabled,
+        effective_multimodal_enabled,
     );
 
     let mut assembled_estimated_tokens = 0usize;
@@ -1267,7 +1290,7 @@ async fn post_process_transcription_with_telemetry(
                 + e.text_after_cursor.chars().count()
                 + e.selected_text.as_deref().map_or(0, |s| s.chars().count())
         });
-        let ocr_source = if is_apple_intelligence {
+        let ocr_source = if !effective_ocr_enabled {
             "none"
         } else {
             match desktop_context
@@ -1280,9 +1303,8 @@ async fn post_process_transcription_with_telemetry(
             }
         };
         t.context.editor_enabled = settings.context_editor_enabled;
-        t.context.ocr_enabled = settings.context_screen_ocr_enabled && !is_apple_intelligence;
-        t.context.multimodal_enabled =
-            settings.context_multimodal_screenshot_enabled && !is_apple_intelligence;
+        t.context.ocr_enabled = effective_ocr_enabled;
+        t.context.multimodal_enabled = effective_multimodal_enabled;
         t.context.session_memory_enabled = settings.context_session_memory_enabled;
         t.context.has_editor = editor_ctx.is_some();
         t.context.editor_chars = editor_chars;
@@ -1291,7 +1313,7 @@ async fn post_process_transcription_with_telemetry(
         t.context.ocr_terms_count = ocr_terms.len();
         t.context.has_screenshot = screenshot_jpeg_b64.is_some();
         t.context.session_utterances = recent_utterances.len();
-        t.context.session_terms_count = session_terms.len();
+        t.context.session_terms_count = base_session_terms.len();
         t.context.estimated_tokens = assembled_estimated_tokens;
     }
 

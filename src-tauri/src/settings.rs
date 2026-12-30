@@ -549,7 +549,7 @@ pub struct AppSettings {
     pub context_editor_enabled: bool,
     #[serde(default = "default_context_session_memory_enabled")]
     pub context_session_memory_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_context_screen_ocr_enabled")]
     pub context_screen_ocr_enabled: bool,
     #[serde(default)]
     pub context_multimodal_screenshot_enabled: bool,
@@ -896,6 +896,10 @@ fn default_context_editor_enabled() -> bool {
 }
 
 fn default_context_session_memory_enabled() -> bool {
+    true
+}
+
+fn default_context_screen_ocr_enabled() -> bool {
     true
 }
 
@@ -1355,7 +1359,7 @@ pub fn get_default_settings() -> AppSettings {
         post_process_selected_prompt_id: Some(DEFAULT_ZH_POLISH_PROMPT_ID.to_string()),
         context_editor_enabled: default_context_editor_enabled(),
         context_session_memory_enabled: default_context_session_memory_enabled(),
-        context_screen_ocr_enabled: false,
+        context_screen_ocr_enabled: true,
         context_multimodal_screenshot_enabled: false,
         context_excluded_apps: default_context_excluded_apps(),
         mute_while_recording: false,

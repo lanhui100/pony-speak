@@ -484,11 +484,15 @@ pub fn collect_on_worker(
     // unresolved, since excluded-app checks cannot be verified without it.
     let can_capture_pixels = !(req.owner_pid.is_some() && window.app_name.is_none());
 
-    // Always run on-device OCR secret pre-flight scan before L3 screenshot
-    // capture even when `ocr_enabled == false`, so visible secrets abort L3.
-    let screen_vocab = if can_capture_pixels && (req.ocr_enabled || req.multimodal_enabled) {
+    // Strictly mutually exclusive: when L3 multimodal screenshot is active, skip
+    // L2 OCR completely (window exclusion, `.env`/credential title blocking,
+    // secure_input, and AXSecureTextField checks already guard L3).
+    let run_multimodal = can_capture_pixels && req.multimodal_enabled;
+    let run_ocr = can_capture_pixels && req.ocr_enabled && !run_multimodal;
+
+    let screen_vocab = if run_ocr {
         match collect_window_ocr_l2(&window, req, memory) {
-            OcrProbeOutcome::Vocab(v) => req.ocr_enabled.then_some(v),
+            OcrProbeOutcome::Vocab(v) => Some(v),
             OcrProbeOutcome::Empty => None,
             OcrProbeOutcome::SensitiveAbort => return None,
         }
@@ -500,7 +504,7 @@ pub fn collect_on_worker(
         return None;
     }
 
-    let screenshot_jpeg_b64 = if can_capture_pixels && req.multimodal_enabled {
+    let screenshot_jpeg_b64 = if run_multimodal {
         collect_window_screenshot_l3(&window, req)
     } else {
         None

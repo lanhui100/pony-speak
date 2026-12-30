@@ -39,6 +39,59 @@ pub fn default_excluded_apps() -> Vec<String> {
     ]
 }
 
+/// Mutually exclusive visual desktop context channel for LLM post-processing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisualContextMode {
+    /// Post-processing disabled, Apple Intelligence (on-device small budget),
+    /// or user opted out of both screenshot and OCR.
+    None,
+    /// L3 window screenshot only (skips L2 OCR completely to avoid dirty OCR
+    /// noise and extra local CPU load).
+    Screenshot,
+    /// L2 on-device OCR only (used when screenshot is disabled or the active
+    /// model/endpoint is in vision-rejection cooldown).
+    Ocr,
+}
+
+/// Resolve the mutually exclusive visual context channel (`Screenshot` vs `Ocr`
+/// vs `None`) from current settings and live vision-rejection state.
+pub fn resolve_visual_context_mode(
+    settings: &AppSettings,
+    vision_rejected: bool,
+) -> VisualContextMode {
+    if !settings.post_process_enabled {
+        return VisualContextMode::None;
+    }
+    if settings.post_process_provider_id == crate::settings::APPLE_INTELLIGENCE_PROVIDER_ID {
+        return VisualContextMode::None;
+    }
+    if settings.context_multimodal_screenshot_enabled && !vision_rejected {
+        return VisualContextMode::Screenshot;
+    }
+    if settings.context_screen_ocr_enabled {
+        return VisualContextMode::Ocr;
+    }
+    VisualContextMode::None
+}
+
+/// Helper to query whether the currently selected post-processing provider and
+/// model are in vision-rejection cooldown.
+pub fn active_provider_vision_rejected(settings: &AppSettings) -> bool {
+    let Some(provider) = settings
+        .post_process_providers
+        .iter()
+        .find(|p| p.id == settings.post_process_provider_id)
+    else {
+        return false;
+    };
+    let model = settings
+        .post_process_models
+        .get(&settings.post_process_provider_id)
+        .map(String::as_str)
+        .unwrap_or("");
+    crate::llm_client::is_provider_vision_rejected(provider, model)
+}
+
 /// Source of screen-derived vocabulary (Phase 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -240,12 +293,16 @@ impl ContextCollector {
             let _ = tx.send(None);
             return rx;
         }
-        let is_apple_intelligence =
-            settings.post_process_provider_id == crate::settings::APPLE_INTELLIGENCE_PROVIDER_ID;
+        if !settings.post_process_enabled {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(None);
+            return rx;
+        }
         let editor_enabled = settings.context_editor_enabled;
-        let ocr_enabled = settings.context_screen_ocr_enabled && !is_apple_intelligence;
-        let multimodal_enabled =
-            settings.context_multimodal_screenshot_enabled && !is_apple_intelligence;
+        let vision_rejected = active_provider_vision_rejected(settings);
+        let visual_mode = resolve_visual_context_mode(settings, vision_rejected);
+        let ocr_enabled = matches!(visual_mode, VisualContextMode::Ocr);
+        let multimodal_enabled = matches!(visual_mode, VisualContextMode::Screenshot);
 
         self.worker.request_async(
             session_id,
@@ -268,7 +325,9 @@ impl ContextCollector {
         terms: Vec<String>,
         settings: &AppSettings,
     ) {
-        if !settings.context_screen_ocr_enabled
+        let visual_mode =
+            resolve_visual_context_mode(settings, active_provider_vision_rejected(settings));
+        if !matches!(visual_mode, VisualContextMode::Ocr)
             || should_skip_context(window, &settings.context_excluded_apps)
         {
             return;
@@ -343,6 +402,67 @@ impl ContextCollector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_visual_context_mode_enforces_mutual_exclusion_and_fallback() {
+        let mut s = crate::settings::get_default_settings();
+        s.post_process_provider_id = "custom".to_string();
+
+        // Post-processing disabled -> None regardless of context toggles.
+        s.post_process_enabled = false;
+        s.context_multimodal_screenshot_enabled = true;
+        s.context_screen_ocr_enabled = true;
+        assert_eq!(
+            resolve_visual_context_mode(&s, false),
+            VisualContextMode::None
+        );
+
+        // Post-processing enabled + screenshot enabled + vision healthy -> Screenshot only.
+        s.post_process_enabled = true;
+        assert_eq!(
+            resolve_visual_context_mode(&s, false),
+            VisualContextMode::Screenshot
+        );
+
+        // Vision rejected -> auto-fallback to OCR even if user had screenshot enabled.
+        assert_eq!(
+            resolve_visual_context_mode(&s, true),
+            VisualContextMode::Ocr
+        );
+
+        // Screenshot disabled + default OCR enabled -> OCR only.
+        s.context_multimodal_screenshot_enabled = false;
+        s.context_screen_ocr_enabled = true;
+        assert_eq!(
+            resolve_visual_context_mode(&s, false),
+            VisualContextMode::Ocr
+        );
+
+        // Both disabled and not rejected -> None.
+        s.context_screen_ocr_enabled = false;
+        assert_eq!(
+            resolve_visual_context_mode(&s, false),
+            VisualContextMode::None
+        );
+
+        // Apple Intelligence -> None (on-device small budget).
+        s.post_process_provider_id = crate::settings::APPLE_INTELLIGENCE_PROVIDER_ID.to_string();
+        s.context_multimodal_screenshot_enabled = true;
+        s.context_screen_ocr_enabled = true;
+        assert_eq!(
+            resolve_visual_context_mode(&s, false),
+            VisualContextMode::None
+        );
+
+        // Explicit OCR opt-out must be respected even during vision-rejection cooldown.
+        s.post_process_provider_id = "custom".to_string();
+        s.context_multimodal_screenshot_enabled = true;
+        s.context_screen_ocr_enabled = false;
+        assert_eq!(
+            resolve_visual_context_mode(&s, true),
+            VisualContextMode::None
+        );
+    }
 
     #[test]
     fn skips_password_managers_incognito_and_sensitive_titles() {

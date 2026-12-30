@@ -198,12 +198,17 @@ pub fn collect_on_worker(
         return None;
     }
 
-    // Always run on-device OCR secret pre-flight scan before L3 JPEG encoding
-    // even when `ocr_enabled == false`, so visible secrets abort L3.
-    let screen_vocab = if req.ocr_enabled || req.multimodal_enabled {
+    // Strictly mutually exclusive: when L3 multimodal screenshot is active, skip
+    // L2 OCR completely (avoiding WinRT OCR noise and local CPU overhead; window
+    // exclusion, `.env`/credential title blocking, and focused-password checks
+    // already guard L3).
+    let run_multimodal = req.multimodal_enabled;
+    let run_ocr = req.ocr_enabled && !run_multimodal;
+
+    let screen_vocab = if run_ocr {
         if let Some((scaled_bgra, width, height)) = scaled_frame.as_ref() {
             match collect_window_ocr_l2_from_frame(scaled_bgra, *width, *height, req, memory) {
-                OcrProbeOutcome::Vocab(v) => req.ocr_enabled.then_some(v),
+                OcrProbeOutcome::Vocab(v) => Some(v),
                 OcrProbeOutcome::Empty => None,
                 OcrProbeOutcome::SensitiveAbort => return None,
             }
@@ -218,7 +223,7 @@ pub fn collect_on_worker(
         return None;
     }
 
-    let screenshot_jpeg_b64 = if req.multimodal_enabled {
+    let screenshot_jpeg_b64 = if run_multimodal {
         scaled_frame
             .as_ref()
             .and_then(|(scaled_bgra, width, height)| {
