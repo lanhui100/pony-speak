@@ -5,6 +5,7 @@
 pub mod budget;
 pub mod memory;
 pub mod ocr;
+pub mod ocr_manager;
 pub mod paddle_ocr;
 pub mod sanitizer;
 pub mod worker;
@@ -262,6 +263,8 @@ fn is_incognito_or_sensitive_title(lower_title: &str, check_auth_markers: bool) 
 pub struct ContextCollector {
     worker: ContextWorker,
     memory: Arc<Mutex<WindowSessionMemory>>,
+    ocr_manager: Option<Arc<ocr_manager::OcrModelManager>>,
+    app_handle: Option<tauri::AppHandle>,
 }
 
 impl Default for ContextCollector {
@@ -276,6 +279,24 @@ impl ContextCollector {
         Self {
             worker: ContextWorker::new(Arc::clone(&memory)),
             memory,
+            ocr_manager: None,
+            app_handle: None,
+        }
+    }
+
+    pub fn with_ocr_manager(
+        ocr_manager: Arc<ocr_manager::OcrModelManager>,
+        app_handle: Option<tauri::AppHandle>,
+    ) -> Self {
+        let memory = Arc::new(Mutex::new(WindowSessionMemory::new()));
+        Self {
+            worker: ContextWorker::with_ocr_manager(
+                Arc::clone(&memory),
+                Some(Arc::clone(&ocr_manager)),
+            ),
+            memory,
+            ocr_manager: Some(ocr_manager),
+            app_handle,
         }
     }
 
@@ -304,6 +325,15 @@ impl ContextCollector {
         let visual_mode = resolve_visual_context_mode(settings, vision_rejected);
         let ocr_enabled = matches!(visual_mode, VisualContextMode::Ocr);
         let multimodal_enabled = matches!(visual_mode, VisualContextMode::Screenshot);
+
+        #[cfg(target_os = "windows")]
+        if ocr_enabled {
+            if let (Some(ocr_mgr), Some(app_handle)) = (&self.ocr_manager, &self.app_handle) {
+                ocr_mgr.maybe_trigger_auto_download(app_handle);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (&self.ocr_manager, &self.app_handle);
 
         self.worker.request_async(
             session_id,

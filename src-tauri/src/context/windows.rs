@@ -152,6 +152,7 @@ pub fn collect_on_worker(
     state: &mut WindowsWorkerState,
     req: &ContextRequest,
     memory: &Mutex<WindowSessionMemory>,
+    ocr_manager: Option<&super::ocr_manager::OcrModelManager>,
 ) -> Option<DesktopContextSnapshot> {
     if req.cancel.load(Ordering::Acquire) {
         return None;
@@ -207,7 +208,14 @@ pub fn collect_on_worker(
 
     let screen_vocab = if run_ocr {
         if let Some((scaled_bgra, width, height)) = scaled_frame.as_ref() {
-            match collect_window_ocr_l2_from_frame(scaled_bgra, *width, *height, req, memory) {
+            match collect_window_ocr_l2_from_frame(
+                scaled_bgra,
+                *width,
+                *height,
+                req,
+                memory,
+                ocr_manager,
+            ) {
                 OcrProbeOutcome::Vocab(v) => Some(v),
                 OcrProbeOutcome::Empty => None,
                 OcrProbeOutcome::SensitiveAbort => return None,
@@ -577,6 +585,7 @@ fn collect_window_ocr_l2_from_frame(
     sh: usize,
     req: &ContextRequest,
     memory: &Mutex<WindowSessionMemory>,
+    ocr_manager: Option<&super::ocr_manager::OcrModelManager>,
 ) -> OcrProbeOutcome {
     if req.cancel.load(Ordering::Acquire) {
         return OcrProbeOutcome::Empty;
@@ -600,8 +609,24 @@ fn collect_window_ocr_l2_from_frame(
         return OcrProbeOutcome::Empty;
     }
 
-    let Some(raw_lines) = run_winrt_ocr(scaled, sw, sh) else {
+    // Prefer downloadable PP-OCRv4 mobile ONNX when downloaded & verified;
+    // otherwise fall back seamlessly to Windows WinRT OCR.
+    let paddle_lines =
+        ocr_manager.and_then(|mgr| mgr.recognize_4bpp_if_ready(scaled, sw, sh, true, &req.cancel));
+
+    if req.cancel.load(Ordering::Acquire) {
         return OcrProbeOutcome::Empty;
+    }
+
+    // Respect an explicit `Some(lines)` from PaddleOCR (including `Some(vec![])`
+    // on blank/icon-only windows) to avoid double-OCR overhead; only fall back
+    // to WinRT when PaddleOCR is unavailable or failed (`None`).
+    let raw_lines = match paddle_lines {
+        Some(lines) => lines,
+        None => match run_winrt_ocr(scaled, sw, sh) {
+            Some(lines) => lines,
+            None => return OcrProbeOutcome::Empty,
+        },
     };
 
     let Some(terms) = extract_ocr_vocabulary_terms(&raw_lines) else {

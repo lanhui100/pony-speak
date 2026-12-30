@@ -15,8 +15,9 @@ use crate::active_app::ActiveWindowContext;
 /// Per-call timeout threshold after which a probe counts toward the circuit
 /// breaker.
 pub const WORKER_SLOW_THRESHOLD: Duration = Duration::from_millis(250);
-/// Relaxed threshold when L2 on-device OCR or L3 screenshot capture is active.
-pub const WORKER_OCR_SLOW_THRESHOLD: Duration = Duration::from_millis(2500);
+/// Relaxed threshold when L2 on-device OCR (including CPU PaddleOCR) or L3
+/// screenshot capture is active.
+pub const WORKER_OCR_SLOW_THRESHOLD: Duration = Duration::from_millis(4000);
 /// Consecutive slow/timeout probes before tripping the circuit breaker.
 pub const CIRCUIT_BREAKER_THRESHOLD: u32 = 2;
 /// Cooldown duration while the circuit breaker is open for a misbehaving HWND.
@@ -86,6 +87,13 @@ impl Default for ContextWorker {
 
 impl ContextWorker {
     pub fn new(memory: Arc<Mutex<WindowSessionMemory>>) -> Self {
+        Self::with_ocr_manager(memory, None)
+    }
+
+    pub fn with_ocr_manager(
+        memory: Arc<Mutex<WindowSessionMemory>>,
+        ocr_manager: Option<Arc<super::ocr_manager::OcrModelManager>>,
+    ) -> Self {
         let mailbox = Arc::new(Mailbox {
             slot: Mutex::new(None),
             notify: Condvar::new(),
@@ -101,7 +109,7 @@ impl ContextWorker {
         let _ = std::thread::Builder::new()
             .name("context-collector-worker".into())
             .spawn(move || {
-                worker_loop(mb_clone, cb_clone, gen_clone, memory);
+                worker_loop(mb_clone, cb_clone, gen_clone, memory, ocr_manager);
             });
 
         Self {
@@ -258,6 +266,7 @@ fn worker_loop(
     circuit: Arc<Mutex<HashMap<CircuitKey, CircuitState>>>,
     latest_generation: Arc<AtomicU64>,
     memory: Arc<Mutex<WindowSessionMemory>>,
+    ocr_manager: Option<Arc<super::ocr_manager::OcrModelManager>>,
 ) {
     #[cfg(target_os = "windows")]
     let mut platform_state = super::windows::WindowsWorkerState::init();
@@ -295,14 +304,22 @@ fn worker_loop(
         };
 
         #[cfg(target_os = "windows")]
-        let snapshot = super::windows::collect_on_worker(&mut platform_state, &req, &memory);
+        let snapshot = super::windows::collect_on_worker(
+            &mut platform_state,
+            &req,
+            &memory,
+            ocr_manager.as_deref(),
+        );
 
         #[cfg(target_os = "macos")]
-        let snapshot = super::macos::collect_on_worker(&req, &memory);
+        let snapshot = {
+            let _ = &ocr_manager;
+            super::macos::collect_on_worker(&req, &memory)
+        };
 
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let snapshot: Option<DesktopContextSnapshot> = {
-            let _ = &memory;
+            let _ = (&memory, &ocr_manager);
             None
         };
 

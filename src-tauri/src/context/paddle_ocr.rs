@@ -73,12 +73,19 @@ impl PaddleOcrEngine {
     /// Load and optimize `det` + dual-bucket `rec` models from disk and extract
     /// the embedded character dictionary from `rec_path` ONNX metadata.
     pub fn load(det_path: &Path, rec_path: &Path) -> Result<Self> {
-        // Read `rec_path` once from disk and reuse the buffer for metadata + both buckets.
-        let rec_bytes = std::fs::read(rec_path)
-            .with_context(|| format!("Failed to read PP-OCRv4 rec model {}", rec_path.display()))?;
+        let det_bytes =
+            std::fs::read(det_path).context("Failed to read PP-OCRv4 det model from disk")?;
+        let rec_bytes =
+            std::fs::read(rec_path).context("Failed to read PP-OCRv4 rec model from disk")?;
+        Self::load_from_bytes(&det_bytes, &rec_bytes)
+    }
 
+    /// Load and optimize `det` + dual-bucket `rec` models directly from
+    /// already-verified in-memory buffers (eliminating any TOCTOU gap between
+    /// SHA-256 verification and model loading).
+    pub fn load_from_bytes(det_bytes: &[u8], rec_bytes: &[u8]) -> Result<Self> {
         let proto_rec = tract_onnx::onnx()
-            .proto_model_for_read(&mut Cursor::new(&rec_bytes))
+            .proto_model_for_read(&mut Cursor::new(rec_bytes))
             .context("Failed to parse PP-OCRv4 rec ONNX metadata")?;
 
         let mut chars: Vec<String> = Vec::with_capacity(6700);
@@ -99,8 +106,8 @@ impl PaddleOcrEngine {
         chars.push(" ".to_string());
 
         let det = tract_onnx::onnx()
-            .model_for_path(det_path)
-            .with_context(|| format!("Failed to parse PP-OCRv4 det model {}", det_path.display()))?
+            .model_for_read(&mut Cursor::new(det_bytes))
+            .context("Failed to parse PP-OCRv4 det model")?
             .with_input_fact(0, f32::fact([1, 3, DET_HEIGHT, DET_WIDTH]).into())
             .context("Failed to bind PP-OCRv4 det input shape")?
             .into_optimized()
@@ -109,7 +116,7 @@ impl PaddleOcrEngine {
             .context("Failed to build PP-OCRv4 det runnable plan")?;
 
         let rec_short = tract_onnx::onnx()
-            .model_for_read(&mut Cursor::new(&rec_bytes))
+            .model_for_read(&mut Cursor::new(rec_bytes))
             .context("Failed to parse PP-OCRv4 short rec model")?
             .with_input_fact(0, f32::fact([1, 3, REC_HEIGHT, REC_BUCKET_SHORT_W]).into())
             .context("Failed to bind PP-OCRv4 short rec input shape")?
@@ -119,7 +126,7 @@ impl PaddleOcrEngine {
             .context("Failed to build PP-OCRv4 short rec runnable plan")?;
 
         let rec_wide = tract_onnx::onnx()
-            .model_for_read(&mut Cursor::new(&rec_bytes))
+            .model_for_read(&mut Cursor::new(rec_bytes))
             .context("Failed to parse PP-OCRv4 wide rec model")?
             .with_input_fact(0, f32::fact([1, 3, REC_HEIGHT, REC_BUCKET_WIDE_W]).into())
             .context("Failed to bind PP-OCRv4 wide rec input shape")?
