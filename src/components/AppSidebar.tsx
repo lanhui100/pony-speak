@@ -16,7 +16,12 @@ import TranscriptionStatus from "./footer/TranscriptionStatus";
 import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
 
 export type MainTab =
-  "dictate" | "history" | "voice" | "polish" | "system" | "debug";
+  | "dictate"
+  | "history"
+  | "voice"
+  | "polish"
+  | "system"
+  | "debug";
 
 interface AppSidebarProps {
   activeTab: MainTab;
