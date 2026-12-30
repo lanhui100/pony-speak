@@ -37,9 +37,10 @@ impl ActiveAppCategory {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ActiveWindowContext {
     pub app_name: Option<String>,
-    /// Foreground window title (e.g. Windows `GetWindowTextW`). Used strictly
-    /// locally to refine browser scene classification and never logged,
-    /// injected verbatim into prompts, or sent to telemetry.
+    /// Foreground window title (e.g. Windows `GetWindowTextW`). Never logged,
+    /// injected verbatim into prompts, or sent to telemetry; used locally for
+    /// browser scene classification and (when screen OCR is opted in for
+    /// IDE/Docs windows) extracting sanitized project/file identifier terms.
     pub window_title: Option<String>,
     /// Platform foreground window handle (Windows `HWND` as `isize`, `None` on
     /// platforms that do not expose a comparable handle).

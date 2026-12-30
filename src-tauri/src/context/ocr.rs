@@ -18,7 +18,7 @@ pub const PHASH_SIMILARITY_THRESHOLD: u32 = 4;
 pub const OCR_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Maximum number of deduplicated OCR vocabulary terms emitted per snapshot.
-pub const MAX_OCR_TERMS: usize = 20;
+pub const MAX_OCR_TERMS: usize = 35;
 
 /// Compute a deterministic 64-bit grayscale difference hash (9x8 dHash) from a
 /// packed 4-byte-per-pixel image buffer (`BGRA` when `is_bgra == true`, `RGBA`
@@ -161,7 +161,10 @@ fn is_ui_noise_token(token: &str) -> bool {
     matches!(
         lower.as_str(),
         "file"
+            | "files"
             | "edit"
+            | "editor"
+            | "editors"
             | "view"
             | "selection"
             | "go"
@@ -173,6 +176,7 @@ fn is_ui_noise_token(token: &str) -> bool {
             | "settings"
             | "preferences"
             | "back"
+            | "forward"
             | "next"
             | "cancel"
             | "save"
@@ -196,6 +200,37 @@ fn is_ui_noise_token(token: &str) -> bool {
             | "crlf"
             | "lf"
             | "spaces"
+            | "explorer"
+            | "problems"
+            | "ports"
+            | "extensions"
+            | "outline"
+            | "timeline"
+            | "notifications"
+            | "split"
+            | "tab"
+            | "tabs"
+            | "show"
+            | "hide"
+            | "refresh"
+            | "reload"
+            | "toggle"
+            | "minimize"
+            | "maximize"
+            | "restore"
+            | "menu"
+            | "bookmark"
+            | "bookmarks"
+            | "downloads"
+            | "inspect"
+            | "elements"
+            | "recorder"
+            | "folders"
+            | "panel"
+            | "sidebar"
+            | "find"
+            | "replace"
+            | "marketplace"
             | "文件"
             | "编辑"
             | "视图"
@@ -231,6 +266,141 @@ fn is_cjk(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c) || ('\u{3400}'..='\u{4DBF}').contains(&c)
 }
 
+fn is_common_english_stopword(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "to"
+            | "of"
+            | "in"
+            | "is"
+            | "on"
+            | "at"
+            | "by"
+            | "or"
+            | "as"
+            | "if"
+            | "an"
+            | "be"
+            | "do"
+            | "it"
+            | "we"
+            | "my"
+            | "up"
+            | "no"
+            | "so"
+            | "fn"
+            | "let"
+            | "mut"
+            | "pub"
+            | "mod"
+            | "impl"
+            | "struct"
+            | "enum"
+            | "trait"
+            | "const"
+            | "static"
+            | "async"
+            | "await"
+            | "return"
+            | "match"
+            | "else"
+            | "self"
+            | "super"
+            | "crate"
+            | "def"
+            | "class"
+            | "var"
+            | "void"
+            | "public"
+            | "private"
+            | "string"
+            | "error"
+            | "bool"
+            | "the"
+            | "and"
+            | "for"
+            | "with"
+            | "from"
+            | "this"
+            | "that"
+            | "your"
+            | "have"
+            | "will"
+            | "are"
+            | "not"
+            | "but"
+            | "can"
+            | "was"
+            | "were"
+            | "has"
+            | "had"
+            | "you"
+            | "our"
+            | "its"
+            | "out"
+            | "use"
+            | "get"
+            | "set"
+            | "add"
+            | "into"
+            | "onto"
+            | "over"
+            | "then"
+            | "than"
+            | "when"
+            | "what"
+            | "where"
+            | "which"
+            | "while"
+            | "about"
+            | "after"
+            | "before"
+            | "between"
+            | "under"
+            | "above"
+            | "below"
+            | "other"
+            | "their"
+            | "there"
+            | "these"
+            | "those"
+            | "been"
+            | "being"
+            | "does"
+            | "did"
+            | "done"
+            | "just"
+            | "only"
+            | "also"
+            | "very"
+            | "here"
+            | "some"
+            | "any"
+            | "each"
+            | "every"
+            | "both"
+            | "such"
+            | "make"
+            | "made"
+            | "like"
+            | "click"
+            | "press"
+            | "enter"
+            | "type"
+            | "line"
+            | "lines"
+            | "item"
+            | "items"
+            | "page"
+            | "text"
+            | "true"
+            | "false"
+            | "null"
+            | "none"
+    )
+}
+
 /// Extract clean, bounded, high-signal proper nouns and technical terms from
 /// raw on-device OCR text lines.
 ///
@@ -247,7 +417,9 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
         SanitizedText::Clean(c) => c,
     };
 
-    let mut ascii_candidates: Vec<String> = Vec::new();
+    let mut high_signal_tech: Vec<String> = Vec::new();
+    let mut phrase_ascii: Vec<String> = Vec::new();
+    let mut generic_ascii: Vec<String> = Vec::new();
     let mut cjk_candidates: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -264,97 +436,148 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
             continue;
         }
 
-        // 1. Extract ASCII/technical identifiers (CamelCase, PascalCase,
-        //    snake_case, acronyms, mixed alphanumeric product names).
-        for raw_word in trimmed.split(|c: char| {
-            c.is_whitespace()
-                || matches!(
-                    c,
-                    ',' | ';'
-                        | '('
-                        | ')'
-                        | '['
-                        | ']'
-                        | '{'
-                        | '}'
-                        | '"'
-                        | '\''
-                        | '`'
-                        | '<'
-                        | '>'
-                        | '|'
-                        | '，'
-                        | '。'
-                        | '、'
-                        | '：'
-                        | '；'
-                        | '（'
-                        | '）'
-                        | '【'
-                        | '】'
-                        | '《'
-                        | '》'
-                )
+        // Split by punctuation/delimiters first so adjacent space-separated
+        // English product/project phrases (e.g. "job copilot", "Job Copilot")
+        // can be captured alongside single technical identifiers.
+        for clause in trimmed.split(|c: char| {
+            matches!(
+                c,
+                ',' | ';'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '"'
+                    | '\''
+                    | '`'
+                    | '<'
+                    | '>'
+                    | '|'
+                    | '，'
+                    | '。'
+                    | '、'
+                    | '：'
+                    | '；'
+                    | '（'
+                    | '）'
+                    | '【'
+                    | '】'
+                    | '《'
+                    | '》'
+            )
         }) {
-            let token = raw_word.trim_matches(|c: char| {
-                matches!(c, '.' | ':' | '!' | '?' | '-' | '_' | '/' | '\\')
-            });
-            if token.is_empty()
-                || token == "[REDACTED]"
-                || token.contains("://")
-                || token.contains('\\')
-                || token.contains('/')
-                || is_numeric_or_timestamp(token)
-                || is_ui_noise_token(token)
-            {
-                continue;
-            }
+            let mut prev_phrase_word: Option<String> = None;
 
-            let char_count = token.chars().count();
-            if !(2..=24).contains(&char_count) {
-                continue;
-            }
-
-            let is_ascii_tech = token.is_ascii()
-                && token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                && token.chars().any(|c| c.is_ascii_alphabetic())
-                && (token.contains('_')
-                    || token.contains('-')
-                    || token.chars().filter(|c| c.is_ascii_uppercase()).count() >= 2
-                    || (token.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                        && char_count >= 3)
-                    || (token.chars().any(|c| c.is_ascii_digit()) && char_count >= 3));
-
-            let is_cjk_phrase = (2..=10).contains(&char_count)
-                && token
-                    .chars()
-                    .all(|c| is_cjk(c) || c.is_ascii_alphanumeric())
-                && token.chars().any(is_cjk);
-
-            if is_ascii_tech {
-                let key = token.to_ascii_lowercase();
-                if seen.insert(key) {
-                    ascii_candidates.push(token.to_string());
+            for raw_word in clause.split_whitespace() {
+                let token = raw_word.trim_matches(|c: char| {
+                    matches!(c, '.' | ':' | '!' | '?' | '-' | '_' | '/' | '\\')
+                });
+                if token.is_empty()
+                    || token == "[REDACTED]"
+                    || token.contains("://")
+                    || token.contains('\\')
+                    || token.contains('/')
+                    || is_numeric_or_timestamp(token)
+                    || is_ui_noise_token(token)
+                {
+                    prev_phrase_word = None;
+                    continue;
                 }
-            } else if is_cjk_phrase {
-                let key = token.to_ascii_lowercase();
-                if seen.insert(key) {
-                    cjk_candidates.push(token.to_string());
+
+                let char_count = token.chars().count();
+                if !(2..=24).contains(&char_count) {
+                    prev_phrase_word = None;
+                    continue;
+                }
+
+                let is_pure_ascii_ident = token.is_ascii()
+                    && token
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    && token.chars().any(|c| c.is_ascii_alphabetic());
+
+                // Capture adjacent 2-word ASCII phrases (e.g. "job copilot",
+                // "Job Copilot") into the middle tier when neither word is a
+                // stopword or code keyword, respecting MAX_VOCAB_TERM_CHARS (24).
+                const MAX_PHRASE_CHARS: usize = 24;
+                let ends_sentence = raw_word.ends_with(['.', ':', '!', '?']);
+                if is_pure_ascii_ident
+                    && token.bytes().all(|b| b.is_ascii_alphabetic())
+                    && (2..=16).contains(&char_count)
+                    && !is_common_english_stopword(token)
+                {
+                    if let Some(prev) = prev_phrase_word.as_deref() {
+                        let phrase = format!("{prev} {token}");
+                        if phrase.chars().count() <= MAX_PHRASE_CHARS {
+                            let key = phrase.to_ascii_lowercase();
+                            if seen.insert(key) {
+                                phrase_ascii.push(phrase);
+                            }
+                        }
+                    }
+                    prev_phrase_word = if ends_sentence {
+                        None
+                    } else {
+                        Some(token.to_string())
+                    };
+                } else {
+                    prev_phrase_word = None;
+                }
+
+                let is_high_signal_tech = is_pure_ascii_ident
+                    && (token.contains('_')
+                        || token.contains('-')
+                        || token.chars().filter(|c| c.is_ascii_uppercase()).count() >= 2
+                        || (token.chars().any(|c| c.is_ascii_digit()) && char_count >= 3));
+
+                let is_title_ascii = is_pure_ascii_ident
+                    && !is_high_signal_tech
+                    && token.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && char_count >= 3
+                    && !is_common_english_stopword(token);
+
+                let is_cjk_phrase = (2..=10).contains(&char_count)
+                    && token
+                        .chars()
+                        .all(|c| is_cjk(c) || c.is_ascii_alphanumeric())
+                    && token.chars().any(is_cjk);
+
+                if is_high_signal_tech {
+                    let key = token.to_ascii_lowercase();
+                    if seen.insert(key) {
+                        high_signal_tech.push(token.to_string());
+                    }
+                } else if is_title_ascii {
+                    let key = token.to_ascii_lowercase();
+                    if seen.insert(key) {
+                        generic_ascii.push(token.to_string());
+                    }
+                } else if is_cjk_phrase {
+                    let key = token.to_ascii_lowercase();
+                    if seen.insert(key) {
+                        cjk_candidates.push(token.to_string());
+                    }
                 }
             }
         }
     }
 
-    // Prioritize technical ASCII identifiers while reserving up to 6 slots for
-    // CJK terms when both scripts appear on screen, preventing ASCII UI labels
-    // from starving Chinese domain terms under MAX_OCR_TERMS.
-    const RESERVED_CJK_SLOTS: usize = 6;
+    // Prioritize high-signal technical identifiers and 2-word phrases over
+    // generic Title-Case labels, while reserving up to 8 slots for CJK terms
+    // so ASCII UI labels cannot starve Chinese domain terms under MAX_OCR_TERMS.
+    const RESERVED_CJK_SLOTS: usize = 8;
     let cjk_reserve = cjk_candidates.len().min(RESERVED_CJK_SLOTS);
     let ascii_cap = MAX_OCR_TERMS.saturating_sub(cjk_reserve);
     let mut merged = Vec::with_capacity(MAX_OCR_TERMS);
-    merged.extend(ascii_candidates.into_iter().take(ascii_cap));
+    merged.extend(
+        high_signal_tech
+            .into_iter()
+            .chain(phrase_ascii)
+            .chain(generic_ascii)
+            .take(ascii_cap),
+    );
     merged.extend(cjk_candidates);
     Some(sanitize_vocabulary_terms(&merged, MAX_OCR_TERMS))
 }
@@ -497,5 +720,61 @@ mod tests {
         assert!(dst.iter().all(|&b| b == 100));
         assert!(downscale_4bpp_max_edge(&src, 5, 3, 0).is_none());
         assert!(downscale_4bpp_max_edge(&src[..10], 5, 3, 2).is_none());
+    }
+
+    #[test]
+    fn ocr_extractor_captures_lowercase_project_phrases_and_survives_ide_chrome_flood() {
+        let mut lines: Vec<String> = vec![
+            "Explorer Problems Output Debug Console Ports Extensions Outline Timeline".to_string(),
+            "Source Control Branches Changes Staged Commit Sync Notifications".to_string(),
+        ];
+        // Flood with 20 generic capitalized labels before the real project names.
+        for i in 0..20 {
+            lines.push(format!("Label{}", (b'A' + (i % 26) as u8) as char));
+        }
+        lines.push("当前页面显示 job copilot 项目".to_string());
+        lines.push("仓库路径 job_copilot 和 PonySpeak".to_string());
+
+        let terms = extract_ocr_vocabulary_terms(&lines).expect("no secrets");
+        assert!(
+            terms.iter().any(|t| t.eq_ignore_ascii_case("job copilot")),
+            "expected 'job copilot' in {terms:?}"
+        );
+        assert!(
+            terms.iter().any(|t| t == "job_copilot"),
+            "expected 'job_copilot' in {terms:?}"
+        );
+        assert!(
+            terms.iter().any(|t| t == "PonySpeak"),
+            "expected 'PonySpeak' in {terms:?}"
+        );
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("Explorer")));
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("Problems")));
+    }
+
+    #[test]
+    fn ocr_extractor_prioritizes_tech_identifiers_over_prose_bigrams_and_blocks_noise() {
+        let mut lines = vec![
+            "fn main let mut public static void return error in rust is ready".to_string(),
+            "alpha. Beta gamma: Delta".to_string(),
+            "superlongprefixword secondlongword".to_string(),
+        ];
+        // Flood 30 pure-alphabetic prose bigrams ahead of real technical identifiers.
+        for i in 0..15u8 {
+            let suffix = (b'a' + i) as char;
+            lines.push(format!("custom{suffix} phrase{suffix} extra{suffix}"));
+        }
+        lines.push("job_copilot PonySpeak".to_string());
+
+        let terms = extract_ocr_vocabulary_terms(&lines).expect("no secrets");
+        // High-signal tech identifiers must not be evicted by prose bigrams.
+        assert!(terms.iter().any(|t| t == "job_copilot"), "missing job_copilot in {terms:?}");
+        assert!(terms.iter().any(|t| t == "PonySpeak"), "missing PonySpeak in {terms:?}");
+        // Stopwords, code keywords, cross-sentence pairs, and >24 char phrases must be excluded.
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("in rust")));
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("fn main")));
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("alpha Beta")));
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("gamma Delta")));
+        assert!(terms.iter().all(|t| t.chars().count() <= 24));
     }
 }
