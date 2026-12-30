@@ -1520,6 +1520,7 @@ async fn execute_openai_chat_completion(
         );
         has_image = false;
         vision_fallback = "rejected";
+        llm_span.record_vision_rejection_detail(status.as_u16(), &error_text);
         request_body.reasoning = initial_reasoning.clone();
         retry_count += 1;
         llm_span.set_retry_count(retry_count as _);
@@ -1944,6 +1945,7 @@ async fn execute_anthropic_message(
         );
         has_image = false;
         vision_fallback = "rejected";
+        llm_span.record_vision_rejection_detail(status.as_u16(), &error_text);
         retry_count += 1;
         llm_span.set_retry_count(retry_count as _);
         if let Some(first) = request_body.messages.first_mut() {
