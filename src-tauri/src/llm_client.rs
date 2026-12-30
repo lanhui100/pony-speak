@@ -1386,27 +1386,180 @@ async fn execute_openai_chat_completion(
                     report_reqwest_error("Failed to read transient error", &e)
                 }));
                 transient_retry_used = true;
+                if has_image {
+                    info!(
+                        "Multimodal transient gateway error (status {}): {}. Falling back immediately to text-only",
+                        transient_status, err_preview
+                    );
+                    has_image = false;
+                    vision_fallback = "transient_status";
+                    retry_count += 1;
+                    llm_span.set_retry_count(retry_count as _);
+                    if let Some(last) = request_body.messages.last_mut() {
+                        if let Some(plain) = plain_user_content.take() {
+                            last.content = ChatMessageContent::Text(plain);
+                        }
+                    }
+                    send_text_only_with_transient_retry(
+                        &client,
+                        &url,
+                        &request_body,
+                        &mut retry_count,
+                        &mut transient_retry_used,
+                        llm_span,
+                    )
+                    .await
+                    .map_err(|e| {
+                        llm_span.record_vision_delivery(false, vision_fallback);
+                        let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                        llm_span.record_error(&msg);
+                        msg
+                    })?
+                } else {
+                    info!(
+                        "Transient gateway error (status {}): {}. Retrying once in {:?}",
+                        transient_status, err_preview, TRANSIENT_RETRY_DELAY
+                    );
+                    tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+                    retry_count += 1;
+                    llm_span.set_retry_count(retry_count as _);
+                    let retry_req = client.post(&url).json(&request_body);
+                    match retry_req.send().await {
+                        Ok(r) => r,
+                        Err(e)
+                            if has_image && (e.is_timeout() || is_transient_network_error(&e)) =>
+                        {
+                            let timed_out = e.is_timeout();
+                            info!(
+                                "Multimodal transient retry {} ({}); retrying text-only",
+                                if timed_out {
+                                    "timed out"
+                                } else {
+                                    "hit connection error"
+                                },
+                                report_reqwest_error("HTTP transient retry failed", &e)
+                            );
+                            if !timed_out {
+                                tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+                            }
+                            has_image = false;
+                            vision_fallback = if timed_out {
+                                "timeout"
+                            } else {
+                                "transport_error"
+                            };
+                            retry_count += 1;
+                            llm_span.set_retry_count(retry_count as _);
+                            if let Some(last) = request_body.messages.last_mut() {
+                                if let Some(plain) = plain_user_content.take() {
+                                    last.content = ChatMessageContent::Text(plain);
+                                }
+                            }
+                            send_text_only_with_transient_retry(
+                                &client,
+                                &url,
+                                &request_body,
+                                &mut retry_count,
+                                &mut transient_retry_used,
+                                llm_span,
+                            )
+                            .await
+                            .map_err(|e| {
+                                llm_span.record_vision_delivery(false, vision_fallback);
+                                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                                llm_span.record_error(&msg);
+                                msg
+                            })?
+                        }
+                        Err(e) => {
+                            llm_span.record_vision_delivery(false, vision_fallback);
+                            let msg = report_reqwest_error("HTTP transient retry failed", &e);
+                            llm_span.record_error(&msg);
+                            return Err(msg);
+                        }
+                    }
+                }
+            } else {
+                resp
+            }
+        }
+        Err(e) if has_image && e.is_timeout() => {
+            info!(
+                "Multimodal chat completion timed out after {:?}; retrying text-only",
+                vision_timeout
+            );
+            has_image = false;
+            vision_fallback = "timeout";
+            retry_count += 1;
+            llm_span.set_retry_count(retry_count as _);
+            if let Some(last) = request_body.messages.last_mut() {
+                if let Some(plain) = plain_user_content.take() {
+                    last.content = ChatMessageContent::Text(plain);
+                }
+            }
+            send_text_only_with_transient_retry(
+                &client,
+                &url,
+                &request_body,
+                &mut retry_count,
+                &mut transient_retry_used,
+                llm_span,
+            )
+            .await
+            .map_err(|e| {
+                llm_span.record_vision_delivery(false, vision_fallback);
+                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                llm_span.record_error(&msg);
+                msg
+            })?
+        }
+        Err(e) if is_transient_network_error(&e) => {
+            transient_retry_used = true;
+            if has_image {
                 info!(
-                    "Transient gateway error (status {}): {}. Retrying once in {:?}",
-                    transient_status, err_preview, TRANSIENT_RETRY_DELAY
+                    "Multimodal transient network error ({}); falling back immediately to text-only",
+                    report_reqwest_error("HTTP request failed", &e)
+                );
+                has_image = false;
+                vision_fallback = "transport_error";
+                retry_count += 1;
+                llm_span.set_retry_count(retry_count as _);
+                if let Some(last) = request_body.messages.last_mut() {
+                    if let Some(plain) = plain_user_content.take() {
+                        last.content = ChatMessageContent::Text(plain);
+                    }
+                }
+                send_text_only_with_transient_retry(
+                    &client,
+                    &url,
+                    &request_body,
+                    &mut retry_count,
+                    &mut transient_retry_used,
+                    llm_span,
+                )
+                .await
+                .map_err(|e| {
+                    llm_span.record_vision_delivery(false, vision_fallback);
+                    let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                    llm_span.record_error(&msg);
+                    msg
+                })?
+            } else {
+                info!(
+                    "Transient network error ({}); retrying once in {:?}",
+                    report_reqwest_error("HTTP request failed", &e),
+                    TRANSIENT_RETRY_DELAY
                 );
                 tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
                 retry_count += 1;
                 llm_span.set_retry_count(retry_count as _);
-                let retry_req = {
-                    let req = client.post(&url).json(&request_body);
-                    if has_image {
-                        req.timeout(vision_timeout)
-                    } else {
-                        req
-                    }
-                };
+                let retry_req = client.post(&url).json(&request_body);
                 match retry_req.send().await {
                     Ok(r) => r,
                     Err(e) if has_image && (e.is_timeout() || is_transient_network_error(&e)) => {
                         let timed_out = e.is_timeout();
                         info!(
-                            "Multimodal transient retry {} ({}); retrying text-only",
+                            "Multimodal network retry {} ({}); retrying text-only",
                             if timed_out {
                                 "timed out"
                             } else {
@@ -1452,109 +1605,6 @@ async fn execute_openai_chat_completion(
                         llm_span.record_error(&msg);
                         return Err(msg);
                     }
-                }
-            } else {
-                resp
-            }
-        }
-        Err(e) if has_image && e.is_timeout() => {
-            info!(
-                "Multimodal chat completion timed out after {:?}; retrying text-only",
-                vision_timeout
-            );
-            has_image = false;
-            vision_fallback = "timeout";
-            retry_count += 1;
-            llm_span.set_retry_count(retry_count as _);
-            if let Some(last) = request_body.messages.last_mut() {
-                if let Some(plain) = plain_user_content.take() {
-                    last.content = ChatMessageContent::Text(plain);
-                }
-            }
-            send_text_only_with_transient_retry(
-                &client,
-                &url,
-                &request_body,
-                &mut retry_count,
-                &mut transient_retry_used,
-                llm_span,
-            )
-            .await
-            .map_err(|e| {
-                llm_span.record_vision_delivery(false, vision_fallback);
-                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
-                llm_span.record_error(&msg);
-                msg
-            })?
-        }
-        Err(e) if is_transient_network_error(&e) => {
-            transient_retry_used = true;
-            info!(
-                "Transient network error ({}); retrying once in {:?}",
-                report_reqwest_error("HTTP request failed", &e),
-                TRANSIENT_RETRY_DELAY
-            );
-            tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
-            retry_count += 1;
-            llm_span.set_retry_count(retry_count as _);
-            let retry_req = {
-                let req = client.post(&url).json(&request_body);
-                if has_image {
-                    req.timeout(vision_timeout)
-                } else {
-                    req
-                }
-            };
-            match retry_req.send().await {
-                Ok(r) => r,
-                Err(e) if has_image && (e.is_timeout() || is_transient_network_error(&e)) => {
-                    let timed_out = e.is_timeout();
-                    info!(
-                        "Multimodal network retry {} ({}); retrying text-only",
-                        if timed_out {
-                            "timed out"
-                        } else {
-                            "hit connection error"
-                        },
-                        report_reqwest_error("HTTP transient retry failed", &e)
-                    );
-                    if !timed_out {
-                        tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
-                    }
-                    has_image = false;
-                    vision_fallback = if timed_out {
-                        "timeout"
-                    } else {
-                        "transport_error"
-                    };
-                    retry_count += 1;
-                    llm_span.set_retry_count(retry_count as _);
-                    if let Some(last) = request_body.messages.last_mut() {
-                        if let Some(plain) = plain_user_content.take() {
-                            last.content = ChatMessageContent::Text(plain);
-                        }
-                    }
-                    send_text_only_with_transient_retry(
-                        &client,
-                        &url,
-                        &request_body,
-                        &mut retry_count,
-                        &mut transient_retry_used,
-                        llm_span,
-                    )
-                    .await
-                    .map_err(|e| {
-                        llm_span.record_vision_delivery(false, vision_fallback);
-                        let msg = report_reqwest_error("HTTP text-only retry failed", &e);
-                        llm_span.record_error(&msg);
-                        msg
-                    })?
-                }
-                Err(e) => {
-                    llm_span.record_vision_delivery(false, vision_fallback);
-                    let msg = report_reqwest_error("HTTP transient retry failed", &e);
-                    llm_span.record_error(&msg);
-                    return Err(msg);
                 }
             }
         }
@@ -2019,27 +2069,180 @@ async fn execute_anthropic_message(
                     report_reqwest_error("Failed to read transient error", &e)
                 }));
                 transient_retry_used = true;
+                if has_image {
+                    info!(
+                        "Multimodal Anthropic transient gateway error (status {}): {}. Falling back immediately to text-only",
+                        transient_status, err_preview
+                    );
+                    has_image = false;
+                    vision_fallback = "transient_status";
+                    retry_count += 1;
+                    llm_span.set_retry_count(retry_count as _);
+                    if let Some(first) = request_body.messages.first_mut() {
+                        if let Some(plain) = plain_user_content.take() {
+                            first.content = AnthropicMessageContent::Text(plain);
+                        }
+                    }
+                    send_text_only_with_transient_retry(
+                        &client,
+                        &url,
+                        &request_body,
+                        &mut retry_count,
+                        &mut transient_retry_used,
+                        llm_span,
+                    )
+                    .await
+                    .map_err(|e| {
+                        llm_span.record_vision_delivery(false, vision_fallback);
+                        let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                        llm_span.record_error(&msg);
+                        msg
+                    })?
+                } else {
+                    info!(
+                        "Anthropic transient gateway error (status {}): {}. Retrying once in {:?}",
+                        transient_status, err_preview, TRANSIENT_RETRY_DELAY
+                    );
+                    tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+                    retry_count += 1;
+                    llm_span.set_retry_count(retry_count as _);
+                    let retry_req = client.post(&url).json(&request_body);
+                    match retry_req.send().await {
+                        Ok(r) => r,
+                        Err(e)
+                            if has_image && (e.is_timeout() || is_transient_network_error(&e)) =>
+                        {
+                            let timed_out = e.is_timeout();
+                            info!(
+                                "Multimodal Anthropic retry {} ({}); retrying text-only",
+                                if timed_out {
+                                    "timed out"
+                                } else {
+                                    "hit connection error"
+                                },
+                                report_reqwest_error("HTTP transient retry failed", &e)
+                            );
+                            if !timed_out {
+                                tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
+                            }
+                            has_image = false;
+                            vision_fallback = if timed_out {
+                                "timeout"
+                            } else {
+                                "transport_error"
+                            };
+                            retry_count += 1;
+                            llm_span.set_retry_count(retry_count as _);
+                            if let Some(first) = request_body.messages.first_mut() {
+                                if let Some(plain) = plain_user_content.take() {
+                                    first.content = AnthropicMessageContent::Text(plain);
+                                }
+                            }
+                            send_text_only_with_transient_retry(
+                                &client,
+                                &url,
+                                &request_body,
+                                &mut retry_count,
+                                &mut transient_retry_used,
+                                llm_span,
+                            )
+                            .await
+                            .map_err(|e| {
+                                llm_span.record_vision_delivery(false, vision_fallback);
+                                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                                llm_span.record_error(&msg);
+                                msg
+                            })?
+                        }
+                        Err(e) => {
+                            llm_span.record_vision_delivery(false, vision_fallback);
+                            let msg = report_reqwest_error("HTTP transient retry failed", &e);
+                            llm_span.record_error(&msg);
+                            return Err(msg);
+                        }
+                    }
+                }
+            } else {
+                resp
+            }
+        }
+        Err(e) if has_image && e.is_timeout() => {
+            info!(
+                "Multimodal Anthropic request timed out after {}s; retrying text-only",
+                VISION_REQUEST_TIMEOUT.as_secs()
+            );
+            has_image = false;
+            vision_fallback = "timeout";
+            retry_count += 1;
+            llm_span.set_retry_count(retry_count as _);
+            if let Some(first) = request_body.messages.first_mut() {
+                if let Some(plain) = plain_user_content.take() {
+                    first.content = AnthropicMessageContent::Text(plain);
+                }
+            }
+            send_text_only_with_transient_retry(
+                &client,
+                &url,
+                &request_body,
+                &mut retry_count,
+                &mut transient_retry_used,
+                llm_span,
+            )
+            .await
+            .map_err(|e| {
+                llm_span.record_vision_delivery(false, vision_fallback);
+                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                llm_span.record_error(&msg);
+                msg
+            })?
+        }
+        Err(e) if is_transient_network_error(&e) => {
+            transient_retry_used = true;
+            if has_image {
                 info!(
-                    "Anthropic transient gateway error (status {}): {}. Retrying once in {:?}",
-                    transient_status, err_preview, TRANSIENT_RETRY_DELAY
+                    "Multimodal Anthropic transient network error ({}); falling back immediately to text-only",
+                    report_reqwest_error("HTTP request failed", &e)
+                );
+                has_image = false;
+                vision_fallback = "transport_error";
+                retry_count += 1;
+                llm_span.set_retry_count(retry_count as _);
+                if let Some(first) = request_body.messages.first_mut() {
+                    if let Some(plain) = plain_user_content.take() {
+                        first.content = AnthropicMessageContent::Text(plain);
+                    }
+                }
+                send_text_only_with_transient_retry(
+                    &client,
+                    &url,
+                    &request_body,
+                    &mut retry_count,
+                    &mut transient_retry_used,
+                    llm_span,
+                )
+                .await
+                .map_err(|e| {
+                    llm_span.record_vision_delivery(false, vision_fallback);
+                    let msg = report_reqwest_error("HTTP text-only retry failed", &e);
+                    llm_span.record_error(&msg);
+                    msg
+                })?
+            } else {
+                info!(
+                    "Anthropic transient network error ({}); retrying once in {:?}",
+                    report_reqwest_error("HTTP request failed", &e),
+                    TRANSIENT_RETRY_DELAY
                 );
                 tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
                 retry_count += 1;
                 llm_span.set_retry_count(retry_count as _);
-                let retry_req = {
-                    let req = client.post(&url).json(&request_body);
-                    if has_image {
-                        req.timeout(VISION_REQUEST_TIMEOUT)
-                    } else {
-                        req
-                    }
-                };
+                let retry_req = client.post(&url).json(&request_body);
                 match retry_req.send().await {
                     Ok(r) => r,
                     Err(e) if has_image && (e.is_timeout() || is_transient_network_error(&e)) => {
                         let timed_out = e.is_timeout();
                         info!(
-                            "Multimodal Anthropic retry {} ({}); retrying text-only",
+                            "Multimodal Anthropic network retry {} ({}); retrying text-only",
                             if timed_out {
                                 "timed out"
                             } else {
@@ -2085,109 +2288,6 @@ async fn execute_anthropic_message(
                         llm_span.record_error(&msg);
                         return Err(msg);
                     }
-                }
-            } else {
-                resp
-            }
-        }
-        Err(e) if has_image && e.is_timeout() => {
-            info!(
-                "Multimodal Anthropic request timed out after {}s; retrying text-only",
-                VISION_REQUEST_TIMEOUT.as_secs()
-            );
-            has_image = false;
-            vision_fallback = "timeout";
-            retry_count += 1;
-            llm_span.set_retry_count(retry_count as _);
-            if let Some(first) = request_body.messages.first_mut() {
-                if let Some(plain) = plain_user_content.take() {
-                    first.content = AnthropicMessageContent::Text(plain);
-                }
-            }
-            send_text_only_with_transient_retry(
-                &client,
-                &url,
-                &request_body,
-                &mut retry_count,
-                &mut transient_retry_used,
-                llm_span,
-            )
-            .await
-            .map_err(|e| {
-                llm_span.record_vision_delivery(false, vision_fallback);
-                let msg = report_reqwest_error("HTTP text-only retry failed", &e);
-                llm_span.record_error(&msg);
-                msg
-            })?
-        }
-        Err(e) if is_transient_network_error(&e) => {
-            transient_retry_used = true;
-            info!(
-                "Anthropic transient network error ({}); retrying once in {:?}",
-                report_reqwest_error("HTTP request failed", &e),
-                TRANSIENT_RETRY_DELAY
-            );
-            tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
-            retry_count += 1;
-            llm_span.set_retry_count(retry_count as _);
-            let retry_req = {
-                let req = client.post(&url).json(&request_body);
-                if has_image {
-                    req.timeout(VISION_REQUEST_TIMEOUT)
-                } else {
-                    req
-                }
-            };
-            match retry_req.send().await {
-                Ok(r) => r,
-                Err(e) if has_image && (e.is_timeout() || is_transient_network_error(&e)) => {
-                    let timed_out = e.is_timeout();
-                    info!(
-                        "Multimodal Anthropic network retry {} ({}); retrying text-only",
-                        if timed_out {
-                            "timed out"
-                        } else {
-                            "hit connection error"
-                        },
-                        report_reqwest_error("HTTP transient retry failed", &e)
-                    );
-                    if !timed_out {
-                        tokio::time::sleep(TRANSIENT_RETRY_DELAY).await;
-                    }
-                    has_image = false;
-                    vision_fallback = if timed_out {
-                        "timeout"
-                    } else {
-                        "transport_error"
-                    };
-                    retry_count += 1;
-                    llm_span.set_retry_count(retry_count as _);
-                    if let Some(first) = request_body.messages.first_mut() {
-                        if let Some(plain) = plain_user_content.take() {
-                            first.content = AnthropicMessageContent::Text(plain);
-                        }
-                    }
-                    send_text_only_with_transient_retry(
-                        &client,
-                        &url,
-                        &request_body,
-                        &mut retry_count,
-                        &mut transient_retry_used,
-                        llm_span,
-                    )
-                    .await
-                    .map_err(|e| {
-                        llm_span.record_vision_delivery(false, vision_fallback);
-                        let msg = report_reqwest_error("HTTP text-only retry failed", &e);
-                        llm_span.record_error(&msg);
-                        msg
-                    })?
-                }
-                Err(e) => {
-                    llm_span.record_vision_delivery(false, vision_fallback);
-                    let msg = report_reqwest_error("HTTP transient retry failed", &e);
-                    llm_span.record_error(&msg);
-                    return Err(msg);
                 }
             }
         }
@@ -3200,12 +3300,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn openai_transient_522_retries_once_preserving_image_and_reasoning() {
+    async fn openai_transient_522_falls_back_immediately_to_text_only() {
         let (base_url, mut rx) = serve_sequence(vec![
             ("522 Origin Connection Time-out", ""),
             (
                 "200 OK",
-                r#"{"choices":[{"message":{"content":"RecoveredWithImg"},"finish_reason":"stop"}]}"#,
+                r#"{"choices":[{"message":{"content":"RecoveredTextOnly"},"finish_reason":"stop"}]}"#,
             ),
         ])
         .await;
@@ -3223,14 +3323,16 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(res, Ok(Some("RecoveredWithImg".to_string())));
+        assert_eq!(res, Ok(Some("RecoveredTextOnly".to_string())));
 
         let req1 = rx.recv().await.unwrap();
         assert!(req1.contains("image_url"));
         assert!(req1.contains("reasoning_effort"));
 
+        // Skip redundant second multimodal retry on 522; drop image immediately
+        // while keeping reasoning_effort and without poisoning the vision memo.
         let req2 = rx.recv().await.unwrap();
-        assert!(req2.contains("image_url"));
+        assert!(!req2.contains("image_url"));
         assert!(req2.contains("reasoning_effort"));
         assert!(!is_vision_rejected(&endpoint_key(&prov, model)));
     }
