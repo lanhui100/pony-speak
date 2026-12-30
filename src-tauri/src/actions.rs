@@ -1139,7 +1139,7 @@ async fn post_process_transcription_with_telemetry(
         .context_editor_enabled
         .then(|| desktop_context.and_then(|d| d.editor.as_ref()))
         .flatten();
-    let vision_rejected = crate::llm_client::is_provider_vision_rejected(provider, &model);
+    let vision_rejected = crate::llm_client::is_provider_vision_rejected(&provider, &model);
     let visual_mode = crate::context::resolve_visual_context_mode(settings, vision_rejected);
     let effective_ocr_enabled = matches!(visual_mode, crate::context::VisualContextMode::Ocr);
     let effective_multimodal_enabled =
