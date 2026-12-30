@@ -5,6 +5,7 @@
 pub mod budget;
 pub mod memory;
 pub mod ocr;
+pub mod paddle_ocr;
 pub mod sanitizer;
 pub mod worker;
 
