@@ -786,7 +786,7 @@
           "backendPaddle": "目前引擎：PaddleOCR（PP-OCRv4）",
           "backendWinrt": "目前引擎：Windows 系統 OCR（回退）",
           "backendVision": "目前引擎：macOS 系統 Vision OCR",
-          "download": "下載模型（約 {{size}} MB）",
+          "download": "下載",
           "downloading": "正在下載… {{percent}}%",
           "cancel": "取消",
           "delete": "刪除模型",
