@@ -23,12 +23,28 @@ pub const PADDLE_OCR_HF_COMMIT: &str = "1cfba2e90fc938db55889873735088de210cc173
 
 pub const PADDLE_OCR_DET_FILENAME: &str = "ch_PP-OCRv4_det_infer.onnx";
 pub const PADDLE_OCR_DET_URL: &str = "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx";
+/// Ordered mirrors for `ch_PP-OCRv4_det_infer.onnx` (all verified against
+/// `PADDLE_OCR_DET_SIZE_BYTES` and `PADDLE_OCR_DET_SHA256`). ModelScope is
+/// tried first so downloads succeed reliably in China as well as globally,
+/// with Hugging Face and hf-mirror as automatic fallbacks.
+pub const PADDLE_OCR_DET_URLS: &[&str] = &[
+    "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.4.0/onnx/PP-OCRv4/det/ch_PP-OCRv4_det_infer.onnx",
+    PADDLE_OCR_DET_URL,
+    "https://hf-mirror.com/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx",
+];
 pub const PADDLE_OCR_DET_SIZE_BYTES: u64 = 4_745_517;
 pub const PADDLE_OCR_DET_SHA256: &str =
     "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9";
 
 pub const PADDLE_OCR_REC_FILENAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
 pub const PADDLE_OCR_REC_URL: &str = "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx";
+/// Ordered mirrors for `ch_PP-OCRv4_rec_infer.onnx` (all verified against
+/// `PADDLE_OCR_REC_SIZE_BYTES` and `PADDLE_OCR_REC_SHA256`).
+pub const PADDLE_OCR_REC_URLS: &[&str] = &[
+    "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.4.0/onnx/PP-OCRv4/rec/ch_PP-OCRv4_rec_infer.onnx",
+    PADDLE_OCR_REC_URL,
+    "https://hf-mirror.com/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx",
+];
 pub const PADDLE_OCR_REC_SIZE_BYTES: u64 = 10_857_958;
 pub const PADDLE_OCR_REC_SHA256: &str =
     "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b";

@@ -262,7 +262,16 @@ export const ContextAwarenessSettings: React.FC<ContextAwarenessSettingsProps> =
             />
             {showOcrModelCard && ocrStatus && (
               <SettingContainer
-                title={t("settings.postProcessing.context.ocrModel.label")}
+                title={
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>
+                      {t("settings.postProcessing.context.ocrModel.label")}
+                    </span>
+                    <span className="text-xs font-normal text-mid-gray tabular-nums">
+                      ~{sizeMb} MB
+                    </span>
+                  </span>
+                }
                 description={t(
                   "settings.postProcessing.context.ocrModel.description",
                   { size: sizeMb },
@@ -320,14 +329,15 @@ export const ContextAwarenessSettings: React.FC<ContextAwarenessSettingsProps> =
                           disabled={busy}
                           onClick={handleDownloadOcrModel}
                         >
-                          <Download
-                            className="w-3.5 h-3.5 mr-1"
-                            aria-hidden="true"
-                          />
-                          {t(
-                            "settings.postProcessing.context.ocrModel.download",
-                            { size: sizeMb },
-                          )}
+                          <span className="inline-flex items-center gap-1">
+                            <Download
+                              className="w-3.5 h-3.5"
+                              aria-hidden="true"
+                            />
+                            {t(
+                              "settings.postProcessing.context.ocrModel.download",
+                            )}
+                          </span>
                         </Button>
                       )}
                     </div>
