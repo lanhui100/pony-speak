@@ -16,12 +16,7 @@ import TranscriptionStatus from "./footer/TranscriptionStatus";
 import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
 
 export type MainTab =
-  | "dictate"
-  | "history"
-  | "voice"
-  | "polish"
-  | "system"
-  | "debug";
+  "dictate" | "history" | "voice" | "polish" | "system" | "debug";
 
 interface AppSidebarProps {
   activeTab: MainTab;
@@ -88,11 +83,11 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   };
 
   return (
-    <aside className="w-[184px] shrink-0 bg-sidebar border-e border-line flex flex-col select-none">
+    <aside className="w-[184px] shrink-0 bg-sidebar flex flex-col select-none">
       {/* Brand header (draggable) */}
       <div
         data-tauri-drag-region
-        className="h-11 px-4 flex items-center shrink-0"
+        className="h-12 px-4 flex items-center shrink-0"
       >
         <div className="pointer-events-none">
           <PonySpeakWordmark height={16} />
@@ -152,7 +147,7 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       </nav>
 
       {/* Compact status dock */}
-      <div className="px-3 py-3 border-t border-line space-y-2 shrink-0">
+      <div className="px-3 pt-4 pb-3.5 space-y-2 shrink-0">
         <div className="min-w-0">
           <ModelSelector />
         </div>

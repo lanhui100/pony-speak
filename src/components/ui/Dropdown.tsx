@@ -90,7 +90,7 @@ export const Dropdown: React.FC<DropdownProps> = ({
       <button
         type="button"
         ref={triggerRef}
-        className={`px-3 py-[6px] text-sm font-medium bg-surface-control text-text rounded-xl min-w-[200px] w-full text-start grid grid-cols-[1fr_auto] gap-2 items-center transition-all duration-150 ${
+        className={`h-9 px-3 text-[13px] font-medium leading-snug bg-surface-control shadow-[inset_0_1px_1px_rgba(0,0,0,0.35)] text-text rounded-xl min-w-[200px] w-full text-start flex items-center justify-between gap-2 transition-all duration-150 ${
           disabled
             ? "opacity-50 cursor-not-allowed"
             : "hover:bg-surface-control-hover cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/25"
@@ -99,9 +99,11 @@ export const Dropdown: React.FC<DropdownProps> = ({
         disabled={disabled}
         aria-expanded={isOpen}
       >
-        <span className="truncate">{selectedOption?.label || placeholder}</span>
+        <span className="truncate leading-snug">
+          {selectedOption?.label || placeholder}
+        </span>
         <svg
-          className={`w-4 h-4 text-ink-3 transition-transform duration-200 ${isOpen ? "transform rotate-180" : ""}`}
+          className={`w-4 h-4 shrink-0 text-ink-3 transition-transform duration-200 ${isOpen ? "transform rotate-180" : ""}`}
           fill="none"
           stroke="currentColor"
           viewBox="0 0 24 24"

@@ -21,7 +21,7 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const baseClasses =
-    "font-medium rounded-xl focus:outline-none transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer";
+    "inline-flex items-center justify-center gap-1.5 font-medium leading-none rounded-xl focus:outline-none transition-all duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer";
 
   const variantClasses = {
     primary:
@@ -43,9 +43,9 @@ export const Button: React.FC<ButtonProps> = ({
   };
 
   const sizeClasses = {
-    sm: "px-2.5 py-1 text-xs",
-    md: "px-4 py-[6px] text-sm",
-    lg: "px-5 py-2.5 text-base",
+    sm: "h-7 px-2.5 text-xs",
+    md: "h-9 px-3.5 text-[13px]",
+    lg: "h-10 px-5 text-sm",
   };
 
   return (

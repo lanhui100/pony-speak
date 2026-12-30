@@ -1,26 +1,26 @@
-/* Pony Speak Colors: matte obsidian studio palette.
+/* Pony Speak Colors: pure matte carbon-black studio palette.
  * Restrained dimmed Leica crimson (#C94A38) is reserved for active recording states,
- * primary actions, and the voice capsule waveform. Surfaces separate cleanly via
- * subtle matte luminance steps and hairline borders.
+ * primary actions, active switches, and the voice capsule waveform. Surfaces separate
+ * cleanly via subtle neutral carbon luminance steps and typographic rhythm—no wireframes.
  *
  * Tokens using color-mix() need a precomputed copy in the @supports block at
  * the end; `bun run check:color-fallbacks` verifies it.
  */
 
 :root {
-  /* Core matte obsidian palette (dark-only) */
-  --color-text: #f2f2f5;
-  --color-background: #0c0c0f;
-  --color-sidebar: #0f0f13;
-  --color-surface: #141419;
-  --color-surface-elevated: #1b1b22;
-  --color-surface-control: rgba(255, 255, 255, 0.05);
-  --color-surface-control-hover: rgba(255, 255, 255, 0.09);
+  /* Core pure matte carbon palette (dark-only, zero blue tint) */
+  --color-text: #f0f0ee;
+  --color-background: #111111;
+  --color-sidebar: #0c0c0c;
+  --color-surface: #161616;
+  --color-surface-elevated: #1d1d1d;
+  --color-surface-control: rgba(255, 255, 255, 0.055);
+  --color-surface-control-hover: rgba(255, 255, 255, 0.095);
 
   /* Brand accent: restrained dimmed Leica crimson */
   --color-logo-primary: #c94a38;
   --color-background-ui: #c94a38;
-  --color-mid-gray: #7c7c87;
+  --color-mid-gray: #787878;
 
   /* Status colors */
   --color-warning: #d98a1c;
@@ -35,25 +35,25 @@
   --color-wordmark-stroke: var(--color-text);
   --color-mascot-line: var(--color-background);
 
-  /* Demo / onboarding preview surfaces (dark obsidian) */
+  /* Demo / onboarding preview surfaces (matte carbon) */
   --color-demo-window: color-mix(in srgb, #fff 5%, var(--color-background));
-  --color-demo-lid: #08080a;
-  --color-demo-alu-hi: #3a3a42;
-  --color-demo-alu-lo: #232329;
+  --color-demo-lid: #090909;
+  --color-demo-alu-hi: #3a3a3a;
+  --color-demo-alu-lo: #232323;
   --demo-wallpaper:
     radial-gradient(
       110% 80% at 90% 105%,
-      color-mix(in srgb, var(--color-logo-primary) 16%, #111115) 0%,
+      color-mix(in srgb, var(--color-logo-primary) 16%, #111111) 0%,
       transparent 60%
     ),
     radial-gradient(
       90% 80% at 5% -5%,
-      color-mix(in srgb, #ffffff 6%, #111115) 0%,
+      color-mix(in srgb, #ffffff 6%, #111111) 0%,
       transparent 62%
     ),
-    #0e0e12;
+    #0f0f0f;
   --demo-pill-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 12px rgba(0, 0, 0, 0.42);
+    0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 12px rgba(0, 0, 0, 0.48);
 
   /* Status tints */
   --color-moss-wash: color-mix(
@@ -87,18 +87,18 @@
 /* No color-mix() in old WebKit (macOS 10.15–12): precomputed fallbacks. */
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
   :root {
-    --color-demo-window: #18181b;
+    --color-demo-window: #1d1d1d;
     --demo-wallpaper:
-      radial-gradient(110% 80% at 90% 105%, #2f1a1b 0%, transparent 60%),
-      radial-gradient(90% 80% at 5% -5%, #1f1f23 0%, transparent 62%), #0e0e12;
-    --color-moss-wash: #11221e;
-    --color-warning-wash: #291e11;
-    --color-error-wash: #261315;
-    --color-ink-2: rgba(242, 242, 245, 0.62);
-    --color-line-strong: rgba(242, 242, 245, 0.13);
-    --color-line: rgba(242, 242, 245, 0.07);
-    --color-wash: rgba(242, 242, 245, 0.05);
-    --color-plum-pick: rgba(242, 242, 245, 0.55);
-    --color-plum-faint: rgba(242, 242, 245, 0.2);
+      radial-gradient(110% 80% at 90% 105%, #2e1a17 0%, transparent 60%),
+      radial-gradient(90% 80% at 5% -5%, #1f1f1f 0%, transparent 62%), #0f0f0f;
+    --color-moss-wash: #152620;
+    --color-warning-wash: #2d2213;
+    --color-error-wash: #2b1717;
+    --color-ink-2: rgba(240, 240, 238, 0.62);
+    --color-line-strong: rgba(240, 240, 238, 0.13);
+    --color-line: rgba(240, 240, 238, 0.07);
+    --color-wash: rgba(240, 240, 238, 0.05);
+    --color-plum-pick: rgba(240, 240, 238, 0.55);
+    --color-plum-faint: rgba(240, 240, 238, 0.2);
   }
 }

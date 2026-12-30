@@ -135,9 +135,9 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* Studio readiness card */}
-      <div className="rounded-xl bg-surface border border-line px-4 py-3.5 flex items-center justify-between gap-4">
+      <div className="rounded-xl bg-surface px-4 py-3.5 flex items-center justify-between gap-4">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <span
@@ -166,7 +166,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
         <button
           type="button"
           onClick={onGoVoice}
-          className="px-2.5 py-1.5 rounded-lg border border-line bg-surface-control hover:bg-surface-control-hover text-xs text-ink-2 hover:text-text cursor-pointer transition-colors shrink-0"
+          className="inline-flex items-center justify-center h-7 px-3 rounded-lg bg-surface-control hover:bg-surface-control-hover text-xs font-medium leading-none text-ink-2 hover:text-text cursor-pointer transition-colors shrink-0"
         >
           {t("minimal.home.switchModel")}
         </button>
@@ -187,9 +187,9 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
       </SettingsGroup>
 
       {/* Recent transcripts card */}
-      <section className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.08em]">
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between pb-2 border-b border-line">
+          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.09em]">
             {t("minimal.home.lastTranscript")}
           </h2>
           <button
@@ -202,9 +202,9 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
           </button>
         </div>
 
-        <div className="rounded-xl bg-surface border border-line divide-y divide-line">
+        <div className="space-y-2">
           {recentEntries.length === 0 ? (
-            <div className="px-4 py-5">
+            <div className="py-2">
               <p className="text-xs text-ink-3">
                 {t("minimal.home.noTranscriptYet")}
               </p>
@@ -222,7 +222,10 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
               const isCopied = copiedId === entry.id;
 
               return (
-                <div key={entry.id} className="px-4 py-3 space-y-2">
+                <div
+                  key={entry.id}
+                  className="-mx-3 px-3 py-2.5 rounded-xl space-y-1.5 transition-colors duration-150 hover:bg-white/[0.025]"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="text-[11px] text-ink-3 tabular-nums shrink-0">
@@ -246,7 +249,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
                         <button
                           type="button"
                           onClick={() => setShowOriginal((v) => !v)}
-                          className="px-2 py-0.5 rounded-md border border-line hover:bg-surface-control text-[11px] text-ink-2 hover:text-text cursor-pointer transition-colors"
+                          className="inline-flex items-center justify-center h-6 px-2 rounded-md bg-surface-control hover:bg-surface-control-hover text-[11px] leading-none text-ink-2 hover:text-text cursor-pointer transition-colors"
                         >
                           {showOriginal
                             ? t("minimal.home.viewPolished")
@@ -257,7 +260,7 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
                         <button
                           type="button"
                           onClick={() => handleCopy(entry.id, text)}
-                          className="flex items-center gap-1 px-2 py-0.5 rounded-md border border-line hover:bg-surface-control text-[11px] text-ink-2 hover:text-text cursor-pointer transition-colors"
+                          className="inline-flex items-center justify-center gap-1 h-6 px-2 rounded-md bg-surface-control hover:bg-surface-control-hover text-[11px] leading-none text-ink-2 hover:text-text cursor-pointer transition-colors"
                         >
                           {isCopied ? (
                             <Check size={11} aria-hidden="true" />

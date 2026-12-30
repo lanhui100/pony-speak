@@ -45,11 +45,7 @@ import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 
 // flow is first-run onboarding; the rest are single screens for returning users.
 type OnboardingStep =
-  | "flow"
-  | "permissions"
-  | "migration"
-  | "replaceModel"
-  | "done";
+  "flow" | "permissions" | "migration" | "replaceModel" | "done";
 
 function App() {
   const { t, i18n } = useTranslation();
@@ -255,7 +251,7 @@ function App() {
   let content: ReactNode;
   if (onboardingPreview) {
     content = (
-      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
+      <div className="studio-window h-screen overflow-hidden">
         <OnboardingFlow
           preview
           previewStep={onboardingPreview}
@@ -264,7 +260,7 @@ function App() {
         <button
           type="button"
           onClick={() => setOnboardingPreview(null)}
-          className="fixed top-4 end-4 z-50 rounded-md border border-line bg-background px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-control cursor-pointer"
+          className="fixed top-4 end-4 z-50 rounded-lg bg-surface-control px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-control-hover cursor-pointer transition-colors"
         >
           {t("settings.debug.onboardingPreview.exitButton")}
         </button>
@@ -272,13 +268,13 @@ function App() {
     );
   } else if (onboardingStep === "flow") {
     content = (
-      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
+      <div className="studio-window h-screen overflow-hidden">
         <OnboardingFlow onComplete={() => setOnboardingStep("done")} />
       </div>
     );
   } else if (onboardingStep === "permissions") {
     content = (
-      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
+      <div className="studio-window h-screen overflow-hidden">
         <ReturningPermissions
           onComplete={() => finishReturningUser(migrationModelId)}
         />
@@ -286,7 +282,7 @@ function App() {
     );
   } else if (onboardingStep === "migration" && migrationModelId) {
     content = (
-      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
+      <div className="studio-window h-screen overflow-hidden">
         <ModelMigration
           inUseModelId={migrationModelId}
           onComplete={() => setOnboardingStep("done")}
@@ -296,7 +292,7 @@ function App() {
     );
   } else if (onboardingStep === "replaceModel") {
     content = (
-      <div className="studio-window h-screen border border-line-strong/60 overflow-hidden">
+      <div className="studio-window h-screen overflow-hidden">
         <ReplaceModel
           onBack={() => setOnboardingStep("migration")}
           onComplete={handleModelSelected}
@@ -307,7 +303,7 @@ function App() {
     content = (
       <div
         dir={direction}
-        className="studio-window h-screen flex select-none cursor-default border border-line-strong/60 overflow-hidden"
+        className="studio-window h-screen flex select-none cursor-default overflow-hidden"
       >
         <ErrorBoundary context="What's New">
           <WhatsNewGate />
@@ -324,11 +320,11 @@ function App() {
           {/* Minimal frameless header */}
           <header
             data-tauri-drag-region
-            className="h-11 px-6 border-b border-line/70 flex items-center justify-between gap-3 shrink-0"
+            className="h-12 px-7 flex items-center justify-between gap-3 shrink-0"
           >
             <h1
               data-tauri-drag-region
-              className="min-w-0 truncate text-[13px] font-medium text-text tracking-[-0.01em] pointer-events-none"
+              className="min-w-0 truncate text-[14px] font-medium text-text tracking-[-0.01em] pointer-events-none"
             >
               {activeTabTitle[activeTab]}
             </h1>
@@ -362,7 +358,7 @@ function App() {
               role="tabpanel"
               id={`panel-${activeTab}`}
               aria-labelledby={`tab-${activeTab}`}
-              className="max-w-[580px] w-full mx-auto px-7 py-6 space-y-5"
+              className="max-w-[580px] w-full mx-auto px-7 pt-3 pb-10 space-y-8"
             >
               <SecureInputWarning />
               {activeTab === "dictate" && (
