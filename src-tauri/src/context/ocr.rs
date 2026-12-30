@@ -117,15 +117,38 @@ pub fn downscale_4bpp_max_edge(
     let dst_h = ((height as u64 * max_edge as u64) / longest as u64).max(1) as usize;
     let mut out = vec![0u8; dst_w * dst_h * 4];
 
+    // Box-area averaging preserves thin 1px UI/IDE typography strokes instead
+    // of dropping them like nearest-neighbor point sampling.
     for dy in 0..dst_h {
-        let sy = (dy * height) / dst_h;
-        let src_row = sy * width * 4;
+        let sy0 = ((dy as u64 * height as u64) / dst_h as u64) as usize;
+        let sy1 = ((((dy + 1) as u64 * height as u64) / dst_h as u64) as usize)
+            .max(sy0 + 1)
+            .min(height);
         let dst_row = dy * dst_w * 4;
         for dx in 0..dst_w {
-            let sx = (dx * width) / dst_w;
-            let s_off = src_row + sx * 4;
+            let sx0 = ((dx as u64 * width as u64) / dst_w as u64) as usize;
+            let sx1 = ((((dx + 1) as u64 * width as u64) / dst_w as u64) as usize)
+                .max(sx0 + 1)
+                .min(width);
+            let mut sum = [0u64; 4];
+            let mut count = 0u64;
+            for sy in sy0..sy1 {
+                let src_row = sy * width * 4;
+                for sx in sx0..sx1 {
+                    let s_off = src_row + sx * 4;
+                    sum[0] += pixels[s_off] as u64;
+                    sum[1] += pixels[s_off + 1] as u64;
+                    sum[2] += pixels[s_off + 2] as u64;
+                    sum[3] += pixels[s_off + 3] as u64;
+                    count += 1;
+                }
+            }
             let d_off = dst_row + dx * 4;
-            out[d_off..d_off + 4].copy_from_slice(&pixels[s_off..s_off + 4]);
+            let half = count / 2;
+            out[d_off] = ((sum[0] + half) / count) as u8;
+            out[d_off + 1] = ((sum[1] + half) / count) as u8;
+            out[d_off + 2] = ((sum[2] + half) / count) as u8;
+            out[d_off + 3] = ((sum[3] + half) / count) as u8;
         }
     }
 
@@ -445,5 +468,34 @@ mod tests {
         assert_eq!(encode_base64(b"hello"), "aGVsbG8=");
         assert_eq!(encode_base64(b"hi"), "aGk=");
         assert_eq!(encode_base64(b"abc"), "YWJj");
+    }
+
+    #[test]
+    fn downscale_uses_box_averaging_to_preserve_thin_strokes() {
+        // 4x2 image where column x=1 is bright white (255) and others are black (0).
+        // Nearest-neighbor 2x downscale picks x=0 and x=2, dropping the 1px stroke completely.
+        // Box-area averaging preserves it at ~128.
+        let mut src = vec![0u8; 4 * 2 * 4];
+        for y in 0..2 {
+            let off = (y * 4 + 1) * 4;
+            src[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+        let (dst, dw, dh) = downscale_4bpp_max_edge(&src, 4, 2, 2).unwrap();
+        assert_eq!((dw, dh), (2, 1));
+        assert_eq!(dst[0], 128);
+        assert_eq!(dst[1], 128);
+        assert_eq!(dst[2], 128);
+        assert_eq!(dst[3], 128);
+        assert_eq!(&dst[4..8], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn downscale_handles_non_integer_ratios_and_invalid_inputs() {
+        let src = vec![100u8; 5 * 3 * 4];
+        let (dst, dw, dh) = downscale_4bpp_max_edge(&src, 5, 3, 2).unwrap();
+        assert_eq!((dw, dh), (2, 1));
+        assert!(dst.iter().all(|&b| b == 100));
+        assert!(downscale_4bpp_max_edge(&src, 5, 3, 0).is_none());
+        assert!(downscale_4bpp_max_edge(&src[..10], 5, 3, 2).is_none());
     }
 }

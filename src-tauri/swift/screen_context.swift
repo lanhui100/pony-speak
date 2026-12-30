@@ -176,7 +176,7 @@ private func runFastVisionOCR(image: CGImage) -> String? {
 
 @available(macOS 14.0, *)
 private func encodeImageToBoundedJPEG(image: CGImage, maxBytes: Int) -> Data? {
-    let qualities: [CGFloat] = [0.7, 0.55, 0.4]
+    let qualities: [CGFloat] = [0.75, 0.60, 0.45, 0.35]
     for q in qualities {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(

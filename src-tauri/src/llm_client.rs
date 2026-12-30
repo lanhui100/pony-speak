@@ -180,6 +180,10 @@ fn remember_rejection(key: String) {
 /// Request timeout applied when attaching an L3 multimodal screenshot so a
 /// stalled vision endpoint degrades promptly to a text-only retry.
 const VISION_REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+/// OpenAI `image_url.detail` level for L3 multimodal window screenshots.
+/// `"auto"` allows vision encoders to keep small IDE/UI typography legible
+/// instead of downsampling the entire window to a single 512x512 tile (`"low"`).
+const OPENAI_VISION_DETAIL: &str = "auto";
 const VISION_REJECTIONS_CAP: usize = 256;
 /// Number of consecutive confirmed vision rejections (HTTP 400/415/422 where
 /// dropping the image succeeds) required before temporarily skipping screenshots.
@@ -1219,7 +1223,7 @@ async fn execute_openai_chat_completion(
             OpenAiContentPart::ImageUrl {
                 image_url: OpenAiImageUrl {
                     url: format!("data:image/jpeg;base64,{b64}"),
-                    detail: "low",
+                    detail: OPENAI_VISION_DETAIL,
                 },
             },
         ])
@@ -2534,7 +2538,7 @@ mod tests {
     }
 
     #[test]
-    fn openai_multimodal_request_serializes_image_url_with_low_detail_and_redacts_debug() {
+    fn openai_multimodal_request_serializes_image_url_with_auto_detail_and_redacts_debug() {
         let req = ChatCompletionRequest {
             model: "gpt-4o-mini".to_string(),
             messages: vec![ChatMessage {
@@ -2546,7 +2550,7 @@ mod tests {
                     OpenAiContentPart::ImageUrl {
                         image_url: OpenAiImageUrl {
                             url: "data:image/jpeg;base64,SECRET_IMG_B64".to_string(),
-                            detail: "low",
+                            detail: OPENAI_VISION_DETAIL,
                         },
                     },
                 ]),
@@ -2563,7 +2567,7 @@ mod tests {
             v["messages"][0]["content"][1]["image_url"]["url"],
             "data:image/jpeg;base64,SECRET_IMG_B64"
         );
-        assert_eq!(v["messages"][0]["content"][1]["image_url"]["detail"], "low");
+        assert_eq!(v["messages"][0]["content"][1]["image_url"]["detail"], "auto");
 
         let dbg = format!("{req:?}");
         assert!(!dbg.contains("SECRET_IMG_B64"));
