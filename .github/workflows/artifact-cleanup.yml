@@ -1,0 +1,85 @@
+name: "Cleanup Actions Artifacts (scheduled)"
+
+# Actions artifact 配额是账号级的（Free 档约 500 MB），而本仓每次 push main
+# 都会上传约 60 MiB 的 Windows 构建产物（Main Branch Build）。
+# 不清理时一天内即可占满配额，导致同账号其它仓库上传产物失败。
+# 本工作流每 4 小时清理一次：按分组只留最新 N 条 + 时间阈值 + 总容量上限。
+# 名字含 approved / promotion 的审计锚点永不删除。
+
+on:
+  workflow_dispatch:
+    inputs:
+      retention_days:
+        description: "时间阈值（天）：早于此的非豁免 artifact 删除"
+        required: false
+        default: "2"
+        type: number
+      keep_per_group:
+        description: "每组（按归一化名字）保留最新条数"
+        required: false
+        default: "2"
+        type: number
+      max_total_mb:
+        description: "保留集容量上限（MiB），超出则从最旧的继续删"
+        required: false
+        default: "150"
+        type: number
+      dry_run:
+        description: "只打印删除计划、不实际删除"
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # 每 4 小时一次：main 每次 push 产生约 60 MiB 产物，日级清理来不及。
+    - cron: "0 */4 * * *"
+
+concurrency:
+  group: artifact-cleanup
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  cleanup-artifacts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    name: 删除超龄/超额的 Actions Artifacts
+    steps:
+      - name: 检出（使用仓库内清理脚本，保证策略可审计）
+        uses: actions/checkout@v5
+
+      - name: 执行清理
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RETENTION_DAYS: ${{ inputs.retention_days || '2' }}
+          KEEP_PER_GROUP: ${{ inputs.keep_per_group || '2' }}
+          MAX_TOTAL_MB: ${{ inputs.max_total_mb || '150' }}
+          # schedule 永远实际删除；手动 dispatch 默认 dry-run。
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || (inputs.dry_run == false && 'false' || 'true') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            --repo "${REPO}"
+            --retention-days "${RETENTION_DAYS}"
+            --keep-per-group "${KEEP_PER_GROUP}"
+            --max-total-mb "${MAX_TOTAL_MB}"
+          )
+          if [[ "${DRY_RUN}" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          set +e
+          python3 scripts/cleanup-actions-artifacts.py "${args[@]}"
+          rc=$?
+          set -e
+          case "${rc}" in
+            0) ;;
+            3) echo "::warning title=Artifact 配额水位告警::保留集占自设上限 ≥80%，请核查账号级用量并评估是否调低保留数" ;;
+            *) echo "::error::artifact 清理失败（退出码 ${rc}）"; exit "${rc}" ;;
+          esac
