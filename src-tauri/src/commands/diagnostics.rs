@@ -123,6 +123,8 @@ struct RedactPatterns {
     unquoted_kv_secret: Regex,
     prefixed_key: Regex,
     url_userinfo: Regex,
+    data_uri: Regex,
+    transcript_block: Regex,
     unix_home: Regex,
     windows_home: Regex,
 }
@@ -130,7 +132,7 @@ struct RedactPatterns {
 fn redact_patterns() -> &'static RedactPatterns {
     static PATTERNS: OnceLock<RedactPatterns> = OnceLock::new();
     PATTERNS.get_or_init(|| RedactPatterns {
-        auth_scheme: Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}")
+        auth_scheme: Regex::new(r"(?i)\b(Bearer|Basic|Token|ApiKey|Digest)\s+[A-Za-z0-9._~+/=-]{4,}")
             .expect("valid regex"),
         quoted_kv_secret: Regex::new(
             r#"(?i)(["']?(?:authorization|x-api-key|api[-_]?key|access[-_]?token|auth[-_]?token|secret[-_]?key|client[-_]?secret|token|password|passwd)["']?\s*[:=]\s*)(["'])[^"'\r\n]+(["'])"#,
@@ -143,6 +145,8 @@ fn redact_patterns() -> &'static RedactPatterns {
         prefixed_key: Regex::new(r"\b(?:sk-lf|pk-lf|sk-ant|sk-proj|sk)-[A-Za-z0-9_-]{8,}\b")
             .expect("valid regex"),
         url_userinfo: Regex::new(r"(https?://)([^/\s@]+)@").expect("valid regex"),
+        data_uri: Regex::new(r"(?i)data:image/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{16,}").expect("valid regex"),
+        transcript_block: Regex::new(r"(?is)<transcript>.*?</transcript>").expect("valid regex"),
         unix_home: Regex::new(r"(/(?:Users|home)/)[^/\s\x22'\r\n]+").expect("valid regex"),
         windows_home: Regex::new(r"(?i)([A-Z]:\\Users\\)[^\\\s\x22'\r\n]+").expect("valid regex"),
     })
@@ -174,7 +178,10 @@ pub(crate) fn redact_log_message(message: &str) -> String {
         .replace_all(&s, |caps: &regex::Captures| {
             let full = caps.get(0).map(|m| m.as_str()).unwrap_or("");
             let lower = full.to_ascii_lowercase();
-            if lower.ends_with("bearer") || lower.ends_with("basic") {
+            if ["bearer", "basic", "token", "apikey", "digest"]
+                .iter()
+                .any(|scheme| lower.ends_with(scheme))
+            {
                 full.to_string()
             } else {
                 format!("{}{}[REDACTED]", &caps[1], &caps[2])
@@ -184,6 +191,11 @@ pub(crate) fn redact_log_message(message: &str) -> String {
     let s = p.prefixed_key.replace_all(&s, "[REDACTED_KEY]");
     // 5. Redact URL credentials (`https://user:pass@host` or `https://token@host`).
     let s = p.url_userinfo.replace_all(&s, "${1}[REDACTED]@");
+    // 5b. Redact inline base64 data URIs and transcript blocks.
+    let s = p.data_uri.replace_all(&s, "[REDACTED_IMAGE_DATA]");
+    let s = p
+        .transcript_block
+        .replace_all(&s, "<transcript>[REDACTED]</transcript>");
     // 6. Mask OS user home folder names (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`).
     let s = p.unix_home.replace_all(&s, "${1}<user>");
     let s = p.windows_home.replace_all(&s, "${1}<user>");
@@ -348,10 +360,13 @@ mod tests {
 
     #[test]
     fn redacts_tokens_json_secrets_basic_auth_urls_and_home_paths() {
-        let raw = r#"Authorization: Bearer sk-abc1234567890xyz x-api-key: topsecret123 {"api_key": "my-json-secret", "authorization": "Basic dXNlcjpwYXNz", "password": "pw123"} token='quotedtok' https://alice:s3cr3t@otel.example.com/v1?api_key=mysecretkey https://tokonly@host.example/v1 langfuse=pk-lf-1234567890ab sk-lf-9876543210cd /Users/lanhui/secret.wav C:\Users\lanhui\AppData\log.txt"#;
+        let raw = r#"Authorization: Bearer sk-abc1234567890xyz Authorization: Token toksecret999 <transcript>private speech</transcript> data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ x-api-key: topsecret123 {"api_key": "my-json-secret", "authorization": "Basic dXNlcjpwYXNz", "password": "pw123"} token='quotedtok' https://alice:s3cr3t@otel.example.com/v1?api_key=mysecretkey https://tokonly@host.example/v1 langfuse=pk-lf-1234567890ab sk-lf-9876543210cd /Users/testuser/secret.wav C:\Users\testuser\AppData\log.txt"#;
         let redacted = redact_log_message(raw);
         for leaked in [
             "sk-abc1234567890xyz",
+            "toksecret999",
+            "private speech",
+            "iVBORw0KGgo",
             "topsecret123",
             "my-json-secret",
             "dXNlcjpwYXNz",
@@ -362,7 +377,7 @@ mod tests {
             "tokonly",
             "pk-lf-1234567890ab",
             "sk-lf-9876543210cd",
-            "lanhui",
+            "testuser",
         ] {
             assert!(
                 !redacted.contains(leaked),
