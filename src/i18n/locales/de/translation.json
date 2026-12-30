@@ -820,7 +820,9 @@
       "showMore": "Mehr anzeigen",
       "showLess": "Weniger anzeigen",
       "dropTitle": "Zum Transkribieren ablegen",
-      "dropDescription": "Es erscheint im Verlauf."
+      "dropDescription": "Es erscheint im Verlauf.",
+      "polishFailed": "Aufbereitung fehlgeschlagen · Rohtext",
+      "polishFailedTooltip": "Die KI-Nachbearbeitung ist fehlgeschlagen; der Rohtext wurde gespeichert."
     },
     "debug": {
       "title": "Debug",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnose",
+      "errorLogsTitle": "Aktuelle Fehler- und Warnprotokolle",
+      "errorLogsDescription": "Aktuelle Warnungen und Fehler aus der lokalen Protokolldatei prüfen (Zugangsdaten automatisch geschwärzt) und zur Fehlerbehebung kopieren.",
+      "filterAll": "Alle",
+      "filterError": "Fehler",
+      "filterWarn": "Warnung",
+      "searchPlaceholder": "Nach Modul oder Nachricht filtern...",
+      "refresh": "Aktualisieren",
+      "copyAll": "Protokolle kopieren",
+      "copied": "Kopiert",
+      "openFolder": "Ordner öffnen",
+      "loading": "Fehlerprotokolle werden geladen...",
+      "empty": "Keine aktuellen Warnungen oder Fehler aufgezeichnet.",
+      "noMatches": "Keine Protokolleinträge entsprechen dem Filter.",
+      "loadError": "Fehlerprotokolle konnten nicht gelesen werden: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} Fehler",
     "warningOne": "{{n}} Warnung",
     "warningMany": "{{n}} Warnungen",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Diagnosedetails kopieren",
+    "copied": "Kopiert"
   },
   "appLanguage": {
     "title": "Anwendungssprache",

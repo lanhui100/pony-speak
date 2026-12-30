@@ -12,7 +12,6 @@ import {
 import PonySpeakWordmark from "./icons/PonySpeakWordmark";
 import ModelSelector from "./model-selector";
 import UpdateChecker from "./update-checker";
-import NoticeChip from "./footer/NoticeChip";
 import TranscriptionStatus from "./footer/TranscriptionStatus";
 import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
 
@@ -154,11 +153,8 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
 
       {/* Compact status dock */}
       <div className="px-3 py-3 border-t border-line space-y-2 shrink-0">
-        <div className="flex items-center justify-between gap-1.5 min-w-0">
-          <div className="min-w-0 flex-1">
-            <ModelSelector />
-          </div>
-          <NoticeChip />
+        <div className="min-w-0">
+          <ModelSelector />
         </div>
 
         <TranscriptionStatus onShowHistory={() => onTabChange("history")} />

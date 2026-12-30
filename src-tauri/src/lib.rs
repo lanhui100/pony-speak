@@ -826,6 +826,7 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
             commands::set_log_level,
             commands::open_recordings_folder,
             commands::open_log_dir,
+            commands::diagnostics::get_recent_error_logs,
             commands::open_app_data_dir,
             commands::check_apple_intelligence_available,
             commands::initialize_enigo,

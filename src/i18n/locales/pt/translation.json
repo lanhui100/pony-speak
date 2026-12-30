@@ -820,7 +820,9 @@
       "showMore": "Mostrar mais",
       "showLess": "Mostrar menos",
       "dropTitle": "Solte para transcrever",
-      "dropDescription": "Ele aparecerá no histórico."
+      "dropDescription": "Ele aparecerá no histórico.",
+      "polishFailed": "Falha no polimento · Texto original",
+      "polishFailedTooltip": "O pós-processamento por IA falhou; a transcrição original foi salva."
     },
     "debug": {
       "title": "Depuração",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnóstico",
+      "errorLogsTitle": "Logs recentes de erros e avisos",
+      "errorLogsDescription": "Inspecione avisos e erros recentes do arquivo de log local (credenciais ocultadas automaticamente) e copie-os para solução de problemas.",
+      "filterAll": "Todos",
+      "filterError": "Erro",
+      "filterWarn": "Aviso",
+      "searchPlaceholder": "Filtrar por módulo ou mensagem...",
+      "refresh": "Atualizar",
+      "copyAll": "Copiar logs",
+      "copied": "Copiado",
+      "openFolder": "Abrir pasta",
+      "loading": "Carregando logs de erro...",
+      "empty": "Nenhum aviso ou erro recente registrado.",
+      "noMatches": "Nenhuma entrada corresponde ao filtro atual.",
+      "loadError": "Falha ao ler os logs de erro: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} erros",
     "warningOne": "{{n}} aviso",
     "warningMany": "{{n}} avisos",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Copiar detalhes de diagnóstico",
+    "copied": "Copiado"
   },
   "appLanguage": {
     "title": "Idioma da Aplicação",

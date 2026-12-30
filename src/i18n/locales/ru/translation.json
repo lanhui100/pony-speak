@@ -820,7 +820,9 @@
       "showMore": "Показать больше",
       "showLess": "Показать меньше",
       "dropTitle": "Отпустите, чтобы расшифровать",
-      "dropDescription": "Он появится в истории."
+      "dropDescription": "Он появится в истории.",
+      "polishFailed": "Ошибка обработки · Исходный текст",
+      "polishFailedTooltip": "Постобработка ИИ не удалась; сохранён исходный текст распознавания."
     },
     "debug": {
       "title": "Отлаживать",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Диагностика",
+      "errorLogsTitle": "Недавние ошибки и предупреждения",
+      "errorLogsDescription": "Просмотр последних предупреждений и ошибок из локального журнала (ключи автоматически скрыты) с копированием в один клик.",
+      "filterAll": "Все",
+      "filterError": "Ошибка",
+      "filterWarn": "Предупреждение",
+      "searchPlaceholder": "Фильтр по модулю или сообщению...",
+      "refresh": "Обновить",
+      "copyAll": "Копировать логи",
+      "copied": "Скопировано",
+      "openFolder": "Открыть папку",
+      "loading": "Загрузка журнала ошибок...",
+      "empty": "Недавних ошибок и предупреждений нет.",
+      "noMatches": "Нет записей, соответствующих фильтру.",
+      "loadError": "Не удалось прочитать журнал ошибок: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} ошибки",
     "warningOne": "{{n}} предупреждение",
     "warningMany": "{{n}} предупреждения",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Копировать диагностику",
+    "copied": "Скопировано"
   },
   "appLanguage": {
     "title": "Язык приложения",

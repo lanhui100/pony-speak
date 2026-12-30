@@ -820,7 +820,9 @@
       "showMore": "Zobrazit více",
       "showLess": "Zobrazit méně",
       "dropTitle": "Pusťte pro přepis",
-      "dropDescription": "Zobrazí se v historii."
+      "dropDescription": "Zobrazí se v historii.",
+      "polishFailed": "Úprava selhala · Původní text",
+      "polishFailedTooltip": "Post-processing pomocí AI selhal; byl uložen původní přepis."
     },
     "debug": {
       "title": "Ladění",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnostika",
+      "errorLogsTitle": "Nedávné protokoly chyb a varování",
+      "errorLogsDescription": "Zobrazte nedávná varování a chyby z místního protokolu (klíče jsou automaticky skryty) a zkopírujte je pro řešení potíží.",
+      "filterAll": "Vše",
+      "filterError": "Chyba",
+      "filterWarn": "Varování",
+      "searchPlaceholder": "Filtrovat podle modulu nebo zprávy...",
+      "refresh": "Obnovit",
+      "copyAll": "Kopírovat protokoly",
+      "copied": "Zkopírováno",
+      "openFolder": "Otevřít složku",
+      "loading": "Načítání protokolů chyb...",
+      "empty": "Žádná nedávná varování ani chyby.",
+      "noMatches": "Žádné záznamy neodpovídají filtru.",
+      "loadError": "Nepodařilo se načíst protokoly chyb: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} chyby",
     "warningOne": "{{n}} upozornění",
     "warningMany": "{{n}} upozornění",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Kopírovat diagnostické údaje",
+    "copied": "Zkopírováno"
   },
   "appLanguage": {
     "title": "Jazyk aplikace",

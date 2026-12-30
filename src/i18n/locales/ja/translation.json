@@ -820,7 +820,9 @@
       "showMore": "もっと見る",
       "showLess": "閉じる",
       "dropTitle": "ドロップして文字起こし",
-      "dropDescription": "履歴に表示されます。"
+      "dropDescription": "履歴に表示されます。",
+      "polishFailed": "整形失敗 · 原文",
+      "polishFailedTooltip": "この項目の AI 後処理に失敗したため、元の文字起こしが保存されました。"
     },
     "debug": {
       "title": "デバッグ",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "診断とログ",
+      "errorLogsTitle": "最近のエラー・警告ログ",
+      "errorLogsDescription": "ローカルログから最近の警告とエラー（認証情報は自動マスク済み）を確認し、トラブルシューティング用にコピーできます。",
+      "filterAll": "すべて",
+      "filterError": "エラー",
+      "filterWarn": "警告",
+      "searchPlaceholder": "モジュールまたはメッセージで絞り込み...",
+      "refresh": "更新",
+      "copyAll": "ログをコピー",
+      "copied": "コピー済み",
+      "openFolder": "フォルダを開く",
+      "loading": "エラーログを読み込み中...",
+      "empty": "最近の警告やエラーは記録されていません。",
+      "noMatches": "現在の条件に一致するログがありません。",
+      "loadError": "エラーログの読み込みに失敗しました: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "エラー {{n}} 件",
     "warningOne": "警告 {{n}} 件",
     "warningMany": "警告 {{n}} 件",
-    "errorsAndWarnings": "{{errors}}、{{warnings}}"
+    "errorsAndWarnings": "{{errors}}、{{warnings}}",
+    "copyDiagnostic": "診断情報をコピー",
+    "copied": "コピー済み"
   },
   "appLanguage": {
     "title": "アプリの言語",

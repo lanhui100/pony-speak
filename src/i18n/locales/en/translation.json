@@ -820,7 +820,9 @@
       "showMore": "Show more",
       "showLess": "Show less",
       "dropTitle": "Drop to transcribe",
-      "dropDescription": "It'll show up in History."
+      "dropDescription": "It'll show up in History.",
+      "polishFailed": "Polish failed · Raw text",
+      "polishFailedTooltip": "AI post-processing failed for this entry, so the raw transcription was saved."
     },
     "debug": {
       "title": "Debug",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnostics",
+      "errorLogsTitle": "Recent Error & Warning Logs",
+      "errorLogsDescription": "Inspect recent warnings and errors from the local log file (credentials automatically redacted) and copy them for troubleshooting.",
+      "filterAll": "All",
+      "filterError": "Error",
+      "filterWarn": "Warning",
+      "searchPlaceholder": "Filter by module or message...",
+      "refresh": "Refresh",
+      "copyAll": "Copy Logs",
+      "copied": "Copied",
+      "openFolder": "Open Folder",
+      "loading": "Loading error logs...",
+      "empty": "No recent warnings or errors recorded.",
+      "noMatches": "No log entries match the current filter.",
+      "loadError": "Failed to read error logs: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} errors",
     "warningOne": "{{n}} warning",
     "warningMany": "{{n}} warnings",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Copy diagnostic details",
+    "copied": "Copied"
   },
   "appLanguage": {
     "title": "Application Language",

@@ -39,6 +39,7 @@ import { useSettings } from "./hooks/useSettings";
 import { useSettingsStore } from "./stores/settingsStore";
 import { commands } from "@/bindings";
 import { deleteRetiredModel } from "@/lib/models/retired";
+import NoticeChip from "@/components/footer/NoticeChip";
 import { NoticePanel } from "@/components/notices/NoticePanel";
 import { getLanguageDirection, initializeRTL } from "@/lib/utils/rtl";
 
@@ -327,28 +328,31 @@ function App() {
           >
             <h1
               data-tauri-drag-region
-              className="text-[13px] font-medium text-text tracking-[-0.01em] pointer-events-none"
+              className="min-w-0 truncate text-[13px] font-medium text-text tracking-[-0.01em] pointer-events-none"
             >
               {activeTabTitle[activeTab]}
             </h1>
 
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                onClick={() => void getCurrentWindow().minimize()}
-                aria-label={t("minimal.window.minimize")}
-                className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
-              >
-                <Minus size={14} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={() => void getCurrentWindow().close()}
-                aria-label={t("minimal.window.close")}
-                className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-error/20 cursor-pointer transition-colors"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <NoticeChip />
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => void getCurrentWindow().minimize()}
+                  aria-label={t("minimal.window.minimize")}
+                  className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-surface-control cursor-pointer transition-colors"
+                >
+                  <Minus size={14} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void getCurrentWindow().close()}
+                  aria-label={t("minimal.window.close")}
+                  className="p-1.5 rounded-md text-ink-3 hover:text-text hover:bg-error/20 cursor-pointer transition-colors"
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           </header>
 

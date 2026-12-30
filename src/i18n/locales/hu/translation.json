@@ -820,7 +820,9 @@
       "showMore": "Több megjelenítése",
       "showLess": "Kevesebb megjelenítése",
       "dropTitle": "Engedd el az átíráshoz",
-      "dropDescription": "Megjelenik az Előzményekben."
+      "dropDescription": "Megjelenik az Előzményekben.",
+      "polishFailed": "Javítás sikertelen · Nyers szöveg",
+      "polishFailedTooltip": "Az AI utófeldolgozás sikertelen volt; a nyers átirat lett elmentve."
     },
     "debug": {
       "title": "Hibakeresés",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnosztika",
+      "errorLogsTitle": "Legutóbbi hiba- és figyelmeztetési naplók",
+      "errorLogsDescription": "Tekintse meg a helyi naplófájl legutóbbi figyelmeztetéseit és hibáit (a kulcsok automatikusan rejtve) és másolja hibakereséshez.",
+      "filterAll": "Összes",
+      "filterError": "Hiba",
+      "filterWarn": "Figyelmeztetés",
+      "searchPlaceholder": "Szűrés modul vagy üzenet alapján...",
+      "refresh": "Frissítés",
+      "copyAll": "Naplók másolása",
+      "copied": "Másolva",
+      "openFolder": "Mappa megnyitása",
+      "loading": "Hibanaplók betöltése...",
+      "empty": "Nincs rögzített figyelmeztetés vagy hiba.",
+      "noMatches": "Nincs a szűrőnek megfelelő naplóbejegyzés.",
+      "loadError": "A hibanaplók beolvasása sikertelen: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} hiba",
     "warningOne": "{{n}} figyelmeztetés",
     "warningMany": "{{n}} figyelmeztetés",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Diagnosztikai adatok másolása",
+    "copied": "Másolva"
   },
   "appLanguage": {
     "title": "Az alkalmazás nyelve",

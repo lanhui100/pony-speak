@@ -820,7 +820,9 @@
       "showMore": "Pokaż więcej",
       "showLess": "Pokaż mniej",
       "dropTitle": "Upuść, aby transkrybować",
-      "dropDescription": "Pojawi się w historii."
+      "dropDescription": "Pojawi się w historii.",
+      "polishFailed": "Błąd poprawy · Surowy tekst",
+      "polishFailedTooltip": "Przetwarzanie końcowe AI nie powiodło się; zapisano surową transkrypcję."
     },
     "debug": {
       "title": "Debugowanie",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Diagnostyka",
+      "errorLogsTitle": "Ostatnie błędy i ostrzeżenia",
+      "errorLogsDescription": "Sprawdź ostatnie ostrzeżenia i błędy z lokalnego pliku dziennika (dane uwierzytelniające są ukrywane) i skopiuj je do diagnostyki.",
+      "filterAll": "Wszystkie",
+      "filterError": "Błąd",
+      "filterWarn": "Ostrzeżenie",
+      "searchPlaceholder": "Filtruj po module lub wiadomości...",
+      "refresh": "Odśwież",
+      "copyAll": "Kopiuj logi",
+      "copied": "Skopiowano",
+      "openFolder": "Otwórz folder",
+      "loading": "Ładowanie dziennika błędów...",
+      "empty": "Brak ostatnich ostrzeżeń lub błędów.",
+      "noMatches": "Brak wpisów pasujących do filtra.",
+      "loadError": "Nie udało się odczytać dziennika błędów: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} błędy",
     "warningOne": "{{n}} ostrzeżenie",
     "warningMany": "{{n}} ostrzeżenia",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Kopiuj szczegóły diagnostyczne",
+    "copied": "Skopiowano"
   },
   "appLanguage": {
     "title": "Język aplikacji",

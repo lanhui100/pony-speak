@@ -750,6 +750,14 @@ async openLogDir() : Promise<Result<null, string>> {
     else return { status: "error", error: e  as any };
 }
 },
+async getRecentErrorLogs(limit: number | null, moduleFilter: string | null) : Promise<Result<ErrorLogEntry[], string>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_recent_error_logs", { limit, moduleFilter }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async openAppDataDir() : Promise<Result<null, string>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("open_app_data_dir") };
@@ -1449,6 +1457,7 @@ export type ChineseScript =
 "traditional_hk"
 export type ClipboardHandling = "dont_modify" | "copy_to_clipboard"
 export type CustomSounds = { start: boolean; stop: boolean }
+export type ErrorLogEntry = { timestamp: string; level: string; target: string; message: string }
 export type GpuDeviceOption = { id: string; name: string; total_vram_mb: number }
 export type HistoryEntry = { id: number; file_name: string; timestamp: number; saved: boolean; title: string; transcription_text: string; post_processed_text: string | null; post_process_prompt: string | null; post_process_requested: boolean; 
 /**

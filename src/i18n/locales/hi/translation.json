@@ -820,7 +820,9 @@
       "showMore": "और दिखाएँ",
       "showLess": "कम दिखाएँ",
       "dropTitle": "ट्रांसक्राइब करने के लिए छोड़ें",
-      "dropDescription": "यह इतिहास में दिखाई देगा।"
+      "dropDescription": "यह इतिहास में दिखाई देगा।",
+      "polishFailed": "सुधार विफल · मूल पाठ",
+      "polishFailedTooltip": "AI पोस्ट-प्रोसेसिंग विफल रही; मूल ट्रांसक्रिप्शन सहेजा गया।"
     },
     "debug": {
       "title": "डिबग",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "निदान",
+      "errorLogsTitle": "हाल की त्रुटि और चेतावनी लॉग",
+      "errorLogsDescription": "स्थानीय लॉग फ़ाइल से हाल की चेतावनियाँ और त्रुटियाँ देखें (क्रेडेंशियल स्वचालित रूप से छिपाए जाते हैं) और कॉपी करें।",
+      "filterAll": "सभी",
+      "filterError": "त्रुटि",
+      "filterWarn": "चेतावनी",
+      "searchPlaceholder": "मॉड्यूल या संदेश से फ़िल्टर करें...",
+      "refresh": "रीफ़्रेश",
+      "copyAll": "लॉग कॉपी करें",
+      "copied": "कॉपी किया गया",
+      "openFolder": "फ़ोल्डर खोलें",
+      "loading": "त्रुटि लॉग लोड हो रहे हैं...",
+      "empty": "कोई हालिया चेतावनी या त्रुटि दर्ज नहीं है।",
+      "noMatches": "वर्तमान फ़िल्टर से कोई लॉग मेल नहीं खाता।",
+      "loadError": "त्रुटि लॉग पढ़ने में विफल: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} त्रुटियां",
     "warningOne": "{{n}} चेतावनी",
     "warningMany": "{{n}} चेतावनियां",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "निदान विवरण कॉपी करें",
+    "copied": "कॉपी किया गया"
   },
   "appLanguage": {
     "title": "ऐप्लिकेशन की भाषा",

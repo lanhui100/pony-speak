@@ -820,7 +820,9 @@
       "showMore": "Показати більше",
       "showLess": "Показати менше",
       "dropTitle": "Відпустіть, щоб розшифрувати",
-      "dropDescription": "Він з'явиться в історії."
+      "dropDescription": "Він з'явиться в історії.",
+      "polishFailed": "Помилка обробки · Оригінал",
+      "polishFailedTooltip": "Постобробка ШІ не вдалася; збережено початковий текст розпізнавання."
     },
     "debug": {
       "title": "Дебаг",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "Діагностика",
+      "errorLogsTitle": "Останні помилки та попередження",
+      "errorLogsDescription": "Переглядайте останні попередження й помилки з локального журналу (ключі автоматично приховано) та копіюйте їх для усунення несправностей.",
+      "filterAll": "Усі",
+      "filterError": "Помилка",
+      "filterWarn": "Попередження",
+      "searchPlaceholder": "Фільтр за модулем або повідомленням...",
+      "refresh": "Оновити",
+      "copyAll": "Копіювати логи",
+      "copied": "Скопійовано",
+      "openFolder": "Відкрити папку",
+      "loading": "Завантаження журналу помилок...",
+      "empty": "Немає останніх попереджень чи помилок.",
+      "noMatches": "Жоден запис не відповідає фільтру.",
+      "loadError": "Не вдалося прочитати журнал помилок: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} помилки",
     "warningOne": "{{n}} попередження",
     "warningMany": "{{n}} попередження",
-    "errorsAndWarnings": "{{errors}}, {{warnings}}"
+    "errorsAndWarnings": "{{errors}}, {{warnings}}",
+    "copyDiagnostic": "Копіювати діагностику",
+    "copied": "Скопійовано"
   },
   "appLanguage": {
     "title": "Мова інтерфейсу",

@@ -820,7 +820,9 @@
       "showMore": "عرض المزيد",
       "showLess": "عرض أقل",
       "dropTitle": "أفلت الملف لنسخه",
-      "dropDescription": "سيظهر في السجل."
+      "dropDescription": "سيظهر في السجل.",
+      "polishFailed": "فشل التحسين · النص الأصلي",
+      "polishFailedTooltip": "فشلت المعالجة اللاحقة بالذكاء الاصطناعي؛ تم حفظ النص الأصلي."
     },
     "debug": {
       "title": "تصحيح الأخطاء",
@@ -1087,6 +1089,23 @@
         "label": "Multi-Speaker Segment Filtering",
         "description": "On longer recordings (>= 4.5 s), automatically remove non-target speaker segments before transcription."
       }
+    },
+    "diagnostics": {
+      "title": "التشخيص",
+      "errorLogsTitle": "سجلات الأخطاء والتحذيرات الأخيرة",
+      "errorLogsDescription": "افحص التحذيرات والأخطاء الأخيرة من ملف السجل المحلي (مع إخفاء المفاتيح تلقائياً) وانسخها لاستكشاف الأخطاء.",
+      "filterAll": "الكل",
+      "filterError": "خطأ",
+      "filterWarn": "تحذير",
+      "searchPlaceholder": "تصفية حسب الوحدة أو الرسالة...",
+      "refresh": "تحديث",
+      "copyAll": "نسخ السجلات",
+      "copied": "تم النسخ",
+      "openFolder": "فتح المجلد",
+      "loading": "جارٍ تحميل سجلات الأخطاء...",
+      "empty": "لا توجد تحذيرات أو أخطاء مسجلة مؤخراً.",
+      "noMatches": "لا توجد سجلات تطابق عامل التصفية الحالي.",
+      "loadError": "تعذر قراءة سجلات الأخطاء: {{error}}"
     }
   },
   "footer": {
@@ -1153,7 +1172,9 @@
     "errorMany": "{{n}} أخطاء",
     "warningOne": "{{n}} تحذير",
     "warningMany": "{{n}} تحذيرات",
-    "errorsAndWarnings": "{{errors}}، {{warnings}}"
+    "errorsAndWarnings": "{{errors}}، {{warnings}}",
+    "copyDiagnostic": "نسخ تفاصيل التشخيص",
+    "copied": "تم النسخ"
   },
   "appLanguage": {
     "title": "لغة التطبيق",
