@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { CheckCircle2, Download, Trash2, X } from "lucide-react";
-import {
-  commands,
-  type OcrModelDownloadProgress,
-  type OcrModelStatus,
-} from "@/bindings";
+import { commands, type OcrModelStatus } from "@/bindings";
+
+interface OcrModelDownloadProgress {
+  downloaded: number;
+  total: number;
+  percentage: number;
+}
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { SettingContainer } from "../ui/SettingContainer";
 import { Button } from "../ui/Button";

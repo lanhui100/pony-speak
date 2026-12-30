@@ -1411,7 +1411,6 @@ export type VoiceprintScope = "hands_free_only" | "always"
 export type VoiceprintSensitivity = "relaxed" | "balanced" | "strict"
 export type NearFieldSensitivity = "relaxed" | "balanced" | "strict"
 export type VoiceprintStatus = { model_downloaded: boolean; model_downloading: boolean; model_size_mb: number; profile_enrolled: boolean; sample_count: number; recommended_samples: number; updated_at: number | null }
-export type OcrModelDownloadProgress = { downloaded: number; total: number; percentage: number }
 export type OcrModelStatus = { downloaded: boolean; downloading: boolean; size_mb: number; active_backend: string; recommended: boolean }
 export type VoiceprintTestResult = { score: number; decision: VoiceprintDecisionKind; high_threshold: number; low_threshold: number; audio_ms: number; infer_ms: number }
 export type AutoSendPace = "compact" | "natural" | "relaxed"
