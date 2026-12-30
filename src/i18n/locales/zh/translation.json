@@ -769,11 +769,24 @@
         },
         "screenOcr": {
           "label": "本地屏幕术语提取 (OCR)",
-          "description": "在本地对当前激活窗口执行增量 OCR 提取界面术语以纠正同音错字，仅发送提取出的术语，不上传截图。"
+          "description": "在本地对当前激活窗口执行增量 OCR 提取界面术语以纠正同音错字，仅发送提取出的术语，不上传截图。与窗口截图互斥（开启截图时自动跳过 OCR）。"
         },
         "multimodal": {
           "label": "附带当前窗口截图（云端视觉）",
-          "description": "向云端润色模型附带当前窗口的压缩截图以获得更完整的视觉上下文；检测到密码框或敏感信息时自动中止。"
+          "description": "向云端润色模型附带当前窗口的压缩截图以获得更完整的视觉上下文（开启后优先使用截图并跳过本地 OCR）；检测到密码框或敏感信息时自动中止。"
+        },
+        "ocrModel": {
+          "label": "增强本地 OCR 引擎（PaddleOCR）",
+          "description": "可选按需下载（约 {{size}} MB），显著提升深色主题 IDE 与中英混排术语识别率；未下载或下载中自动回退系统自带 OCR。",
+          "standbyNote": "当前已开启窗口截图，本地 OCR 处于待命状态（仅在模型不支持视觉时自动启用）。",
+          "backendPaddle": "当前引擎：PaddleOCR（PP-OCRv4）",
+          "backendWinrt": "当前引擎：Windows 系统 OCR（回退）",
+          "backendVision": "当前引擎：macOS 系统 Vision OCR",
+          "download": "下载模型（约 {{size}} MB）",
+          "downloading": "正在下载… {{percent}}%",
+          "cancel": "取消",
+          "delete": "删除模型",
+          "downloaded": "已下载"
         }
       }
     },

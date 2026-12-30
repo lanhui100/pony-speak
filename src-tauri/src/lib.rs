@@ -892,6 +892,10 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
             commands::voiceprint::change_voiceprint_scope_setting,
             commands::voiceprint::change_voiceprint_sensitivity_setting,
             commands::voiceprint::change_voiceprint_segment_filter_setting,
+            commands::ocr::get_ocr_model_status,
+            commands::ocr::download_ocr_model,
+            commands::ocr::cancel_ocr_model_download,
+            commands::ocr::delete_ocr_model,
         ])
         .events(collect_events![
             managers::history::HistoryUpdatePayload,
@@ -1176,7 +1180,13 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
             observability::set_runtime_handle(tokio_handle);
             WEBVIEW_LOG_STREAMING.store(settings.debug_mode, Ordering::Relaxed);
             let app_handle = app.handle().clone();
-            app.manage(context::ContextCollector::new());
+            let ocr_data_dir = portable::app_data_dir(&app_handle)?;
+            let ocr_manager = Arc::new(context::ocr_manager::OcrModelManager::new(&ocr_data_dir));
+            app.manage(ocr_manager.clone());
+            app.manage(context::ContextCollector::with_ocr_manager(
+                ocr_manager,
+                Some(app_handle.clone()),
+            ));
             app.manage(TranscriptionCoordinator::new(app_handle.clone()));
 
             let shutdown_app_handle = app_handle.clone();

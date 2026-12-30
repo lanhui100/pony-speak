@@ -225,6 +225,16 @@ fn is_vision_rejected(key: &str) -> bool {
     is_vision_rejected_at(key, Instant::now())
 }
 
+/// Returns true when the given post-processing provider+model is currently in
+/// multimodal vision-rejection cooldown (after consecutive 400/415/422 image
+/// rejections), allowing desktop context collection to switch cleanly to OCR.
+pub fn is_provider_vision_rejected(provider: &PostProcessProvider, model: &str) -> bool {
+    if model.trim().is_empty() {
+        return false;
+    }
+    is_vision_rejected(&endpoint_key(provider, model))
+}
+
 fn remember_vision_rejection_at(key: String, now: Instant) {
     if let Ok(mut map) = vision_rejections().lock() {
         if !map.contains_key(&key) && map.len() >= VISION_REJECTIONS_CAP {

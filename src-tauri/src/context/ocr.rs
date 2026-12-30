@@ -18,7 +18,7 @@ pub const PHASH_SIMILARITY_THRESHOLD: u32 = 4;
 pub const OCR_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Maximum number of deduplicated OCR vocabulary terms emitted per snapshot.
-pub const MAX_OCR_TERMS: usize = 35;
+pub const MAX_OCR_TERMS: usize = 80;
 
 /// Compute a deterministic 64-bit grayscale difference hash (9x8 dHash) from a
 /// packed 4-byte-per-pixel image buffer (`BGRA` when `is_bgra == true`, `RGBA`
@@ -566,7 +566,7 @@ pub fn extract_ocr_vocabulary_terms(raw_lines: &[String]) -> Option<Vec<String>>
     // Prioritize high-signal technical identifiers and 2-word phrases over
     // generic Title-Case labels, while reserving up to 8 slots for CJK terms
     // so ASCII UI labels cannot starve Chinese domain terms under MAX_OCR_TERMS.
-    const RESERVED_CJK_SLOTS: usize = 8;
+    const RESERVED_CJK_SLOTS: usize = 16;
     let cjk_reserve = cjk_candidates.len().min(RESERVED_CJK_SLOTS);
     let ascii_cap = MAX_OCR_TERMS.saturating_sub(cjk_reserve);
     let mut merged = Vec::with_capacity(MAX_OCR_TERMS);

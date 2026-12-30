@@ -769,11 +769,24 @@
         },
         "screenOcr": {
           "label": "本機螢幕術語擷取 (OCR)",
-          "description": "於本機對目前視窗執行增量 OCR 擷取介面術語以修正同音錯字，僅傳送擷取的術語，不上傳截圖。"
+          "description": "在本機對目前作用中視窗執行增量 OCR 以擷取介面術語並修正同音錯字，僅傳送擷取出的術語，不上傳截圖。與視窗截圖互斥（開啟截圖時自動略過 OCR）。"
         },
         "multimodal": {
           "label": "附加目前視窗截圖（雲端視覺）",
-          "description": "向雲端潤飾模型附加目前視窗的壓縮截圖以獲得更完整的視覺上下文；偵測到密碼欄位或敏感資訊時自動中止。"
+          "description": "向雲端潤飾模型附帶目前視窗的壓縮截圖以獲得更完整的視覺上下文（開啟後優先使用截圖並略過本機 OCR）；偵測到密碼欄或敏感資訊時自動中止。"
+        },
+        "ocrModel": {
+          "label": "增強本地 OCR 引擎（PaddleOCR）",
+          "description": "可選按需下載（約 {{size}} MB），顯著提升深色主題 IDE 與中英混排術語辨識率；未下載或下載中會自動回退系統內建 OCR。",
+          "standbyNote": "目前已開啟視窗截圖，本地 OCR 處於待命狀態（僅在模型不支援視覺時自動啟用）。",
+          "backendPaddle": "目前引擎：PaddleOCR（PP-OCRv4）",
+          "backendWinrt": "目前引擎：Windows 系統 OCR（回退）",
+          "backendVision": "目前引擎：macOS 系統 Vision OCR",
+          "download": "下載模型（約 {{size}} MB）",
+          "downloading": "正在下載… {{percent}}%",
+          "cancel": "取消",
+          "delete": "刪除模型",
+          "downloaded": "已下載"
         }
       }
     },
