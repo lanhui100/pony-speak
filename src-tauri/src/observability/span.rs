@@ -104,6 +104,8 @@ pub const ATTR_LLM_LENGTH_RATIO: &str = "pony.llm.length_ratio";
 pub const ATTR_LLM_GUARD_REJECT_REASON: &str = "pony.llm.guard_reject_reason";
 pub const ATTR_LLM_SCREENSHOT_SENT: &str = "pony.llm.screenshot_sent";
 pub const ATTR_LLM_VISION_FALLBACK: &str = "pony.llm.vision_fallback";
+pub const ATTR_LLM_VISION_FALLBACK_STATUS: &str = "pony.llm.vision_fallback_status";
+pub const ATTR_LLM_VISION_FALLBACK_ERROR: &str = "pony.llm.vision_fallback_error";
 
 // Privacy-safe context collection & injection metrics (strictly outside `gen_ai.usage.*`).
 pub const ATTR_CONTEXT_EDITOR_ENABLED: &str = "pony.context.editor_enabled";
@@ -766,6 +768,22 @@ impl LlmChatSpan {
         span.set_attribute(KeyValue::new(ATTR_LLM_VISION_FALLBACK, fallback_reason));
     }
 
+    /// Record HTTP status and a privacy-safe, bounded error preview when an
+    /// endpoint rejects a multimodal screenshot (`vision_fallback == "rejected"`).
+    pub fn record_vision_rejection_detail(&mut self, status_code: u16, sanitized_error: &str) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_VISION_FALLBACK_STATUS,
+            i64::from(status_code),
+        ));
+        let preview = sanitize_vision_rejection_preview(sanitized_error);
+        if !preview.is_empty() {
+            span.set_attribute(KeyValue::new(ATTR_LLM_VISION_FALLBACK_ERROR, preview));
+        }
+    }
+
     pub fn record_polish_metrics(
         &mut self,
         app_category: ActiveAppCategory,
@@ -923,6 +941,41 @@ impl Drop for LlmChatSpan {
     }
 }
 
+fn sanitize_vision_rejection_preview(raw: &str) -> String {
+    const MAX_PREVIEW_CHARS: usize = 200;
+    let trimmed_raw = raw.trim();
+    if trimmed_raw.is_empty() {
+        return String::new();
+    }
+    let lower = trimmed_raw.to_ascii_lowercase();
+    if lower.contains("<transcript") || lower.contains("data:image") {
+        return "[REDACTED]".to_string();
+    }
+    // Run secret detection before collapsing newlines so multi-line `.env`
+    // dumps still trigger `SanitizedText::DropAll`.
+    let safe = match pony_speak_core::context::sanitizer::sanitize_secret_text(trimmed_raw) {
+        pony_speak_core::context::sanitizer::SanitizedText::DropAll => {
+            return "[REDACTED]".to_string();
+        }
+        pony_speak_core::context::sanitizer::SanitizedText::Clean(c) => c,
+    };
+    let normalized: String = safe
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = normalized.trim();
+    if clean.is_empty() {
+        return String::new();
+    }
+    let char_count = clean.chars().count();
+    if char_count <= MAX_PREVIEW_CHARS {
+        clean.to_string()
+    } else {
+        let prefix: String = clean.chars().take(MAX_PREVIEW_CHARS - 1).collect();
+        format!("{prefix}…")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -969,6 +1022,35 @@ mod tests {
             rejection_reason: None,
         });
         trace.finish();
+    }
+
+    #[test]
+    fn vision_rejection_preview_bounds_utf8_and_redacts_secrets() {
+        let secret = "invalid image payload for key sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+        let preview = sanitize_vision_rejection_preview(secret);
+        assert!(!preview.contains("sk-proj-"));
+        assert!(preview.contains("[REDACTED]"));
+
+        // Multiline .env dump must still trigger DropAll before newline normalization.
+        let env_dump = "API_KEY=abcdef1234567890\nSECRET_TOKEN=xyz9876543210";
+        assert_eq!(sanitize_vision_rejection_preview(env_dump), "[REDACTED]");
+
+        // Defense-in-depth: raw transcript echoes or base64 image URIs fail closed.
+        assert_eq!(
+            sanitize_vision_rejection_preview("bad request: <transcript>hello</transcript>"),
+            "[REDACTED]"
+        );
+        assert_eq!(
+            sanitize_vision_rejection_preview("unsupported data:image/jpeg;base64,/9j/4AAQ"),
+            "[REDACTED]"
+        );
+
+        let long_zh = "多模态请求被拒收：".repeat(30);
+        let bounded = sanitize_vision_rejection_preview(&long_zh);
+        assert!(bounded.chars().count() <= 200);
+        assert!(bounded.ends_with('…'));
+
+        assert_eq!(sanitize_vision_rejection_preview("   \n\t  "), "");
     }
 }
 

@@ -1135,7 +1135,7 @@ async fn post_process_transcription_with_telemetry(
         .then(|| desktop_context.and_then(|d| d.editor.as_ref()))
         .flatten();
     // Apple Intelligence disables L2 screen vocabulary to preserve on-device token headroom.
-    let screen_terms: &[String] = if is_apple_intelligence || !settings.context_screen_ocr_enabled {
+    let ocr_terms: &[String] = if is_apple_intelligence || !settings.context_screen_ocr_enabled {
         &[]
     } else {
         desktop_context
@@ -1143,6 +1143,36 @@ async fn post_process_transcription_with_telemetry(
             .map(|v| v.terms.as_slice())
             .unwrap_or(&[])
     };
+    // When screen OCR is opted in and desktop capture passed sensitivity checks,
+    // extract sanitized project/file terms from non-chat/non-email window titles
+    // (e.g. `job_copilot - Cursor`) and prioritize them ahead of raw OCR terms.
+    let window_title_terms: Vec<String> = if !is_apple_intelligence
+        && settings.context_screen_ocr_enabled
+        && desktop_context.is_some()
+    {
+        effective_window
+            .filter(|w| {
+                matches!(
+                    w.polish_category(),
+                    crate::active_app::ActiveAppCategory::Ide
+                        | crate::active_app::ActiveAppCategory::Docs
+                )
+            })
+            .and_then(|w| w.window_title.as_deref())
+            .map(crate::context::budget::extract_window_title_terms)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let merged_screen_terms: Vec<String> = if window_title_terms.is_empty() {
+        ocr_terms.to_vec()
+    } else {
+        let mut combined = Vec::with_capacity(window_title_terms.len() + ocr_terms.len());
+        combined.extend(window_title_terms);
+        combined.extend(ocr_terms.iter().cloned());
+        combined
+    };
+    let screen_terms: &[String] = &merged_screen_terms;
     // L3 multimodal screenshot is cloud-only; Apple Intelligence never receives screenshots.
     let mut screenshot_jpeg_b64: Option<&str> =
         if is_apple_intelligence || !settings.context_multimodal_screenshot_enabled {
@@ -1258,7 +1288,7 @@ async fn post_process_transcription_with_telemetry(
         t.context.editor_chars = editor_chars;
         t.context.has_selected_text = has_selected_text;
         t.context.ocr_source = ocr_source;
-        t.context.ocr_terms_count = screen_terms.len();
+        t.context.ocr_terms_count = ocr_terms.len();
         t.context.has_screenshot = screenshot_jpeg_b64.is_some();
         t.context.session_utterances = recent_utterances.len();
         t.context.session_terms_count = session_terms.len();

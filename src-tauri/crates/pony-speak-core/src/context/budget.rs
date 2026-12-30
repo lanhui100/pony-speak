@@ -149,6 +149,142 @@ pub struct ContextAssemblyInput<'a> {
     pub screen_terms: &'a [String],
 }
 
+/// Extract up to 5 privacy-safe, high-signal project/file identifier terms from
+/// a non-chat foreground window title (e.g. `actions.rs - job_copilot - Cursor`).
+///
+/// Fails closed (returns empty) if `sanitize_secret_text` detects embedded
+/// secrets, strips common IDE/browser app-name suffixes, and bounds output via
+/// `sanitize_vocabulary_terms` so raw titles never leak verbatim into prompts.
+pub fn extract_window_title_terms(window_title: &str) -> Vec<String> {
+    const MAX_WINDOW_TITLE_TERMS: usize = 5;
+    const MAX_TITLE_TERM_CHARS: usize = 24;
+    let normalized: String = window_title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = normalized.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let clean = match sanitize_secret_text(trimmed) {
+        SanitizedText::DropAll => return Vec::new(),
+        SanitizedText::Clean(c) if c.contains("[REDACTED]") => return Vec::new(),
+        SanitizedText::Clean(c) => c,
+    };
+
+    let mut raw_terms: Vec<String> = Vec::new();
+    for sep_chunk in split_window_title_segments(&clean) {
+        let seg = sep_chunk
+            .trim()
+            .trim_matches(|c: char| matches!(c, '●' | '•' | '*' | '+'))
+            .trim();
+        let seg = seg
+            .strip_prefix('[')
+            .and_then(|inner| inner.strip_suffix(']'))
+            .or_else(|| {
+                seg.strip_prefix('(')
+                    .and_then(|inner| inner.strip_suffix(')'))
+            })
+            .unwrap_or(seg)
+            .trim();
+        if seg.is_empty()
+            || seg.contains("://")
+            || seg.contains('@')
+            || looks_like_bare_host_or_url(seg)
+            || is_known_app_title_suffix(seg)
+        {
+            continue;
+        }
+        // If the segment looks like a file path, take only its final clean component.
+        let candidate = if seg.contains('/') || seg.contains('\\') {
+            seg.rsplit(['/', '\\'])
+                .find(|part| !part.trim().is_empty())
+                .map(str::trim)
+                .unwrap_or("")
+        } else {
+            seg
+        };
+        let char_count = candidate.chars().count();
+        if (2..=MAX_TITLE_TERM_CHARS).contains(&char_count)
+            && !candidate.contains('@')
+            && !looks_like_bare_host_or_url(candidate)
+            && !is_known_app_title_suffix(candidate)
+        {
+            raw_terms.push(candidate.to_string());
+        }
+    }
+
+    sanitize_vocabulary_terms(&raw_terms, MAX_WINDOW_TITLE_TERMS)
+}
+
+fn looks_like_bare_host_or_url(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    if lower.starts_with("www.") || lower.starts_with("localhost:") || lower == "localhost" {
+        return true;
+    }
+    // Reject bare domain/host strings like `corp.com`, `api.internal.io/v1` while
+    // preserving source filenames like `actions.rs`, `budget.rs`, `package.json`.
+    let host_part = lower.split(['/', '?', '#']).next().unwrap_or("");
+    let host_no_port = host_part.split(':').next().unwrap_or("");
+    matches!(
+        host_no_port.rsplit('.').next(),
+        Some("com" | "org" | "net" | "io" | "dev" | "app" | "ai" | "cn" | "top" | "gov" | "edu")
+    ) && host_no_port.contains('.')
+        && !host_no_port.contains(' ')
+}
+
+fn split_window_title_segments(title: &str) -> Vec<&str> {
+    let mut segments = vec![title];
+    for delim in [" — ", " – ", " - ", " | ", " · ", " • "] {
+        let mut next = Vec::with_capacity(segments.len());
+        for seg in segments {
+            next.extend(seg.split(delim));
+        }
+        segments = next;
+    }
+    segments
+}
+
+fn is_known_app_title_suffix(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "visual studio code"
+            | "vs code"
+            | "vscode"
+            | "cursor"
+            | "windsurf"
+            | "intellij idea"
+            | "webstorm"
+            | "pycharm"
+            | "goland"
+            | "rustrover"
+            | "clion"
+            | "xcode"
+            | "zed"
+            | "google chrome"
+            | "microsoft edge"
+            | "mozilla firefox"
+            | "safari"
+            | "arc"
+            | "brave"
+            | "obsidian"
+            | "notion"
+            | "windows terminal"
+            | "powershell"
+            | "iterm2"
+            | "terminal"
+            | "wechat"
+            | "微信"
+            | "feishu"
+            | "飞书"
+            | "dingtalk"
+            | "钉钉"
+            | "slack"
+            | "discord"
+    )
+}
+
 /// Output of context assembly, including privacy-safe telemetry counts.
 #[derive(Default)]
 pub struct AssembledContext {
@@ -619,5 +755,37 @@ mod tests {
         let minimal_with_vision =
             build_context_handling_system_rules_with_vision(false, false, false, true);
         assert!(minimal_with_vision.contains("attached window screenshot"));
+    }
+
+    #[test]
+    fn extract_window_title_terms_extracts_project_and_strips_app_suffixes() {
+        let terms = extract_window_title_terms("● actions.rs - job_copilot - Cursor");
+        assert!(terms.contains(&"actions.rs".to_string()));
+        assert!(terms.contains(&"job_copilot".to_string()));
+        assert!(!terms.iter().any(|t| t.eq_ignore_ascii_case("Cursor")));
+
+        let browser_terms =
+            extract_window_title_terms("job copilot · Pull Request #48 - Google Chrome");
+        assert!(browser_terms.contains(&"job copilot".to_string()));
+        assert!(!browser_terms.iter().any(|t| t.contains("Chrome")));
+    }
+
+    #[test]
+    fn extract_window_title_terms_fails_closed_on_secrets_and_filters_emails_urls() {
+        // Multi-segment title with an inline secret must fail closed entirely.
+        let secret_title = "actions.rs - sk-proj-abcdefghijklmnopqrstuvwxyz123456 - Cursor";
+        let terms = extract_window_title_terms(secret_title);
+        assert!(
+            terms.is_empty(),
+            "expected fail-closed on inline secret, got {terms:?}"
+        );
+
+        let pem_title = "-----BEGIN PRIVATE KEY----- - Cursor";
+        assert!(extract_window_title_terms(pem_title).is_empty());
+
+        // Emails and bare URLs/hosts must be dropped while preserving clean project terms.
+        let mixed = "alice@company.com - localhost:3000/admin - job_copilot - Cursor";
+        let mixed_terms = extract_window_title_terms(mixed);
+        assert_eq!(mixed_terms, vec!["job_copilot".to_string()]);
     }
 }

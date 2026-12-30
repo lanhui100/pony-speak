@@ -49,8 +49,8 @@ use super::{DesktopContextSnapshot, EditorContext, OcrSource, ScreenVocabulary};
 
 const UIA_TIMEOUT_MS: u32 = 200;
 const OCR_MAX_EDGE: usize = 1280;
-const MULTIMODAL_MAX_EDGE: usize = 1024;
-const MULTIMODAL_MAX_BYTES: usize = 250 * 1024;
+const MULTIMODAL_MAX_EDGE: usize = 1280;
+const MULTIMODAL_MAX_BYTES: usize = 350 * 1024;
 const MAX_CAPTURE_DIM: i32 = 8192;
 const MAX_CAPTURE_PIXELS: usize = 33_554_432; // 32M pixels (~128 MiB BGRA cap)
 const PW_RENDERFULLCONTENT_FLAG: u32 = 0x0000_0002;
@@ -178,8 +178,18 @@ pub fn collect_on_worker(
         return None;
     }
 
-    let captured_frame = if req.ocr_enabled || req.multimodal_enabled {
-        req.window.window_handle.and_then(capture_window_bgra)
+    let scaled_frame = if req.ocr_enabled || req.multimodal_enabled {
+        req.window
+            .window_handle
+            .and_then(capture_window_bgra)
+            .and_then(|(raw_bgra, width, height)| {
+                downscale_4bpp_max_edge(
+                    &raw_bgra,
+                    width,
+                    height,
+                    OCR_MAX_EDGE.max(MULTIMODAL_MAX_EDGE),
+                )
+            })
     } else {
         None
     };
@@ -191,8 +201,8 @@ pub fn collect_on_worker(
     // Always run on-device OCR secret pre-flight scan before L3 JPEG encoding
     // even when `ocr_enabled == false`, so visible secrets abort L3.
     let screen_vocab = if req.ocr_enabled || req.multimodal_enabled {
-        if let Some((raw_bgra, width, height)) = captured_frame.as_ref() {
-            match collect_window_ocr_l2_from_frame(raw_bgra, *width, *height, req, memory) {
+        if let Some((scaled_bgra, width, height)) = scaled_frame.as_ref() {
+            match collect_window_ocr_l2_from_frame(scaled_bgra, *width, *height, req, memory) {
                 OcrProbeOutcome::Vocab(v) => req.ocr_enabled.then_some(v),
                 OcrProbeOutcome::Empty => None,
                 OcrProbeOutcome::SensitiveAbort => return None,
@@ -209,10 +219,10 @@ pub fn collect_on_worker(
     }
 
     let screenshot_jpeg_b64 = if req.multimodal_enabled {
-        captured_frame
+        scaled_frame
             .as_ref()
-            .and_then(|(raw_bgra, width, height)| {
-                collect_window_screenshot_l3_from_frame(raw_bgra, *width, *height, req)
+            .and_then(|(scaled_bgra, width, height)| {
+                collect_window_screenshot_l3_from_frame(scaled_bgra, *width, *height, req)
             })
     } else {
         None
@@ -557,9 +567,9 @@ pub(crate) fn capture_window_bgra(raw_hwnd: isize) -> Option<(Vec<u8>, usize, us
 }
 
 fn collect_window_ocr_l2_from_frame(
-    raw_bgra: &[u8],
-    width: usize,
-    height: usize,
+    scaled: &[u8],
+    sw: usize,
+    sh: usize,
     req: &ContextRequest,
     memory: &Mutex<WindowSessionMemory>,
 ) -> OcrProbeOutcome {
@@ -567,12 +577,7 @@ fn collect_window_ocr_l2_from_frame(
         return OcrProbeOutcome::Empty;
     }
 
-    let Some((scaled, sw, sh)) = downscale_4bpp_max_edge(raw_bgra, width, height, OCR_MAX_EDGE)
-    else {
-        return OcrProbeOutcome::Empty;
-    };
-
-    let phash = compute_dhash_64(&scaled, sw, sh, true);
+    let phash = compute_dhash_64(scaled, sw, sh, true);
     if let Some((cached_phash, cached_terms)) = lookup_resolved_ocr_cache(memory, &req.window) {
         if phash != 0
             && hamming_distance_64(phash, cached_phash) <= PHASH_SIMILARITY_THRESHOLD
@@ -590,7 +595,7 @@ fn collect_window_ocr_l2_from_frame(
         return OcrProbeOutcome::Empty;
     }
 
-    let Some(raw_lines) = run_winrt_ocr(&scaled, sw, sh) else {
+    let Some(raw_lines) = run_winrt_ocr(scaled, sw, sh) else {
         return OcrProbeOutcome::Empty;
     };
 
@@ -638,19 +643,15 @@ fn run_winrt_ocr(bgra: &[u8], width: usize, height: usize) -> Option<Vec<String>
 }
 
 fn collect_window_screenshot_l3_from_frame(
-    raw_bgra: &[u8],
-    width: usize,
-    height: usize,
+    scaled: &[u8],
+    sw: usize,
+    sh: usize,
     req: &ContextRequest,
 ) -> Option<String> {
     if req.cancel.load(Ordering::Acquire) {
         return None;
     }
-    let (scaled, sw, sh) = downscale_4bpp_max_edge(raw_bgra, width, height, MULTIMODAL_MAX_EDGE)?;
-    if req.cancel.load(Ordering::Acquire) {
-        return None;
-    }
-    let jpeg = encode_bgra_to_jpeg_bounded(&scaled, sw, sh, MULTIMODAL_MAX_BYTES)?;
+    let jpeg = encode_bgra_to_jpeg_bounded(scaled, sw, sh, MULTIMODAL_MAX_BYTES)?;
     if req.cancel.load(Ordering::Acquire) {
         return None;
     }
@@ -681,7 +682,7 @@ fn encode_bgra_to_jpeg_bounded(
     let encoder_id = BitmapEncoder::JpegEncoderId().ok()?;
     let quality_key = HSTRING::from("ImageQuality");
 
-    for quality in [0.70_f32, 0.55_f32, 0.40_f32] {
+    for quality in [0.75_f32, 0.60_f32, 0.45_f32, 0.35_f32] {
         let stream = InMemoryRandomAccessStream::new().ok()?;
         let props = BitmapPropertySet::new().ok()?;
         let val = PropertyValue::CreateSingle(quality).ok()?;
