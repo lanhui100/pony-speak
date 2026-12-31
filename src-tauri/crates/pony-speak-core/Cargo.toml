@@ -1,6 +1,6 @@
 [package]
 name = "pony-speak-core"
-version = "0.13.14"
+version = "0.13.15"
 description = "Embeddable, Tauri-free core domain library for Pony Speak"
 edition = "2021"
 license = "MIT"
