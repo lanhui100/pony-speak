@@ -82,16 +82,15 @@ export const ShowOverlay: React.FC<ShowOverlayProps> = React.memo(
     const selectedStyle = (getSetting("overlay_style") ||
       "live") as OverlayStyle;
     const rawPosition = getSetting("overlay_position") as
-      | OverlayPosition
-      | undefined;
+      OverlayPosition | undefined;
     const selectedPosition: OverlayPosition =
-      rawPosition && VALID_POSITIONS.has(rawPosition) ? rawPosition : "bottom";
+      rawPosition && VALID_POSITIONS.has(rawPosition) ? rawPosition : "top";
 
     const currentLabel =
       dockSlots
         .flatMap((r) => r.items)
         .find((item) => item.value === selectedPosition)?.label ??
-      t("settings.advanced.overlay.position.options.bottom");
+      t("settings.advanced.overlay.position.options.top");
 
     const disabled = isUpdating("overlay_position");
 

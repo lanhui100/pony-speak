@@ -1,9 +1,27 @@
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type as osType } from "@tauri-apps/plugin-os";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import "./RecordingOverlay.css";
+import {
+  type GraphemeNode,
+  PREVIEW_EXIT_FADE_MS,
+  PREVIEW_REVEAL_BUDGET_MS,
+  PREVIEW_SCROLL_DAMP,
+  appendRevealedGraphemes,
+  computeEffectiveRevealBudget,
+  computeRevealTargetCount,
+  nextDampedScrollTop,
+  preparePrefixReconcile,
+  toGraphemes,
+} from "./smoothStream";
 import { commands, events } from "@/bindings";
 import type {
   Notice,
@@ -53,6 +71,24 @@ const PREVIEW_MIN_W = 72;
 const PREVIEW_MAX_W = 480;
 const PREVIEW_MIN_H = 38;
 const PREVIEW_MAX_H = 156;
+
+const usePrefersReducedMotion = (): boolean => {
+  const [reduced, setReduced] = useState<boolean>(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    setReduced(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  return reduced;
+};
 
 /**
  * Reduces a raw mic FFT/level frame into a single normalized voice energy
@@ -394,8 +430,8 @@ const CapsuleOverlay: React.FC = () => {
 
 /**
  * Independent, permanently click-through live-preview window (`recording_preview`).
- * Renders live transcription text inside a tight-fit native OS frosted-glass
- * surface and reports its exact intrinsic size to the Rust backend.
+ * Renders live transcription text with per-grapheme temporal gradient emergence
+ * and smooth 60fps CSS container morphing on Windows & macOS fixed stages.
  */
 const NO_SPACE_SCRIPT_END =
   /[\u2E80-\u2EFF\u2F00-\u2FDF\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3100-\u312F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF\u{20000}-\u{2EBEF}\u0E00-\u0E7F\u0E80-\u0EFF\u1000-\u109F\u1780-\u17FF]$/u;
@@ -425,6 +461,11 @@ interface PreviewPlacementEvent {
 
 const PreviewOverlay: React.FC = () => {
   const { t } = useTranslation();
+  const reducedMotion = usePrefersReducedMotion();
+  const isFixedStage =
+    typeof document !== "undefined" &&
+    document.documentElement.dataset.previewStage === "fixed";
+
   const [isVisible, setIsVisible] = useState(false);
   const [state, setState] = useState<OverlayState>("recording");
   const [modelLoadSlow, setModelLoadSlow] = useState(false);
@@ -433,16 +474,26 @@ const PreviewOverlay: React.FC = () => {
     committed: "",
     tentative: "",
   });
+  const [displayedNodes, setDisplayedNodes] = useState<GraphemeNode[]>([]);
   const [phase, setPhase] = useState<StreamPhase>("listening");
-  const [dockPosition, setDockPosition] = useState<OverlayPosition>("bottom");
+  const [dockPosition, setDockPosition] = useState<OverlayPosition>("top");
   const [placement, setPlacement] = useState<PreviewPlacementEvent | null>(
     null,
   );
   const [overflowing, setOverflowing] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [bubbleSize, setBubbleSize] = useState<{
+    width: number;
+    height: number;
+  }>({ width: PREVIEW_MIN_W, height: PREVIEW_MIN_H });
 
   const capRef = useRef<HTMLDivElement>(null);
   const probeRef = useRef<HTMLDivElement>(null);
+  const displayedNodesRef = useRef<GraphemeNode[]>([]);
+  const nextGraphemeIdRef = useRef<number>(1);
+  const revealRafRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout>>();
   const lastLayoutRef = useRef<{
     visible: boolean;
     width: number;
@@ -468,6 +519,62 @@ const PreviewOverlay: React.FC = () => {
       : dockPosition === "top_right" || dockPosition === "bottom_right"
         ? "align-right"
         : "";
+
+  const clearSmoothState = useCallback(() => {
+    if (revealRafRef.current !== null) {
+      cancelAnimationFrame(revealRafRef.current);
+      revealRafRef.current = null;
+    }
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+    displayedNodesRef.current = [];
+    setDisplayedNodes([]);
+    setOverflowing(false);
+    if (capRef.current) {
+      capRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  const kickSmoothScroll = useCallback(() => {
+    const cap = capRef.current;
+    if (!cap) return;
+    const maxScroll = Math.max(0, cap.scrollHeight - cap.clientHeight);
+    setOverflowing(maxScroll > 1);
+
+    if (reducedMotion) {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      cap.scrollTop = maxScroll;
+      return;
+    }
+
+    if (scrollRafRef.current !== null) return;
+    const step = () => {
+      const el = capRef.current;
+      if (!el) {
+        scrollRafRef.current = null;
+        return;
+      }
+      const target = Math.max(0, el.scrollHeight - el.clientHeight);
+      setOverflowing(target > 1);
+      const { next, settled } = nextDampedScrollTop(
+        el.scrollTop,
+        target,
+        PREVIEW_SCROLL_DAMP,
+      );
+      el.scrollTop = next;
+      if (settled) {
+        scrollRafRef.current = null;
+      } else {
+        scrollRafRef.current = requestAnimationFrame(step);
+      }
+    };
+    scrollRafRef.current = requestAnimationFrame(step);
+  }, [reducedMotion]);
 
   useEffect(() => {
     let mounted = true;
@@ -517,11 +624,12 @@ const PreviewOverlay: React.FC = () => {
       register(
         await listen<OverlayState>("show-overlay", (event) => {
           const overlayState = event.payload;
+          clearTimeout(exitTimerRef.current);
           if (overlayState === "streaming") {
             setNotice(null);
             setStreamText({ committed: "", tentative: "" });
+            clearSmoothState();
             setPhase("listening");
-            setOverflowing(false);
             setState(overlayState);
             setIsVisible(true);
           } else if (overlayState === "live_notice") {
@@ -531,9 +639,11 @@ const PreviewOverlay: React.FC = () => {
           } else {
             setState(overlayState);
             setIsVisible(false);
-            setNotice(null);
-            setStreamText({ committed: "", tentative: "" });
-            setOverflowing(false);
+            if (!isFixedStage) {
+              setNotice(null);
+              setStreamText({ committed: "", tentative: "" });
+              clearSmoothState();
+            }
           }
         }),
       );
@@ -541,9 +651,11 @@ const PreviewOverlay: React.FC = () => {
       register(
         await listen("hide-overlay", () => {
           setIsVisible(false);
-          setNotice(null);
-          setStreamText({ committed: "", tentative: "" });
-          setOverflowing(false);
+          if (!isFixedStage) {
+            setNotice(null);
+            setStreamText({ committed: "", tentative: "" });
+            clearSmoothState();
+          }
         }),
       );
 
@@ -589,8 +701,15 @@ const PreviewOverlay: React.FC = () => {
         unlisten();
       }
       clearTimeout(modelLoadTimerRef.current);
+      clearTimeout(exitTimerRef.current);
+      if (revealRafRef.current !== null) {
+        cancelAnimationFrame(revealRafRef.current);
+      }
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
     };
-  }, []);
+  }, [clearSmoothState, isFixedStage]);
 
   const liveNotice = state === "live_notice" ? notice : null;
   const isLive = state === "streaming" || !!liveNotice;
@@ -607,7 +726,149 @@ const PreviewOverlay: React.FC = () => {
     isLive &&
     (liveNotice ? hasText || !!noticeText : hasText || loadingNotice);
 
-  const renderPreviewText = () => (
+  // Per-grapheme temporal gradient reveal engine (append-only stable DOM keys)
+  useEffect(() => {
+    if (revealRafRef.current !== null) {
+      cancelAnimationFrame(revealRafRef.current);
+      revealRafRef.current = null;
+    }
+
+    // While fading out on a fixed stage, keep the last rendered nodes intact so
+    // the bubble fades out cleanly without flashing blank first.
+    if (!showPreviewBubble && isFixedStage) {
+      return;
+    }
+
+    if (!hasText) {
+      if (displayedNodesRef.current.length > 0) {
+        displayedNodesRef.current = [];
+        setDisplayedNodes([]);
+      }
+      return;
+    }
+
+    const sep = needsPreviewSpace(streamText.committed, streamText.tentative)
+      ? " "
+      : "";
+    const committedPrefix = streamText.committed + sep;
+    const committedGraphemes = toGraphemes(committedPrefix);
+    const nextGraphemes = toGraphemes(committedPrefix + streamText.tentative);
+    const immediate = working || !!liveNotice || reducedMotion;
+
+    const reconciled = preparePrefixReconcile(
+      displayedNodesRef.current,
+      nextGraphemes,
+      committedGraphemes.length,
+      nextGraphemeIdRef.current,
+    );
+
+    if (immediate || reconciled.remaining.length === 0) {
+      const baseNodes = immediate
+        ? reconciled.nodes.map((n) =>
+            n.animate ? { ...n, animate: false } : n,
+          )
+        : reconciled.nodes;
+      const appended = appendRevealedGraphemes(
+        baseNodes,
+        reconciled.lcp,
+        reconciled.remaining,
+        0,
+        reconciled.remaining.length,
+        committedGraphemes.length,
+        reconciled.prevLen,
+        reconciled.nextId,
+        !immediate,
+      );
+      nextGraphemeIdRef.current = appended.nextId;
+      displayedNodesRef.current = appended.nodes;
+      setDisplayedNodes(appended.nodes);
+      return;
+    }
+
+    const totalAdded = reconciled.remaining.length;
+    const effectiveBudget = computeEffectiveRevealBudget(
+      totalAdded,
+      PREVIEW_REVEAL_BUDGET_MS,
+    );
+
+    // Append grapheme #0 immediately for zero onset latency
+    let currentNodes = reconciled.nodes;
+    let nextId = reconciled.nextId;
+    const firstBatch = appendRevealedGraphemes(
+      currentNodes,
+      reconciled.lcp,
+      reconciled.remaining,
+      0,
+      1,
+      committedGraphemes.length,
+      reconciled.prevLen,
+      nextId,
+      true,
+    );
+    currentNodes = firstBatch.nodes;
+    nextId = firstBatch.nextId;
+    nextGraphemeIdRef.current = nextId;
+    displayedNodesRef.current = currentNodes;
+    setDisplayedNodes(currentNodes);
+
+    if (totalAdded <= 1) return;
+
+    let appendedCount = 1;
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const targetCount = computeRevealTargetCount(
+        now - startTime,
+        effectiveBudget,
+        totalAdded,
+        appendedCount,
+      );
+      if (targetCount > appendedCount) {
+        const batch = appendRevealedGraphemes(
+          currentNodes,
+          reconciled.lcp,
+          reconciled.remaining,
+          appendedCount,
+          targetCount - appendedCount,
+          committedGraphemes.length,
+          reconciled.prevLen,
+          nextId,
+          true,
+        );
+        currentNodes = batch.nodes;
+        nextId = batch.nextId;
+        appendedCount = targetCount;
+        nextGraphemeIdRef.current = nextId;
+        displayedNodesRef.current = currentNodes;
+        setDisplayedNodes(currentNodes);
+      }
+
+      if (appendedCount < totalAdded) {
+        revealRafRef.current = requestAnimationFrame(tick);
+      } else {
+        revealRafRef.current = null;
+      }
+    };
+
+    revealRafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (revealRafRef.current !== null) {
+        cancelAnimationFrame(revealRafRef.current);
+        revealRafRef.current = null;
+      }
+    };
+  }, [
+    streamText,
+    working,
+    liveNotice,
+    reducedMotion,
+    showPreviewBubble,
+    isFixedStage,
+    hasText,
+  ]);
+
+  const renderProbeText = () => (
     <p>
       {loadingNotice && (
         <span className="sloading">{t("overlay.loadingModel")}</span>
@@ -624,28 +885,60 @@ const PreviewOverlay: React.FC = () => {
     </p>
   );
 
+  const renderLiveText = () => (
+    <p>
+      {loadingNotice && (
+        <span className="sloading">{t("overlay.loadingModel")}</span>
+      )}
+      {noticeText && <span className="ndetail">{noticeText}</span>}
+      {displayedNodes.map((node) => (
+        <span
+          key={node.id}
+          className={`g-char ${node.isCommitted ? "committed" : "tentative"}${
+            node.animate && !reducedMotion ? " emerge-ink" : ""
+          }`}
+        >
+          {node.char}
+        </span>
+      ))}
+      {!working &&
+        !loadingNotice &&
+        !liveNotice &&
+        displayedNodes.length > 0 && <span className="scaret" />}
+    </p>
+  );
+
   useEffect(() => {
     const cap = capRef.current;
     if (!cap || typeof ResizeObserver === "undefined") return;
-    const syncScroll = () => {
-      setOverflowing(cap.scrollHeight > cap.clientHeight + 1);
-      cap.scrollTop = cap.scrollHeight;
-    };
-    const observer = new ResizeObserver(syncScroll);
+    const observer = new ResizeObserver(() => {
+      kickSmoothScroll();
+    });
     observer.observe(cap);
     return () => observer.disconnect();
-  }, [showPreviewBubble]);
+  }, [kickSmoothScroll, showPreviewBubble]);
 
   useLayoutEffect(() => {
-    const cap = capRef.current;
-    if (cap) {
-      setOverflowing(cap.scrollHeight > cap.clientHeight + 1);
-      cap.scrollTop = cap.scrollHeight;
-    }
+    kickSmoothScroll();
 
     if (!showPreviewBubble) {
       const prev = lastLayoutRef.current;
-      if (prev.visible) {
+      clearTimeout(exitTimerRef.current);
+      if (isFixedStage) {
+        // Allow the 140ms CSS fade-out to complete before hiding the OS stage
+        // and clearing retained text nodes.
+        exitTimerRef.current = setTimeout(() => {
+          if (lastLayoutRef.current.visible) {
+            const next = { visible: false, width: 0, height: 0 };
+            lastLayoutRef.current = next;
+            void emit("overlay-preview-layout", next);
+          }
+          setNotice(null);
+          setStreamText({ committed: "", tentative: "" });
+          clearSmoothState();
+          setBubbleSize({ width: PREVIEW_MIN_W, height: PREVIEW_MIN_H });
+        }, PREVIEW_EXIT_FADE_MS);
+      } else if (prev.visible) {
         const next = { visible: false, width: 0, height: 0 };
         lastLayoutRef.current = next;
         void emit("overlay-preview-layout", next);
@@ -653,6 +946,7 @@ const PreviewOverlay: React.FC = () => {
       return;
     }
 
+    clearTimeout(exitTimerRef.current);
     const probe = probeRef.current;
     if (!probe) return;
     const rect = probe.getBoundingClientRect();
@@ -664,6 +958,10 @@ const PreviewOverlay: React.FC = () => {
       PREVIEW_MAX_H,
       Math.max(PREVIEW_MIN_H, Math.ceil(rect.height)),
     );
+    setBubbleSize((cur) =>
+      cur.width === width && cur.height === height ? cur : { width, height },
+    );
+
     const prev = lastLayoutRef.current;
     if (!prev.visible || prev.width !== width || prev.height !== height) {
       const next = { visible: true, width, height };
@@ -673,11 +971,28 @@ const PreviewOverlay: React.FC = () => {
   }, [
     showPreviewBubble,
     streamText,
+    displayedNodes,
     modelLoadSlow,
     noticeText,
     working,
     liveNotice,
+    isFixedStage,
+    clearSmoothState,
+    kickSmoothScroll,
   ]);
+
+  const fixedSurfaceStyle = isFixedStage
+    ? ({
+        width: `${bubbleSize.width}px`,
+        height: `${bubbleSize.height}px`,
+      } as React.CSSProperties)
+    : undefined;
+
+  const fixedCapStyle = isFixedStage
+    ? ({
+        width: `${bubbleSize.width}px`,
+      } as React.CSSProperties)
+    : undefined;
 
   return (
     <div
@@ -691,17 +1006,21 @@ const PreviewOverlay: React.FC = () => {
           className="stext-cap spreview-probe"
           aria-hidden="true"
         >
-          {renderPreviewText()}
+          {renderProbeText()}
         </div>
       )}
-      {showPreviewBubble && (
-        <div className={`spreview-surface ${liveNotice ? "cnotice" : ""}`}>
+      {(isFixedStage || showPreviewBubble) && (
+        <div
+          className={`spreview-surface ${showPreviewBubble ? "visible" : ""} ${liveNotice ? "cnotice" : ""}`}
+          style={fixedSurfaceStyle}
+        >
           <div
             dir={direction}
             className={`stext-cap ${overflowing ? "overflowing" : ""}`}
+            style={fixedCapStyle}
             ref={capRef}
           >
-            {renderPreviewText()}
+            {renderLiveText()}
           </div>
         </div>
       )}

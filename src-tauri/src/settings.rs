@@ -828,8 +828,9 @@ fn default_selected_language() -> String {
 
 fn default_overlay_position() -> OverlayPosition {
     // Position only matters when the overlay is shown; whether it shows at all is
-    // `overlay_style` (Linux defaults that to None). So a single default suffices.
-    OverlayPosition::Bottom
+    // `overlay_style` (Linux defaults that to None). Default to Top so the capsule
+    // and downward-expanding live preview sit cleanly near the top edge.
+    OverlayPosition::Top
 }
 
 fn default_overlay_style() -> OverlayStyle {
