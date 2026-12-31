@@ -34,17 +34,17 @@ export const Switch: React.FC<SwitchProps> = ({
       />
       <span
         aria-hidden="true"
-        className={`relative inline-flex h-[22px] w-[42px] shrink-0 items-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] peer-focus-visible:ring-2 peer-focus-visible:ring-logo-primary/50 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background ${
+        className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] peer-focus-visible:ring-2 peer-focus-visible:ring-logo-primary/50 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background ${
           checked
             ? "bg-[#c94a38]"
             : "bg-[#222222] ring-1 ring-inset ring-white/[0.08] group-hover/switch:bg-[#2a2a2a]"
         }`}
       >
         <span
-          className={`pointer-events-none block h-4 w-4 rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          className={`pointer-events-none block h-[14px] w-[14px] rounded-full transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
             checked
-              ? "translate-x-[23px] rtl:-translate-x-[23px] bg-[#f5f5f3]"
-              : "translate-x-[3px] rtl:-translate-x-[3px] bg-[#858585] group-hover/switch:bg-[#9e9e9e]"
+              ? "translate-x-[16px] rtl:-translate-x-[16px] bg-[#f5f5f3]"
+              : "translate-x-[2px] rtl:-translate-x-[2px] bg-[#858585] group-hover/switch:bg-[#9e9e9e]"
           }`}
         />
       </span>
