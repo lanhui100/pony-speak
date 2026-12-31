@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -5,9 +6,9 @@ use handy_recorder::{AudioChunk, Sink};
 
 use crate::audio_toolkit::{
     audio::{
-        compute_p75_rms, AudioVisualiser, CaptureRmsStats, HighPassFilter2ndOrder,
-        NearFieldGateConfig, RealtimeDenoiser, SpectralNearFieldSuppressor,
-        DEFAULT_NEAR_FIELD_BASELINE_RMS, MAX_RMS_STAT_FRAMES,
+        compute_p75_rms, AudioVisualiser, CaptureRmsStats, DenoiserBackend, HighPassFilter2ndOrder,
+        NearFieldGateConfig, SpeechDenoiserPipeline, DEFAULT_NEAR_FIELD_BASELINE_RMS,
+        MAX_RMS_STAT_FRAMES,
     },
     constants,
     vad::{VadFrame, VoiceActivityDetector},
@@ -201,14 +202,12 @@ pub struct CapturedAudio {
 
 /// One recording's consumer of 16 kHz mono audio from the recorder crate. Runs on
 /// the recorder's delivery thread, never the real-time audio thread, so it
-/// can run RNNoise denoising and VAD inline. Chunks are one VAD frame long.
+/// can run speech denoising and VAD inline. Chunks are one VAD frame long.
 pub struct CaptureSink {
     vad: CaptureVad,
     policy: VadPolicy,
-    denoiser: Option<RealtimeDenoiser>,
+    denoiser: SpeechDenoiserPipeline,
     denoised_buf: Vec<f32>,
-    vad_pending: Vec<f32>,
-    vad_frame_buf: Vec<f32>,
     auto_send_hooks: Option<AutoSendHooks>,
     auto_send_tracker: AutoSendTracker,
     /// Voiced samples above `AUTO_SEND_SPEECH_RMS_FLOOR` withheld during
@@ -223,12 +222,12 @@ pub struct CaptureSink {
     samples: Vec<f32>,
     heard_sound: bool,
     speech_frame_rms: Vec<f32>,
+    raw_speech_frame_rms: Vec<f32>,
     max_speech_rms: f32,
     near_field_baseline_rms: f32,
+    near_field_auto_regime: bool,
     rms_hpf: HighPassFilter2ndOrder,
     post_l4_rms_hpf: HighPassFilter2ndOrder,
-    spectral_suppressor: Option<SpectralNearFieldSuppressor>,
-    spectral_buf: Vec<f32>,
     was_in_speech: bool,
 }
 
@@ -241,9 +240,43 @@ impl CaptureSink {
     /// hangover tail, so no state carries over from the previous recording.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        mut vad: CaptureVad,
+        vad: CaptureVad,
         policy: VadPolicy,
         noise_suppression: bool,
+        near_field_config: Option<NearFieldGateConfig>,
+        auto_send_hooks: Option<AutoSendHooks>,
+        on_levels: LevelCallback,
+        on_audio: AudioFrameCallback,
+        ready: mpsc::Sender<()>,
+    ) -> Self {
+        let backend = if noise_suppression {
+            DenoiserBackend::Auto
+        } else if near_field_config.is_some() && policy != VadPolicy::Disabled {
+            DenoiserBackend::SpectralL4
+        } else {
+            DenoiserBackend::None
+        };
+        Self::with_denoiser_backend(
+            vad,
+            policy,
+            backend,
+            None,
+            near_field_config,
+            auto_send_hooks,
+            on_levels,
+            on_audio,
+            ready,
+        )
+    }
+
+    /// Construct a capture sink with an explicit [`DenoiserBackend`] and optional
+    /// local GTCRN ONNX model path.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_denoiser_backend(
+        mut vad: CaptureVad,
+        policy: VadPolicy,
+        denoiser_backend: DenoiserBackend,
+        gtcrn_model_path: Option<&Path>,
         near_field_config: Option<NearFieldGateConfig>,
         auto_send_hooks: Option<AutoSendHooks>,
         on_levels: LevelCallback,
@@ -266,13 +299,30 @@ impl CaptureSink {
             }
             None => AutoSendTracker::new(),
         };
+        let prefill_frames = (450usize * constants::WHISPER_SAMPLE_RATE as usize)
+            .div_ceil(1000 * frame_samples.max(1))
+            + 2;
+        let buf_capacity = frame_samples * prefill_frames;
+        let near_field_auto_regime = near_field_config.is_some_and(|cfg| {
+            cfg.sensitivity == crate::audio_toolkit::audio::NearFieldSensitivity::Auto
+        });
+        let denoiser = SpeechDenoiserPipeline::new(
+            denoiser_backend,
+            near_field_config,
+            policy != VadPolicy::Disabled,
+            gtcrn_model_path,
+            buf_capacity,
+        );
+        let denoised_buf = if denoiser.is_active() {
+            Vec::with_capacity(buf_capacity)
+        } else {
+            Vec::new()
+        };
         Self {
             vad,
             policy,
-            denoiser: noise_suppression.then(RealtimeDenoiser::new),
-            denoised_buf: Vec::with_capacity(frame_samples),
-            vad_pending: Vec::with_capacity(frame_samples * 2),
-            vad_frame_buf: vec![0.0; frame_samples],
+            denoiser,
+            denoised_buf,
             auto_send_hooks,
             auto_send_tracker,
             pending_onset_speech_samples: 0,
@@ -289,31 +339,12 @@ impl CaptureSink {
             samples: Vec::new(),
             heard_sound: false,
             speech_frame_rms: Vec::new(),
+            raw_speech_frame_rms: Vec::new(),
             max_speech_rms: 0.0,
             near_field_baseline_rms,
+            near_field_auto_regime,
             rms_hpf: HighPassFilter2ndOrder::speech_default(),
             post_l4_rms_hpf: HighPassFilter2ndOrder::speech_default(),
-            // L4 runs only when RNNoise is off: when RNNoise is on, its
-            // denoiser path feeds `drain_complete_vad_frames` and owns noise
-            // suppression, so running both would double-process the signal.
-            spectral_suppressor: (!noise_suppression && policy != VadPolicy::Disabled)
-                .then_some(near_field_config)
-                .flatten()
-                .map(|cfg| SpectralNearFieldSuppressor::new(cfg.sensitivity)),
-            // Pre-size for SmoothedVad's 450 ms prefill plus the current onset
-            // burst (17 frames for Silero 512, 31 frames for Earshot 256) so the
-            // first speech rise never reallocates on the audio delivery thread.
-            spectral_buf: if !noise_suppression
-                && policy != VadPolicy::Disabled
-                && near_field_config.is_some()
-            {
-                let prefill_frames = (450usize * constants::WHISPER_SAMPLE_RATE as usize)
-                    .div_ceil(1000 * frame_samples.max(1))
-                    + 2;
-                Vec::with_capacity(frame_samples * prefill_frames)
-            } else {
-                Vec::new()
-            },
             was_in_speech: false,
         }
     }
@@ -326,45 +357,12 @@ impl CaptureSink {
     /// Hands back the recording and the detector. Logs what VAD still held
     /// back when the recording stopped.
     pub fn finish(mut self) -> CapturedAudio {
-        // Flush any <10ms denoiser tail and remaining VAD-aligned buffer.
-        if let Some(denoiser) = self.denoiser.as_mut() {
+        // Flush any buffered denoiser / L4 OLA tail from the speech path.
+        if self.denoiser.is_active() {
             self.denoised_buf.clear();
-            denoiser.flush(&mut self.denoised_buf);
+            self.denoiser.flush(&mut self.denoised_buf);
             if !self.denoised_buf.is_empty() {
-                if self.policy == VadPolicy::Disabled {
-                    Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
-                } else {
-                    self.vad_pending.extend_from_slice(&self.denoised_buf);
-                }
-            }
-            if self.policy != VadPolicy::Disabled && !self.vad_pending.is_empty() {
-                self.drain_complete_vad_frames();
-                if !self.vad_pending.is_empty() {
-                    let frame_samples = self.vad.frame_samples();
-                    let valid = self.vad_pending.len().min(frame_samples);
-                    self.vad_frame_buf.fill(0.0);
-                    self.vad_frame_buf[..valid].copy_from_slice(&self.vad_pending[..valid]);
-                    self.vad_pending.clear();
-                    match self
-                        .vad
-                        .detector
-                        .push_frame(&self.vad_frame_buf)
-                        .unwrap_or(VadFrame::Speech(&self.vad_frame_buf))
-                    {
-                        VadFrame::Speech(frame) => {
-                            Self::emit(&mut self.samples, &self.on_audio, frame)
-                        }
-                        VadFrame::Noise => {}
-                    }
-                }
-            }
-        }
-
-        if let Some(sup) = self.spectral_suppressor.as_mut() {
-            self.spectral_buf.clear();
-            sup.flush(&mut self.spectral_buf);
-            if !self.spectral_buf.is_empty() {
-                Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
+                Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
             }
         }
 
@@ -389,13 +387,21 @@ impl CaptureSink {
         } else {
             crate::audio_toolkit::audio::NearFieldGateTelemetry::default()
         };
+        let speech_p75_rms = compute_p75_rms(&self.speech_frame_rms);
+        let raw_speech_p75_rms = compute_p75_rms(&self.raw_speech_frame_rms).or(speech_p75_rms);
         let rms_stats = CaptureRmsStats {
-            speech_p75_rms: compute_p75_rms(&self.speech_frame_rms),
+            speech_p75_rms,
+            raw_speech_p75_rms,
             max_frame_rms: self.max_speech_rms,
             active_speech_frames: self.speech_frame_rms.len(),
             baseline_rms: self.near_field_baseline_rms,
             rejected_voiced_frames: nf_telemetry.rejected_voiced_frames,
             mean_acoustic_penalty_db: nf_telemetry.mean_acoustic_penalty_db,
+            ambient_noise_floor_rms: nf_telemetry.ambient_noise_floor_rms,
+            ambient_regime: nf_telemetry.ambient_regime,
+            hold_capped_count: nf_telemetry.hold_capped_count,
+            prefill_trimmed_samples: nf_telemetry.prefill_trimmed_samples,
+            denoiser: self.denoiser.telemetry(),
         };
         CapturedAudio {
             samples: self.samples,
@@ -432,41 +438,9 @@ impl CaptureSink {
         }
     }
 
-    fn drain_complete_vad_frames(&mut self) {
-        let frame_samples = self.vad.frame_samples();
-        while self.vad_pending.len() >= frame_samples {
-            self.vad_frame_buf
-                .copy_from_slice(&self.vad_pending[..frame_samples]);
-            self.vad_pending.drain(..frame_samples);
-            let rms = self.rms_hpf.frame_rms(&self.vad_frame_buf);
-            let (vad_is_speech, onset_credit) = match self
-                .vad
-                .detector
-                .push_frame(&self.vad_frame_buf)
-                .unwrap_or(VadFrame::Speech(&self.vad_frame_buf))
-            {
-                VadFrame::Speech(frame) => {
-                    Self::emit(&mut self.samples, &self.on_audio, frame);
-                    (true, std::mem::take(&mut self.pending_onset_speech_samples))
-                }
-                VadFrame::Noise => {
-                    if self.vad.detector.is_in_onset() {
-                        if rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
-                            self.pending_onset_speech_samples = self
-                                .pending_onset_speech_samples
-                                .saturating_add(frame_samples);
-                        }
-                    } else {
-                        self.pending_onset_speech_samples = 0;
-                    }
-                    (false, 0)
-                }
-            };
-            let is_active = vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR;
-            if is_active {
-                self.record_speech_rms(rms);
-            }
-            self.update_auto_send(is_active, frame_samples, onset_credit);
+    fn record_raw_speech_rms(&mut self, rms: f32) {
+        if rms.is_finite() && rms > 0.0 && self.raw_speech_frame_rms.len() < MAX_RMS_STAT_FRAMES {
+            self.raw_speech_frame_rms.push(rms);
         }
     }
 
@@ -499,27 +473,38 @@ impl Sink for CaptureSink {
         // Mono by construction: the recorder mixes down or picks one channel.
         let real = &chunk.samples[..chunk.valid_frames];
 
-        if let Some(denoiser) = self.denoiser.as_mut() {
-            self.denoised_buf.clear();
-            denoiser.process(real, &mut self.denoised_buf);
-            if self.denoised_buf.is_empty() {
-                return;
-            }
-            if let Some(levels) = self.visualizer.feed(&self.denoised_buf) {
-                (self.on_levels)(levels);
-            }
-            if self.policy == VadPolicy::Disabled {
-                let rms = self.rms_hpf.frame_rms(&self.denoised_buf);
+        if self.policy == VadPolicy::Disabled {
+            let raw_rms = self.rms_hpf.frame_rms(real);
+            if self.denoiser.is_active() {
+                self.denoised_buf.clear();
+                self.denoiser.process_speech(real, &mut self.denoised_buf);
+                if self.denoised_buf.is_empty() {
+                    return;
+                }
+                if let Some(levels) = self.visualizer.feed(&self.denoised_buf) {
+                    (self.on_levels)(levels);
+                }
+                let out_rms = self.post_l4_rms_hpf.frame_rms(&self.denoised_buf);
                 let len = self.denoised_buf.len();
-                if rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
-                    self.record_speech_rms(rms);
+                if raw_rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
+                    self.record_raw_speech_rms(raw_rms);
+                }
+                if out_rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
+                    self.record_speech_rms(out_rms);
                 }
                 Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
-                self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, len, 0);
+                self.update_auto_send(out_rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, len, 0);
                 return;
             }
-            self.vad_pending.extend_from_slice(&self.denoised_buf);
-            self.drain_complete_vad_frames();
+            if let Some(levels) = self.visualizer.feed(real) {
+                (self.on_levels)(levels);
+            }
+            if raw_rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
+                self.record_raw_speech_rms(raw_rms);
+                self.record_speech_rms(raw_rms);
+            }
+            Self::emit(&mut self.samples, &self.on_audio, real);
+            self.update_auto_send(raw_rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, real.len(), 0);
             return;
         }
 
@@ -527,18 +512,11 @@ impl Sink for CaptureSink {
             (self.on_levels)(levels);
         }
 
-        if self.policy == VadPolicy::Disabled {
-            let rms = self.rms_hpf.frame_rms(real);
-            if rms >= AUTO_SEND_NO_VAD_RMS_FLOOR {
-                self.record_speech_rms(rms);
-            }
-            Self::emit(&mut self.samples, &self.on_audio, real);
-            self.update_auto_send(rms >= AUTO_SEND_NO_VAD_RMS_FLOOR, real.len(), 0);
-            return;
-        }
-
-        // The detector needs whole frames, so the final chunk goes in with its
-        // zero padding; at most one frame of silence reaches the recording.
+        // Dual-Path Decoupling:
+        // Control Path ALWAYS inspects raw PCM so NearFieldGate, ambient noise
+        // floor tracking, and L2 acoustic cues are never distorted by denoising.
+        // Speech Path runs primary denoiser + L4 spectral near-field cascade only
+        // on accepted speech frames while keeping noise estimators warm on non-speech.
         let rms = self.rms_hpf.frame_rms(real);
         let mut emitted_speech_rms = rms;
         let (vad_is_speech, onset_credit) = match self
@@ -548,19 +526,20 @@ impl Sink for CaptureSink {
             .unwrap_or(VadFrame::Speech(chunk.samples))
         {
             VadFrame::Speech(frame) => {
+                let entering_speech = !self.was_in_speech;
                 self.was_in_speech = true;
-                if let Some(sup) = self.spectral_suppressor.as_mut() {
-                    self.spectral_buf.clear();
-                    sup.process_speech(frame, &mut self.spectral_buf);
-                    if !self.spectral_buf.is_empty() {
-                        Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
-                        // Measure speech RMS on the post-L4 emitted signal using a
-                        // continuous HPF so CaptureRmsStats, learned baseline_rms,
-                        // and downstream CaptureRmsStats::from_pcm share one scale.
-                        let tail_start = self.spectral_buf.len().saturating_sub(real.len());
+                if self.denoiser.is_active() {
+                    if entering_speech {
+                        self.denoiser.reset_noise_pending();
+                    }
+                    self.denoised_buf.clear();
+                    self.denoiser.process_speech(frame, &mut self.denoised_buf);
+                    if !self.denoised_buf.is_empty() {
+                        Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
+                        let tail_start = self.denoised_buf.len().saturating_sub(real.len());
                         emitted_speech_rms = self
                             .post_l4_rms_hpf
-                            .frame_rms(&self.spectral_buf[tail_start..]);
+                            .frame_rms(&self.denoised_buf[tail_start..]);
                     }
                 } else {
                     Self::emit(&mut self.samples, &self.on_audio, frame);
@@ -577,28 +556,38 @@ impl Sink for CaptureSink {
                 } else {
                     self.pending_onset_speech_samples = 0;
                 }
-                if let Some(sup) = self.spectral_suppressor.as_mut() {
-                    // On Speech -> Noise transition, flush the utterance OLA tail so
-                    // the next utterance starts with clean overlap-add & SNR state.
+                if self.denoiser.is_active() {
                     if self.was_in_speech {
-                        self.spectral_buf.clear();
-                        sup.flush(&mut self.spectral_buf);
-                        if !self.spectral_buf.is_empty() {
-                            Self::emit(&mut self.samples, &self.on_audio, &self.spectral_buf);
+                        self.denoised_buf.clear();
+                        self.denoiser.flush(&mut self.denoised_buf);
+                        if !self.denoised_buf.is_empty() {
+                            Self::emit(&mut self.samples, &self.on_audio, &self.denoised_buf);
                         }
                         self.post_l4_rms_hpf.reset();
                     }
-                    // Never feed withheld near-field speech onset frames into noise PSD.
+                    // Never feed withheld near-field speech onset frames into noise estimators.
                     if !in_onset {
-                        sup.observe_noise(real);
+                        self.denoiser.observe_noise(real);
                     }
                 }
                 self.was_in_speech = false;
                 (false, 0)
             }
         };
-        if vad_is_speech && emitted_speech_rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
-            self.record_speech_rms(emitted_speech_rms);
+        // Sync L4 attenuation floor with the latest AmbientRegime right after
+        // `push_frame` updates the noise floor (takes effect on the next speech frame).
+        if self.near_field_auto_regime {
+            if let Some(tel) = self.vad.detector.near_field_telemetry() {
+                self.denoiser.set_gain_floor_for_regime(tel.ambient_regime);
+            }
+        }
+        if vad_is_speech {
+            if rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+                self.record_raw_speech_rms(rms);
+            }
+            if emitted_speech_rms >= AUTO_SEND_SPEECH_RMS_FLOOR {
+                self.record_speech_rms(emitted_speech_rms);
+            }
         }
         let is_active = vad_is_speech && rms >= AUTO_SEND_SPEECH_RMS_FLOOR;
         self.update_auto_send(is_active, real.len(), onset_credit);

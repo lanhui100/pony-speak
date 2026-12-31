@@ -694,3 +694,117 @@ fn capture_sink_credits_withheld_onset_frames_toward_auto_send() {
         "auto-send should fire once withheld onset frames are credited"
     );
 }
+
+#[test]
+fn dual_path_decoupling_keeps_raw_ambient_floor_for_near_field_gate_when_denoiser_enabled() {
+    use crate::audio_toolkit::audio::{AmbientRegime, NearFieldGateConfig, NearFieldSensitivity};
+    use crate::audio_toolkit::vad::SmoothedVad;
+
+    const LARGE_FRAME: usize = 512;
+    let inner = ScriptedVad {
+        frame_samples: LARGE_FRAME,
+        ..Default::default()
+    };
+    let smoothed = SmoothedVad::new(Box::new(inner), 15, 2, 2);
+    let vad = CaptureVad::new(Box::new(smoothed), 2, 4);
+    let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Auto, 0.08, LARGE_FRAME);
+    let (tx, _rx) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        vad,
+        VadPolicy::Offline,
+        true, // RNNoise enabled!
+        Some(cfg),
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx,
+    );
+
+    // 1. Feed sustained noisy ambient (~0.025 RMS) marked Noise (first sample = 0.0)
+    let mut seed = 0x55AA_1234u32;
+    let mut noise_frame = |amp: f32, first_val: f32| -> Vec<f32> {
+        let mut v: Vec<f32> = (0..LARGE_FRAME)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (((seed >> 8) as f32 / ((1u32 << 24) as f32)) * 2.0 - 1.0) * amp
+            })
+            .collect();
+        v[0] = first_val;
+        v
+    };
+    for _ in 0..140 {
+        let nf = noise_frame(0.045, 0.0);
+        sink.process_chunk(chunk(&nf, LARGE_FRAME));
+    }
+
+    // 2. Feed 12 near-field speech frames (300 Hz tone @ ~0.12 RMS)
+    for f in 0..12 {
+        let mut frame = noise_frame(0.015, 0.12);
+        for (i, slot) in frame.iter_mut().enumerate() {
+            let t = (f * LARGE_FRAME + i) as f32 / 16_000.0;
+            *slot += 0.17 * (2.0 * std::f32::consts::PI * 300.0 * t).sin();
+        }
+        frame[0] = 0.12;
+        sink.process_chunk(chunk(&frame, LARGE_FRAME));
+    }
+
+    let captured = sink.finish();
+    // Because NearFieldGate saw RAW PCM (not RNNoise-collapsed silence), it must
+    // classify the environment as Noisy and trim excess prefill frames!
+    assert_eq!(captured.rms_stats.ambient_regime, AmbientRegime::Noisy);
+    assert!(captured.rms_stats.ambient_noise_floor_rms >= 0.018);
+    assert!(captured.rms_stats.prefill_trimmed_samples > 0);
+    assert!(!captured.samples.is_empty());
+    assert!(captured.samples.iter().all(|s| s.is_finite()));
+}
+
+#[test]
+fn denoiser_dual_path_preserves_exact_sample_count_across_multiple_speech_noise_segments() {
+    const LARGE_FRAME: usize = 512;
+    let vad = ScriptedVad {
+        frame_samples: LARGE_FRAME,
+        ..Default::default()
+    };
+    let (tx, _rx) = mpsc::channel();
+    let mut sink = CaptureSink::new(
+        CaptureVad::new(Box::new(vad), 2, 4),
+        VadPolicy::Offline,
+        true,
+        None,
+        None,
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        tx,
+    );
+
+    let noise = vec![0.0_f32; LARGE_FRAME];
+    let speech: Vec<f32> = (0..LARGE_FRAME)
+        .map(|i| {
+            let t = i as f32 / 16_000.0;
+            0.15 * (2.0 * std::f32::consts::PI * 320.0 * t).sin() + 0.01
+        })
+        .collect();
+
+    // Noise (3) -> Speech (4) -> Noise (5) -> Speech (3) -> Noise (2)
+    for _ in 0..3 {
+        sink.process_chunk(chunk(&noise, LARGE_FRAME));
+    }
+    for _ in 0..4 {
+        sink.process_chunk(chunk(&speech, LARGE_FRAME));
+    }
+    for _ in 0..5 {
+        sink.process_chunk(chunk(&noise, LARGE_FRAME));
+    }
+    for _ in 0..3 {
+        sink.process_chunk(chunk(&speech, LARGE_FRAME));
+    }
+    for _ in 0..2 {
+        sink.process_chunk(chunk(&noise, LARGE_FRAME));
+    }
+
+    let captured = sink.finish();
+    // 4 + 3 = 7 speech frames exactly (512 is not a multiple of 160, verifying
+    // observe_noise never leaks into pending_16k and flush drains exact remainders).
+    assert_eq!(captured.samples.len(), 7 * LARGE_FRAME);
+    assert!(captured.samples.iter().all(|s| s.is_finite()));
+}

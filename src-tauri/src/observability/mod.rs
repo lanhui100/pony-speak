@@ -10,10 +10,11 @@ pub mod span;
 pub use config::{resolve_config, OtelConfig};
 pub use provider::{init, is_enabled, set_enabled, set_runtime_handle, shutdown};
 pub use span::{
-    compute_polish_outcome_metrics, gen_ai_system_for_provider, ContextMetrics, DecisionSpan,
-    DictationTrace, LlmChatSpan, LlmUsage, NearFieldMetrics, PasteCommitSpan, PolishOutcomeMetrics,
-    PreviewMetrics, PreviewSpan, TranscriptionMetadata, TranscriptionSpan, TriggerMode,
-    TurnDetectMetrics, TurnDetectSpan, VoiceprintMetrics, VoiceprintSpan,
+    compute_polish_outcome_metrics, gen_ai_system_for_provider, AudioPipelineMetrics,
+    ContextMetrics, DecisionSpan, DictationTrace, LlmChatSpan, LlmUsage, NearFieldMetrics,
+    PasteCommitSpan, PolishOutcomeMetrics, PreviewMetrics, PreviewSpan, TranscriptionMetadata,
+    TranscriptionSpan, TriggerMode, TurnDetectMetrics, TurnDetectSpan, VoiceprintMetrics,
+    VoiceprintSpan,
 };
 
 #[cfg(test)]
@@ -209,6 +210,22 @@ mod tests {
             acoustic_penalty_db: 1.2,
             rejection_reason: Some("severe_far_field_energy"),
         });
+        trace.record_audio_pipeline(&AudioPipelineMetrics {
+            noise_suppression_enabled: true,
+            denoiser_requested: "auto",
+            denoiser_backend: "rnnoise",
+            spectral_suppressor_active: true,
+            near_field_mode: "auto",
+            vad_enabled: true,
+            vad_backend: "silero",
+            voiceprint_enabled: false,
+            ambient_regime: "noisy",
+            ambient_noise_floor_dbfs: -32.4,
+            noise_attenuation_db: Some(12.8),
+            denoiser_ms: 9,
+            hold_capped_count: 1,
+            prefill_trimmed_ms: 320,
+        });
         trace.record_outcome("typed", true, false);
         trace.finish();
 
@@ -277,6 +294,27 @@ mod tests {
             text_lossy.contains("pony.llm.screenshot_sent"),
             "missing pony.llm.screenshot_sent"
         );
+        for key in [
+            "pony.audio.noise_suppression_enabled",
+            "pony.audio.denoiser_requested",
+            "pony.audio.denoiser_backend",
+            "pony.audio.spectral_suppressor_active",
+            "pony.audio.near_field_mode",
+            "pony.audio.vad_enabled",
+            "pony.audio.vad_backend",
+            "pony.audio.voiceprint_enabled",
+            "pony.audio.ambient_regime",
+            "pony.audio.ambient_noise_floor_dbfs",
+            "pony.audio.noise_attenuation_db",
+            "pony.audio.denoiser_ms",
+            "pony.audio.hold_capped_count",
+            "pony.audio.prefill_trimmed_ms",
+        ] {
+            assert!(
+                text_lossy.contains(key),
+                "missing {key} in exported OTLP payload"
+            );
+        }
         assert!(
             text_lossy.contains("pony.llm.vision_fallback"),
             "missing pony.llm.vision_fallback"

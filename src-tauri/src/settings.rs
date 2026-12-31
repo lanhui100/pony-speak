@@ -1,5 +1,6 @@
 pub use crate::audio_toolkit::audio::{
-    update_baseline_ema, NearFieldSensitivity, DEFAULT_NEAR_FIELD_BASELINE_RMS,
+    update_baseline_ema, update_baseline_ema_snr_guarded, NearFieldSensitivity,
+    DEFAULT_NEAR_FIELD_BASELINE_RMS,
 };
 use crate::utils;
 pub use crate::voiceprint::{VoiceprintScope, VoiceprintSensitivity};
@@ -649,9 +650,13 @@ pub struct AppSettings {
     /// the user toggle dictation via hotkey or click without stealing focus.
     #[serde(default)]
     pub hands_free_mode: bool,
-    /// Real-time RNNoise background noise suppression before VAD and ASR.
+    /// Real-time background noise suppression (backend-controlled; hidden from UI).
     #[serde(default = "default_noise_suppression_enabled")]
     pub noise_suppression_enabled: bool,
+    /// Backend denoiser selection (`auto`, `gtcrn`, `rnnoise`, `spectral_l4`, `none`).
+    /// Can be overridden at runtime via `PONY_AUDIO_DENOISER_BACKEND`.
+    #[serde(default)]
+    pub denoiser_backend: DenoiserBackend,
     /// Adaptive near-field energy gate before speech onset to reject distant voices.
     #[serde(default = "default_near_field_gate_enabled")]
     pub near_field_gate_enabled: bool,
@@ -695,6 +700,41 @@ pub struct AppSettings {
     /// Optional API key for the Decision 2 gateway.
     #[serde(default)]
     pub decision_api_key: Option<String>,
+}
+
+pub use crate::audio_toolkit::audio::DenoiserBackend;
+
+/// Resolve the effective denoiser backend, honoring `PONY_AUDIO_DENOISER_BACKEND`
+/// env override and `noise_suppression_enabled == false`.
+pub fn effective_denoiser_backend(settings: &AppSettings) -> DenoiserBackend {
+    if let Ok(raw) = std::env::var("PONY_AUDIO_DENOISER_BACKEND") {
+        if let Some(parsed) = DenoiserBackend::parse_override(&raw) {
+            return parsed;
+        }
+    }
+    if !settings.noise_suppression_enabled {
+        return if settings.near_field_gate_enabled {
+            DenoiserBackend::SpectralL4
+        } else {
+            DenoiserBackend::None
+        };
+    }
+    settings.denoiser_backend
+}
+
+/// Resolve the effective near-field sensitivity, honoring `PONY_AUDIO_NEAR_FIELD_MODE`
+/// env override (`auto`, `relaxed`, `balanced`, `strict`).
+pub fn effective_near_field_sensitivity(settings: &AppSettings) -> NearFieldSensitivity {
+    if let Ok(raw) = std::env::var("PONY_AUDIO_NEAR_FIELD_MODE") {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => return NearFieldSensitivity::Auto,
+            "relaxed" => return NearFieldSensitivity::Relaxed,
+            "balanced" => return NearFieldSensitivity::Balanced,
+            "strict" => return NearFieldSensitivity::Strict,
+            _ => {}
+        }
+    }
+    settings.near_field_gate_sensitivity
 }
 
 fn default_noise_suppression_enabled() -> bool {
@@ -748,10 +788,19 @@ pub fn update_near_field_baseline(
     app: &AppHandle,
     device_key_override: Option<&str>,
     observed_p75_rms: f32,
-) {
+) -> bool {
+    update_near_field_baseline_with_noise_floor(app, device_key_override, observed_p75_rms, None)
+}
+
+pub fn update_near_field_baseline_with_noise_floor(
+    app: &AppHandle,
+    device_key_override: Option<&str>,
+    observed_p75_rms: f32,
+    ambient_noise_floor_rms: Option<f32>,
+) -> bool {
     let mut settings = get_settings(app);
     if !settings.near_field_gate_enabled {
-        return;
+        return false;
     }
     let key = device_key_override
         .map(str::trim)
@@ -759,11 +808,14 @@ pub fn update_near_field_baseline(
         .map(str::to_string)
         .unwrap_or_else(|| near_field_device_key(settings.selected_microphone.as_deref()));
     let current = settings.near_field_rms_baselines.get(&key).copied();
-    let Some(updated) = update_baseline_ema(current, observed_p75_rms) else {
-        return;
+    let Some(updated) = (match ambient_noise_floor_rms {
+        Some(floor) => update_baseline_ema_snr_guarded(current, observed_p75_rms, floor),
+        None => update_baseline_ema(current, observed_p75_rms),
+    }) else {
+        return false;
     };
     if current.is_some_and(|prev| (prev - updated).abs() < 1e-4) {
-        return;
+        return false;
     }
     if settings.near_field_rms_baselines.len() >= 32
         && !settings.near_field_rms_baselines.contains_key(&key)
@@ -774,6 +826,7 @@ pub fn update_near_field_baseline(
     }
     settings.near_field_rms_baselines.insert(key, updated);
     write_settings(app, settings);
+    true
 }
 
 fn default_voiceprint_segment_filter() -> bool {
@@ -1440,6 +1493,7 @@ pub fn get_default_settings() -> AppSettings {
         overlay_style: default_overlay_style(),
         hands_free_mode: false,
         noise_suppression_enabled: default_noise_suppression_enabled(),
+        denoiser_backend: DenoiserBackend::default(),
         near_field_gate_enabled: default_near_field_gate_enabled(),
         near_field_gate_sensitivity: NearFieldSensitivity::default(),
         near_field_rms_baselines: HashMap::new(),
@@ -2967,5 +3021,51 @@ mod tests {
             .post_process_prompts
             .iter()
             .any(|p| p.id == DEFAULT_ZH_POLISH_PROMPT_ID));
+    }
+
+    #[test]
+    fn denoiser_backend_override_and_legacy_near_field_serde_backwards_compatible() {
+        assert_eq!(
+            DenoiserBackend::parse_override("gtcrn"),
+            Some(DenoiserBackend::Gtcrn)
+        );
+        assert_eq!(
+            DenoiserBackend::parse_override("  RNNOISE "),
+            Some(DenoiserBackend::Rnnoise)
+        );
+        assert_eq!(
+            DenoiserBackend::parse_override("l4"),
+            Some(DenoiserBackend::SpectralL4)
+        );
+        assert_eq!(
+            DenoiserBackend::parse_override("off"),
+            Some(DenoiserBackend::None)
+        );
+        assert_eq!(DenoiserBackend::parse_override("unknown"), None);
+
+        // Legacy settings JSON without denoiser_backend and with "balanced" sensitivity
+        let legacy_json =
+            r#"{"near_field_gate_sensitivity":"balanced","noise_suppression_enabled":true}"#;
+        let parsed: AppSettings =
+            serde_json::from_str(legacy_json).expect("legacy settings should deserialize");
+        assert_eq!(
+            parsed.near_field_gate_sensitivity,
+            NearFieldSensitivity::Balanced
+        );
+        assert_eq!(parsed.denoiser_backend, DenoiserBackend::Auto);
+        assert!(parsed.noise_suppression_enabled);
+
+        // When noise_suppression_enabled is false, preserve L4 if near_field_gate is enabled.
+        let mut s_off = AppSettings {
+            noise_suppression_enabled: false,
+            near_field_gate_enabled: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            effective_denoiser_backend(&s_off),
+            DenoiserBackend::SpectralL4
+        );
+        s_off.near_field_gate_enabled = false;
+        assert_eq!(effective_denoiser_backend(&s_off), DenoiserBackend::None);
     }
 }

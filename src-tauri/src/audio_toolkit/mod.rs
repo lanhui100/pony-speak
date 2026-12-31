@@ -10,9 +10,9 @@ pub mod vad;
 
 pub use audio::{
     decode_audio_file, evaluate_post_asr_near_field, list_output_devices, read_wav_samples,
-    save_wav_file, verify_wav_file, AutoSendHooks, CaptureRmsStats, CaptureSink, CaptureVad,
-    NearFieldGateConfig, NearFieldSensitivity, PostAsrNearFieldInput, PostAsrRejectionReason,
-    VadPolicy,
+    save_wav_file, verify_wav_file, ActiveDenoiserBackend, AutoSendHooks, CaptureRmsStats,
+    CaptureSink, CaptureVad, DenoiserBackend, DenoiserTelemetry, NearFieldGateConfig,
+    NearFieldSensitivity, PostAsrNearFieldInput, PostAsrRejectionReason, VadPolicy,
 };
 pub use lang_id::detect_output_language;
 pub use text::{

@@ -1449,7 +1449,7 @@ overlay_style?: OverlayStyle;
  * Hands-Free mode: shows a circular deactivated capsule when idle and lets
  * the user toggle dictation via hotkey or click without stealing focus.
  */
-hands_free_mode?: boolean; noise_suppression_enabled?: boolean; near_field_gate_enabled?: boolean; near_field_gate_sensitivity?: NearFieldSensitivity; near_field_rms_baselines?: Partial<{ [key in string]: number }>; voiceprint_enabled?: boolean; voiceprint_scope?: VoiceprintScope; voiceprint_sensitivity?: VoiceprintSensitivity; voiceprint_segment_filter?: boolean; auto_send_on_silence?: boolean; auto_send_pace?: AutoSendPace }
+hands_free_mode?: boolean; noise_suppression_enabled?: boolean; denoiser_backend?: DenoiserBackend; near_field_gate_enabled?: boolean; near_field_gate_sensitivity?: NearFieldSensitivity; near_field_rms_baselines?: Partial<{ [key in string]: number }>; voiceprint_enabled?: boolean; voiceprint_scope?: VoiceprintScope; voiceprint_sensitivity?: VoiceprintSensitivity; voiceprint_segment_filter?: boolean; auto_send_on_silence?: boolean; auto_send_pace?: AutoSendPace }
 export type AudioDevice = { index: string; name: string; is_default: boolean }
 export type EnrollmentQuality = { duration_ms: number; rms: number; clipping_ratio: number }
 export type VoiceprintDecisionKind = "accept" | "accept_locked_short" | "accept_borderline_ptt" | "accept_filtered" | "reject" | "skipped"
@@ -1457,7 +1457,8 @@ export type VoiceprintDownloadProgress = { downloaded: number; total: number; pe
 export type VoiceprintEnrollResult = { sample_count: number; recommended_samples: number; consistency: number; quality: EnrollmentQuality }
 export type VoiceprintScope = "hands_free_only" | "always"
 export type VoiceprintSensitivity = "relaxed" | "balanced" | "strict"
-export type NearFieldSensitivity = "relaxed" | "balanced" | "strict"
+export type DenoiserBackend = "auto" | "gtcrn" | "rnnoise" | "spectral_l4" | "none"
+export type NearFieldSensitivity = "auto" | "relaxed" | "balanced" | "strict"
 export type VoiceprintStatus = { model_downloaded: boolean; model_downloading: boolean; model_size_mb: number; profile_enrolled: boolean; sample_count: number; recommended_samples: number; updated_at: number | null }
 export type OcrModelStatus = { downloaded: boolean; downloading: boolean; size_mb: number; active_backend: string; recommended: boolean }
 export type VoiceprintTestResult = { score: number; decision: VoiceprintDecisionKind; high_threshold: number; low_threshold: number; audio_ms: number; infer_ms: number }

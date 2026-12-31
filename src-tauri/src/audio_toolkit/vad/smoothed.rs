@@ -1,5 +1,12 @@
 use super::{VadFrame, VadTailReport, VoiceActivityDetector};
-use crate::audio_toolkit::audio::{NearFieldGate, NearFieldGateConfig, NearFieldGateTelemetry};
+use crate::audio_toolkit::audio::{
+    AmbientRegime, NearFieldGate, NearFieldGateConfig, NearFieldGateTelemetry,
+};
+use crate::audio_toolkit::constants;
+
+/// Maximum non-voiced prefill lead-in (ms) kept before onset in Noisy regime
+/// so excess café/office background noise is not dumped into ASR.
+const NOISY_PREFILL_KEEP_MS: u64 = 128;
 use anyhow::Result;
 use std::collections::VecDeque;
 
@@ -22,6 +29,7 @@ pub struct SmoothedVad {
     hangover_counter: usize,
     onset_counter: usize,
     in_speech: bool,
+    prefill_trimmed_samples: usize,
 
     temp_out: Vec<f32>,
 }
@@ -43,6 +51,7 @@ impl SmoothedVad {
             hangover_counter: 0,
             onset_counter: 0,
             in_speech: false,
+            prefill_trimmed_samples: 0,
             temp_out: Vec::new(),
         }
     }
@@ -87,11 +96,36 @@ impl VoiceActivityDetector for SmoothedVad {
                     self.hangover_counter = self.hangover_frames;
                     self.onset_counter = 0; // Reset for next time
 
-                    // Collect prefill + current frame
+                    // Collect prefill + current frame. In Noisy regime, trim
+                    // excess leading unvoiced prefill beyond NOISY_PREFILL_KEEP_MS
+                    // so pure background noise before speech onset is not fed to ASR.
+                    let trim_unvoiced_keep = self
+                        .near_field_gate
+                        .as_ref()
+                        .filter(|g| g.ambient_regime() == AmbientRegime::Noisy)
+                        .map(|_| {
+                            let fs = self.inner_vad.frame_samples().max(1) as u64;
+                            let keep =
+                                (NOISY_PREFILL_KEEP_MS * constants::WHISPER_SAMPLE_RATE as u64)
+                                    .div_ceil(fs * 1000) as usize;
+                            keep.max(1) + self.onset_frames
+                        });
                     self.temp_out.clear();
+                    let unemitted_count = self.frame_buffer.iter().filter(|f| !f.emitted).count();
+                    let skip_leading = trim_unvoiced_keep
+                        .map(|keep| unemitted_count.saturating_sub(keep))
+                        .unwrap_or(0);
+                    let mut skipped = 0usize;
                     for buffered in self.frame_buffer.iter_mut().filter(|f| !f.emitted) {
-                        self.temp_out.extend(buffered.samples.iter());
                         buffered.emitted = true;
+                        if skipped < skip_leading && !buffered.voiced {
+                            self.prefill_trimmed_samples = self
+                                .prefill_trimmed_samples
+                                .saturating_add(buffered.samples.len());
+                            skipped += 1;
+                            continue;
+                        }
+                        self.temp_out.extend(buffered.samples.iter());
                     }
                     Ok(VadFrame::Speech(&self.temp_out))
                 } else {
@@ -140,7 +174,11 @@ impl VoiceActivityDetector for SmoothedVad {
     }
 
     fn near_field_telemetry(&self) -> Option<NearFieldGateTelemetry> {
-        self.near_field_gate.as_ref().map(NearFieldGate::telemetry)
+        self.near_field_gate.as_ref().map(|g| {
+            let mut t = g.telemetry();
+            t.prefill_trimmed_samples = self.prefill_trimmed_samples;
+            t
+        })
     }
 
     fn is_in_onset(&self) -> bool {
@@ -182,6 +220,7 @@ impl VoiceActivityDetector for SmoothedVad {
         self.hangover_counter = 0;
         self.onset_counter = 0;
         self.in_speech = false;
+        self.prefill_trimmed_samples = 0;
         self.temp_out.clear();
     }
 }

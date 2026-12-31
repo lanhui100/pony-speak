@@ -1193,7 +1193,24 @@ impl AudioRecordingManager {
 
             let (ready_tx, receiver) = mpsc::channel();
             let current_settings = get_settings(&self.app_handle);
-            let noise_suppression = current_settings.noise_suppression_enabled;
+            let denoiser_backend = crate::settings::effective_denoiser_backend(&current_settings);
+            let gtcrn_model_path = self
+                .app_handle
+                .path()
+                .resolve(
+                    "resources/models/gtcrn_simple.onnx",
+                    tauri::path::BaseDirectory::Resource,
+                )
+                .ok()
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    self.app_handle
+                        .path()
+                        .app_data_dir()
+                        .ok()
+                        .map(|d| d.join("models").join("gtcrn_simple.onnx"))
+                        .filter(|p| p.is_file())
+                });
             crate::hands_free::clear_semantic_turn_ended();
             crate::hands_free::begin_utterance_preview();
             let auto_send_enabled = crate::hands_free::is_active();
@@ -1230,15 +1247,16 @@ impl AudioRecordingManager {
                     vp_median_rms,
                 );
                 NearFieldGateConfig::new(
-                    current_settings.near_field_gate_sensitivity,
+                    crate::settings::effective_near_field_sensitivity(&current_settings),
                     baseline_rms,
                     vad.frame_samples(),
                 )
             });
-            let sink = CaptureSink::new(
+            let sink = CaptureSink::with_denoiser_backend(
                 vad,
                 vad_policy,
-                noise_suppression,
+                denoiser_backend,
+                gtcrn_model_path.as_deref(),
                 near_field_config,
                 auto_send_hooks,
                 Arc::clone(&self.on_levels),

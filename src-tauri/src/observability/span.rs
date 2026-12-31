@@ -102,6 +102,22 @@ pub const ATTR_NEAR_FIELD_REJECTED_FRAMES: &str = "pony.near_field.rejected_fram
 pub const ATTR_NEAR_FIELD_ACOUSTIC_PENALTY_DB: &str = "pony.near_field.acoustic_penalty_db";
 pub const ATTR_NEAR_FIELD_REJECTION_REASON: &str = "pony.near_field.rejection_reason";
 
+// Audio denoising & adaptive capture telemetry attributes (strictly outside `gen_ai.usage.*`).
+pub const ATTR_AUDIO_NOISE_SUPPRESSION_ENABLED: &str = "pony.audio.noise_suppression_enabled";
+pub const ATTR_AUDIO_DENOISER_REQUESTED: &str = "pony.audio.denoiser_requested";
+pub const ATTR_AUDIO_DENOISER_BACKEND: &str = "pony.audio.denoiser_backend";
+pub const ATTR_AUDIO_SPECTRAL_SUPPRESSOR_ACTIVE: &str = "pony.audio.spectral_suppressor_active";
+pub const ATTR_AUDIO_NEAR_FIELD_MODE: &str = "pony.audio.near_field_mode";
+pub const ATTR_AUDIO_VAD_ENABLED: &str = "pony.audio.vad_enabled";
+pub const ATTR_AUDIO_VAD_BACKEND: &str = "pony.audio.vad_backend";
+pub const ATTR_AUDIO_VOICEPRINT_ENABLED: &str = "pony.audio.voiceprint_enabled";
+pub const ATTR_AUDIO_AMBIENT_REGIME: &str = "pony.audio.ambient_regime";
+pub const ATTR_AUDIO_AMBIENT_NOISE_FLOOR_DBFS: &str = "pony.audio.ambient_noise_floor_dbfs";
+pub const ATTR_AUDIO_NOISE_ATTENUATION_DB: &str = "pony.audio.noise_attenuation_db";
+pub const ATTR_AUDIO_DENOISER_MS: &str = "pony.audio.denoiser_ms";
+pub const ATTR_AUDIO_HOLD_CAPPED_COUNT: &str = "pony.audio.hold_capped_count";
+pub const ATTR_AUDIO_PREFILL_TRIMMED_MS: &str = "pony.audio.prefill_trimmed_ms";
+
 pub const ATTR_LLM_MODE: &str = "pony.llm.mode";
 pub const ATTR_LLM_ENDPOINT_SANITIZED: &str = "pony.llm.endpoint";
 pub const ATTR_LLM_ACTIVE_APP_CATEGORY: &str = "pony.llm.active_app_category";
@@ -288,6 +304,26 @@ pub struct NearFieldMetrics {
     pub rejection_reason: Option<&'static str>,
 }
 
+/// Backend audio-pipeline switch state and acoustic denoising telemetry for one
+/// dictation session (privacy-safe: no raw audio, transcripts, or device names).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioPipelineMetrics {
+    pub noise_suppression_enabled: bool,
+    pub denoiser_requested: &'static str,
+    pub denoiser_backend: &'static str,
+    pub spectral_suppressor_active: bool,
+    pub near_field_mode: &'static str,
+    pub vad_enabled: bool,
+    pub vad_backend: &'static str,
+    pub voiceprint_enabled: bool,
+    pub ambient_regime: &'static str,
+    pub ambient_noise_floor_dbfs: f64,
+    pub noise_attenuation_db: Option<f64>,
+    pub denoiser_ms: i64,
+    pub hold_capped_count: i64,
+    pub prefill_trimmed_ms: i64,
+}
+
 /// Root trace guard for one dictation session (`dictation`).
 /// Holds `None` when trace reporting is disabled (zero allocation).
 pub struct DictationTrace {
@@ -384,6 +420,60 @@ impl DictationTrace {
             if let Some(reason) = metrics.rejection_reason {
                 span.set_attribute(KeyValue::new(ATTR_NEAR_FIELD_REJECTION_REASON, reason));
             }
+        }
+    }
+
+    pub fn record_audio_pipeline(&self, metrics: &AudioPipelineMetrics) {
+        if let Some(cx) = &self.cx {
+            let span = cx.span();
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_NOISE_SUPPRESSION_ENABLED,
+                metrics.noise_suppression_enabled,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_DENOISER_REQUESTED,
+                metrics.denoiser_requested,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_DENOISER_BACKEND,
+                metrics.denoiser_backend,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_SPECTRAL_SUPPRESSOR_ACTIVE,
+                metrics.spectral_suppressor_active,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_NEAR_FIELD_MODE,
+                metrics.near_field_mode,
+            ));
+            span.set_attribute(KeyValue::new(ATTR_AUDIO_VAD_ENABLED, metrics.vad_enabled));
+            span.set_attribute(KeyValue::new(ATTR_AUDIO_VAD_BACKEND, metrics.vad_backend));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_VOICEPRINT_ENABLED,
+                metrics.voiceprint_enabled,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_AMBIENT_REGIME,
+                metrics.ambient_regime,
+            ));
+            if metrics.ambient_noise_floor_dbfs.is_finite() {
+                span.set_attribute(KeyValue::new(
+                    ATTR_AUDIO_AMBIENT_NOISE_FLOOR_DBFS,
+                    metrics.ambient_noise_floor_dbfs,
+                ));
+            }
+            if let Some(atten_db) = metrics.noise_attenuation_db.filter(|v| v.is_finite()) {
+                span.set_attribute(KeyValue::new(ATTR_AUDIO_NOISE_ATTENUATION_DB, atten_db));
+            }
+            span.set_attribute(KeyValue::new(ATTR_AUDIO_DENOISER_MS, metrics.denoiser_ms));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_HOLD_CAPPED_COUNT,
+                metrics.hold_capped_count,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_PREFILL_TRIMMED_MS,
+                metrics.prefill_trimmed_ms,
+            ));
         }
     }
 
@@ -1133,6 +1223,74 @@ mod tests {
             rejected_frames: 0,
             acoustic_penalty_db: f64::NEG_INFINITY,
             rejection_reason: None,
+        });
+        trace.finish();
+    }
+
+    #[test]
+    fn audio_pipeline_attribute_names_stay_under_pony_audio_namespace_and_outside_gen_ai() {
+        let keys = [
+            ATTR_AUDIO_NOISE_SUPPRESSION_ENABLED,
+            ATTR_AUDIO_DENOISER_REQUESTED,
+            ATTR_AUDIO_DENOISER_BACKEND,
+            ATTR_AUDIO_SPECTRAL_SUPPRESSOR_ACTIVE,
+            ATTR_AUDIO_NEAR_FIELD_MODE,
+            ATTR_AUDIO_VAD_ENABLED,
+            ATTR_AUDIO_VAD_BACKEND,
+            ATTR_AUDIO_VOICEPRINT_ENABLED,
+            ATTR_AUDIO_AMBIENT_REGIME,
+            ATTR_AUDIO_AMBIENT_NOISE_FLOOR_DBFS,
+            ATTR_AUDIO_NOISE_ATTENUATION_DB,
+            ATTR_AUDIO_DENOISER_MS,
+            ATTR_AUDIO_HOLD_CAPPED_COUNT,
+            ATTR_AUDIO_PREFILL_TRIMMED_MS,
+        ];
+        for key in keys {
+            assert!(
+                key.starts_with("pony.audio."),
+                "unexpected audio attribute namespace: {key}"
+            );
+            assert!(
+                !key.starts_with("gen_ai."),
+                "audio attribute must not pollute gen_ai.*: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_audio_pipeline_handles_disabled_trace_and_non_finite_values() {
+        let trace = DictationTrace::start("test-audio-pipeline-session");
+        trace.record_audio_pipeline(&AudioPipelineMetrics {
+            noise_suppression_enabled: true,
+            denoiser_requested: "auto",
+            denoiser_backend: "rnnoise",
+            spectral_suppressor_active: true,
+            near_field_mode: "auto",
+            vad_enabled: true,
+            vad_backend: "silero",
+            voiceprint_enabled: false,
+            ambient_regime: "noisy",
+            ambient_noise_floor_dbfs: -31.5,
+            noise_attenuation_db: Some(11.4),
+            denoiser_ms: 8,
+            hold_capped_count: 2,
+            prefill_trimmed_ms: 320,
+        });
+        trace.record_audio_pipeline(&AudioPipelineMetrics {
+            noise_suppression_enabled: false,
+            denoiser_requested: "none",
+            denoiser_backend: "none",
+            spectral_suppressor_active: false,
+            near_field_mode: "balanced",
+            vad_enabled: false,
+            vad_backend: "earshot",
+            voiceprint_enabled: false,
+            ambient_regime: "quiet",
+            ambient_noise_floor_dbfs: f64::NAN,
+            noise_attenuation_db: Some(f64::INFINITY),
+            denoiser_ms: 0,
+            hold_capped_count: 0,
+            prefill_trimmed_ms: 0,
         });
         trace.finish();
     }
