@@ -218,6 +218,19 @@ impl AutoSendPace {
     }
 }
 
+/// User-facing visual context capture policy for LLM post-processing.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualContextPolicy {
+    /// Never attach screenshots or screen OCR.
+    Off,
+    /// Decide dynamically based on active app and Decision 2 routing when available.
+    #[default]
+    Auto,
+    /// Always capture visual context (screenshot or OCR fallback).
+    Always,
+}
+
 /// How the transcribe shortcut's key events drive a recording.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type, Default)]
 #[serde(rename_all = "snake_case")]
@@ -667,6 +680,21 @@ pub struct AppSettings {
     /// Pause confirmation timing used by Hands-Free auto-send.
     #[serde(default)]
     pub auto_send_pace: AutoSendPace,
+    /// User-facing visual context capture mode (`off`, `auto`, `always`).
+    #[serde(default)]
+    pub visual_context_mode: VisualContextPolicy,
+    /// Enable Gemini Decision 2 routing and post-polish semantic guardrails.
+    #[serde(default)]
+    pub decision_enabled: bool,
+    /// Optional base URL for the Decision 2 gateway (no hardcoded credentials).
+    #[serde(default)]
+    pub decision_base_url: Option<String>,
+    /// Optional model identifier for Decision 2 (defaults to `gemini-decision-2`).
+    #[serde(default)]
+    pub decision_model: Option<String>,
+    /// Optional API key for the Decision 2 gateway.
+    #[serde(default)]
+    pub decision_api_key: Option<String>,
 }
 
 fn default_noise_suppression_enabled() -> bool {
@@ -1083,7 +1111,7 @@ fn default_post_process_models() -> HashMap<String, String> {
     map
 }
 
-const DEFAULT_ZH_POLISH_PROMPT_ID: &str = "default_zh_polish";
+pub(crate) const DEFAULT_ZH_POLISH_PROMPT_ID: &str = "default_zh_polish";
 const DEFAULT_ZH_FAITHFUL_POLISH_PROMPT_ID: &str = "default_zh_faithful_polish";
 
 /// Exact v1 stock prompt body for `default_zh_polish`, used by the schema v6
@@ -1420,6 +1448,11 @@ pub fn get_default_settings() -> AppSettings {
         voiceprint_segment_filter: default_voiceprint_segment_filter(),
         auto_send_on_silence: false,
         auto_send_pace: AutoSendPace::default(),
+        visual_context_mode: VisualContextPolicy::default(),
+        decision_enabled: false,
+        decision_base_url: None,
+        decision_model: None,
+        decision_api_key: None,
     }
 }
 

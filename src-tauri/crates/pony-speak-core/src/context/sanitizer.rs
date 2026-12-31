@@ -141,7 +141,7 @@ fn looks_like_card_number(raw: &str) -> bool {
             sum += d;
         }
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 /// Sanitize untrusted editor/OCR text against secrets and PII.

@@ -15,6 +15,7 @@ mod clipboard;
 mod commands;
 pub mod config;
 pub mod context;
+pub mod decision_client;
 pub mod engine_supervisor;
 pub mod error;
 mod hands_free;
@@ -769,6 +770,11 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
             shortcut::change_context_session_memory_enabled_setting,
             shortcut::change_context_screen_ocr_enabled_setting,
             shortcut::change_context_multimodal_screenshot_enabled_setting,
+            shortcut::change_visual_context_mode_setting,
+            shortcut::change_decision_enabled_setting,
+            shortcut::change_decision_base_url_setting,
+            shortcut::change_decision_model_setting,
+            shortcut::change_decision_api_key_setting,
             shortcut::change_post_process_base_url_setting,
             shortcut::change_post_process_api_format_setting,
             shortcut::change_post_process_api_key_setting,

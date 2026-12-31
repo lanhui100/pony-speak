@@ -10,10 +10,10 @@ pub mod span;
 pub use config::{resolve_config, OtelConfig};
 pub use provider::{init, is_enabled, set_enabled, set_runtime_handle, shutdown};
 pub use span::{
-    compute_polish_outcome_metrics, gen_ai_system_for_provider, ContextMetrics, DictationTrace,
-    LlmChatSpan, LlmUsage, NearFieldMetrics, PasteCommitSpan, PolishOutcomeMetrics, PreviewMetrics,
-    PreviewSpan, TranscriptionMetadata, TranscriptionSpan, TriggerMode, TurnDetectMetrics,
-    TurnDetectSpan, VoiceprintMetrics, VoiceprintSpan,
+    compute_polish_outcome_metrics, gen_ai_system_for_provider, ContextMetrics, DecisionSpan,
+    DictationTrace, LlmChatSpan, LlmUsage, NearFieldMetrics, PasteCommitSpan, PolishOutcomeMetrics,
+    PreviewMetrics, PreviewSpan, TranscriptionMetadata, TranscriptionSpan, TriggerMode,
+    TurnDetectMetrics, TurnDetectSpan, VoiceprintMetrics, VoiceprintSpan,
 };
 
 #[cfg(test)]

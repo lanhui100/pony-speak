@@ -779,6 +779,20 @@
           "label": "附加目前視窗截圖（雲端視覺）",
           "description": "向雲端潤飾模型附帶目前視窗的壓縮截圖以獲得更完整的視覺上下文（開啟後優先使用截圖並略過本機 OCR）；偵測到密碼欄或敏感資訊時自動中止。"
         },
+        "decision": {
+          "label": "Gemini Decision 2",
+          "description": "啟用 Gemini Decision 2，自動判斷潤飾時是否需要附帶視覺上下文。",
+          "apiKey": {
+            "label": "API 金鑰",
+            "description": "Gemini Decision 2 的 API 金鑰。",
+            "placeholder": "輸入 API 金鑰"
+          },
+          "baseUrl": {
+            "label": "基礎 URL",
+            "description": "可選，自訂 Gemini Decision 2 端點網址。",
+            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
+          }
+        },
         "ocrModel": {
           "label": "增強本地 OCR 引擎（PaddleOCR）",
           "description": "可選按需下載（約 {{size}} MB），顯著提升深色主題 IDE 與中英混排術語辨識率；未下載或下載中會自動回退系統內建 OCR。",
