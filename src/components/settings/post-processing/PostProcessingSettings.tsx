@@ -182,38 +182,41 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             </div>
           </SettingContainer>
 
-          <SettingContainer
-            title={t("settings.postProcessing.api.decisionModel.title")}
-            description={t(
-              "settings.postProcessing.api.decisionModel.description",
-            )}
-            descriptionMode="tooltip"
-            layout="stacked"
-            grouped={true}
-          >
-            <div className="flex items-center gap-2">
-              <ModelSelect
-                value={state.decisionModel}
-                options={state.decisionModelOptions}
-                disabled={state.isDecisionModelUpdating}
-                isLoading={state.isFetchingModels}
-                isClearable={true}
-                placeholder={
-                  state.decisionModelOptions.length > 0
-                    ? t(
-                        "settings.postProcessing.api.decisionModel.placeholderWithOptions",
-                      )
-                    : t(
-                        "settings.postProcessing.api.decisionModel.placeholderNoOptions",
-                      )
-                }
-                onSelect={state.handleDecisionModelSelect}
-                onCreate={state.handleDecisionModelCreate}
-                onBlur={() => {}}
-                className="flex-1 min-w-0"
-              />
-            </div>
-          </SettingContainer>
+          {state.isCustomProvider && (
+            <SettingContainer
+              title={t("settings.postProcessing.api.decisionModel.title")}
+              description={t(
+                "settings.postProcessing.api.decisionModel.description",
+              )}
+              descriptionMode="tooltip"
+              layout="stacked"
+              grouped={true}
+            >
+              <div className="flex items-center gap-2">
+                <ModelSelect
+                  value={state.decisionModel}
+                  options={state.decisionModelOptions}
+                  disabled={state.isDecisionModelUpdating}
+                  isLoading={state.isFetchingModels}
+                  isClearable={true}
+                  placeholder={
+                    state.decisionModelOptions.length > 0
+                      ? t(
+                          "settings.postProcessing.api.decisionModel.placeholderWithOptions",
+                        )
+                      : t(
+                          "settings.postProcessing.api.decisionModel.placeholderNoOptions",
+                        )
+                  }
+                  onSelect={state.handleDecisionModelSelect}
+                  onCreate={state.handleDecisionModelCreate}
+                  onBlur={() => {}}
+                  className="flex-1 min-w-0"
+                />
+                <div className="w-10 shrink-0" aria-hidden="true" />
+              </div>
+            </SettingContainer>
+          )}
         </>
       )}
     </>

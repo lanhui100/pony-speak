@@ -785,20 +785,6 @@
           "label": "附带当前窗口截图（云端视觉）",
           "description": "向云端润色模型附带当前窗口的压缩截图以获得更完整的视觉上下文（开启后优先使用截图并跳过本地 OCR）；检测到密码框或敏感信息时自动中止。"
         },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "启用 Gemini Decision 2，自动判断润色时是否需要附带视觉上下文。",
-          "apiKey": {
-            "label": "API 密钥",
-            "description": "Gemini Decision 2 的 API 密钥。",
-            "placeholder": "输入 API 密钥"
-          },
-          "baseUrl": {
-            "label": "基础 URL",
-            "description": "可选，自定义 Gemini Decision 2 接口地址。",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
-        },
         "ocrModel": {
           "label": "增强本地 OCR 引擎（PaddleOCR）",
           "description": "可选按需下载（约 {{size}} MB），显著提升深色主题 IDE 与中英混排术语识别率；未下载或下载中自动回退系统自带 OCR。",

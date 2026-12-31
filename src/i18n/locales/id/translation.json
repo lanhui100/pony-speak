@@ -732,7 +732,7 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Model",
+          "title": "Model Poles",
           "descriptionCustom": "Masukkan pengenal model yang diharapkan oleh endpoint kustom Anda.",
           "descriptionDefault": "Pilih model yang disediakan oleh penyedia yang dipilih.",
           "placeholderWithOptions": "Cari atau pilih model",
@@ -740,10 +740,10 @@
           "refreshModels": "Segarkan model"
         },
         "decisionModel": {
-          "title": "Decision Model",
-          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
-          "placeholderWithOptions": "Select or type a decision model (optional)",
-          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
+          "title": "Model Keputusan",
+          "description": "Opsional. Model ringan untuk perutean niat dan pagar pengaman semantik menggunakan penyedia dan kunci API yang sama. Kosongkan untuk menonaktifkan.",
+          "placeholderWithOptions": "Cari atau pilih model (kosongkan untuk menonaktifkan)",
+          "placeholderNoOptions": "mis. gemini-decision-2 (kosongkan untuk menonaktifkan)"
         }
       },
       "prompts": {
@@ -797,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

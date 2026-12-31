@@ -732,7 +732,7 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "โมเดล",
+          "title": "โมเดลเกลาข้อความ",
           "descriptionCustom": "ระบุรหัสโมเดลที่ปลายทางแบบกำหนดเองของคุณต้องการ",
           "descriptionDefault": "เลือกโมเดลที่มีให้ใช้งานจากผู้ให้บริการที่เลือก",
           "placeholderWithOptions": "ค้นหาหรือเลือกโมเดล",
@@ -740,10 +740,10 @@
           "refreshModels": "รีเฟรชรายการโมเดล"
         },
         "decisionModel": {
-          "title": "Decision Model",
-          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
-          "placeholderWithOptions": "Select or type a decision model (optional)",
-          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
+          "title": "โมเดลตัดสินใจ",
+          "description": "ไม่บังคับ โมเดลขนาดเบาสำหรับจัดเส้นทางเจตนาและตรวจสอบความหมายโดยใช้ผู้ให้บริการและคีย์ API เดียวกัน เว้นว่างไว้เพื่อปิดใช้งาน",
+          "placeholderWithOptions": "ค้นหาหรือเลือกโมเดล (เว้นว่างเพื่อปิดใช้งาน)",
+          "placeholderNoOptions": "เช่น gemini-decision-2 (เว้นว่างเพื่อปิดใช้งาน)"
         }
       },
       "prompts": {
@@ -797,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

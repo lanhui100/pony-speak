@@ -732,7 +732,7 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "מודל",
+          "title": "מודל ליטוש",
           "descriptionCustom": "ספק את מזהה המודל שה-endpoint המותאם שלך מצפה לו.",
           "descriptionDefault": "בחר מודל שהספק הנבחר חושף.",
           "placeholderWithOptions": "חפש או בחר מודל",
@@ -740,10 +740,10 @@
           "refreshModels": "רענן מודלים"
         },
         "decisionModel": {
-          "title": "Decision Model",
-          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
-          "placeholderWithOptions": "Select or type a decision model (optional)",
-          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
+          "title": "מודל החלטה",
+          "description": "אופציונלי. מודל קל לניתוב כוונות ובקרה סמנטית המשתמש באותו ספק ובאותו מפתח API. השאר ריק כדי להשבית.",
+          "placeholderWithOptions": "חפש או בחר מודל (ריק להשבתה)",
+          "placeholderNoOptions": "למשל gemini-decision-2 (ריק להשבתה)"
         }
       },
       "prompts": {
@@ -797,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

@@ -732,7 +732,7 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Model",
+          "title": "Model de polit",
           "descriptionCustom": "Introduïu l'identificador de model que espera el punt de connexió personalitzat.",
           "descriptionDefault": "Trieu un model ofert pel proveïdor seleccionat.",
           "placeholderWithOptions": "Cerqueu o seleccioneu un model",
@@ -740,10 +740,10 @@
           "refreshModels": "Actualitzeu els models"
         },
         "decisionModel": {
-          "title": "Decision Model",
-          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
-          "placeholderWithOptions": "Select or type a decision model (optional)",
-          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
+          "title": "Model de decisió",
+          "description": "Opcional. Model lleuger per a l'encaminament d'intencions i la supervisió semàntica amb el mateix proveïdor i clau API. Deixeu-lo buit per desactivar-lo.",
+          "placeholderWithOptions": "Cerqueu o seleccioneu un model (buit per desactivar)",
+          "placeholderNoOptions": "p. ex. gemini-decision-2 (buit per desactivar)"
         }
       },
       "prompts": {
@@ -797,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

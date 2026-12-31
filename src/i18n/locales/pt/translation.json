@@ -740,10 +740,10 @@
           "refreshModels": "Atualizar modelos"
         },
         "decisionModel": {
-          "title": "Decision Model",
-          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
-          "placeholderWithOptions": "Select or type a decision model (optional)",
-          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
+          "title": "Modelo de decisão",
+          "description": "Opcional. Modelo leve para roteamento de intenção e proteção semântica usando o mesmo provedor e chave de API. Deixe vazio para desativar.",
+          "placeholderWithOptions": "Pesquise ou selecione um modelo (vazio para desativar)",
+          "placeholderNoOptions": "ex. gemini-decision-2 (vazio para desativar)"
         }
       },
       "prompts": {
@@ -797,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

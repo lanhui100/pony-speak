@@ -202,10 +202,10 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
   const handleDecisionModelCreate = useCallback(
     (value: string) => {
       const trimmed = value.trim();
-      if (!trimmed) return;
+      if (!trimmed || trimmed === decisionModel.trim()) return;
       void updateSetting("decision_model", trimmed);
     },
-    [updateSetting],
+    [decisionModel, updateSetting],
   );
 
   const handleRefreshModels = useCallback(() => {

@@ -1547,8 +1547,11 @@ impl AudioRecordingManager {
         self.recording_active.load(Ordering::SeqCst)
     }
 
-    /// Cancel any ongoing recording without returning audio samples
-    pub fn cancel_recording(&self) {
+    /// Cancel any ongoing recording without returning audio samples.
+    /// Returns the captured `CaptureRmsStats` only when this call actively stopped
+    /// a live `Recording` session and collected its sink (preventing stale stats reuse
+    /// when racing against `Stopping` or `Idle`).
+    pub fn cancel_recording(&self) -> Option<CaptureRmsStats> {
         self.invalidate_recording_readiness();
         self.cancel_generation.fetch_add(1, Ordering::AcqRel);
         let mut state = self.state.lock().unwrap();
@@ -1558,9 +1561,13 @@ impl AudioRecordingManager {
                 self.set_state(&mut state, RecordingState::Idle);
                 drop(state);
 
-                if let Some(microphone) = self.recorder.lock().unwrap().as_ref() {
-                    let _ = self.collect_recording(microphone); // Discard the result
-                }
+                let captured_stats =
+                    if let Some(microphone) = self.recorder.lock().unwrap().as_ref() {
+                        let _ = self.collect_recording(microphone); // Discard audio samples
+                        Some(self.last_rms_stats.lock().unwrap().0.clone())
+                    } else {
+                        None
+                    };
 
                 *self.is_recording.lock().unwrap() = false;
 
@@ -1572,11 +1579,13 @@ impl AudioRecordingManager {
                         self.stop_microphone_stream();
                     }
                 }
+                captured_stats
             }
             RecordingState::Stopping => {
                 debug!("Cancellation requested while recording is stopping");
+                None
             }
-            RecordingState::Idle => {}
+            RecordingState::Idle => None,
         }
     }
 

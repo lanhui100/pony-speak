@@ -3125,4 +3125,27 @@ mod tests {
         let raw_v8 = serde_json::to_value(&settings).unwrap();
         assert!(!apply_settings_migrations(&mut settings, &raw_v8));
     }
+
+    #[test]
+    fn v8_migration_preserves_explicit_strict_and_relaxed_near_field_modes() {
+        for (mode_str, expected) in [
+            ("strict", NearFieldSensitivity::Strict),
+            ("relaxed", NearFieldSensitivity::Relaxed),
+        ] {
+            let raw = serde_json::json!({
+                "settings_schema_version": 7,
+                "onboarding_completed": true,
+                "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+                "overlay_style": "live",
+                "chinese_script": "as_transcribed",
+                "near_field_gate_sensitivity": mode_str,
+                "decision_enabled": false,
+                "decision_model": null
+            });
+            let mut settings: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+            assert!(apply_settings_migrations(&mut settings, &raw));
+            assert_eq!(settings.near_field_gate_sensitivity, expected);
+            assert!(settings.decision_model.is_none());
+        }
+    }
 }

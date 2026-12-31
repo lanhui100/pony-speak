@@ -732,7 +732,7 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Модель",
+          "title": "Модель шліфування",
           "descriptionCustom": "Вкажіть ідентифікатор моделі, який очікує ваш ендпоінт.",
           "descriptionDefault": "Оберіть модель, надану обраним провайдером",
           "placeholderWithOptions": "Шукайте або оберіть модель",
@@ -740,10 +740,10 @@
           "refreshModels": "Оновити моделі"
         },
         "decisionModel": {
-          "title": "Decision Model",
-          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
-          "placeholderWithOptions": "Select or type a decision model (optional)",
-          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
+          "title": "Модель рішень",
+          "description": "Необов'язково. Легка модель для маршрутизації намірів і семантичного контролю через того самого провайдера та API-ключ. Залиште порожнім, щоб вимкнути.",
+          "placeholderWithOptions": "Знайдіть або оберіть модель (порожньо — вимкнути)",
+          "placeholderNoOptions": "напр. gemini-decision-2 (порожньо — вимкнути)"
         }
       },
       "prompts": {
@@ -797,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },
