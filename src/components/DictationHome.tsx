@@ -183,6 +183,9 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
         ) : (
           <ShortcutInput shortcutId="push_to_talk" grouped={true} />
         )}
+        {!isLinux && (
+          <ShortcutInput shortcutId="commit_preview" grouped={true} />
+        )}
         {!isLinux && <ShortcutInput shortcutId="cancel" grouped={true} />}
       </SettingsGroup>
 
