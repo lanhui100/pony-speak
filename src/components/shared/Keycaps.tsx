@@ -40,10 +40,10 @@ export const Keycaps: React.FC<KeycapsProps> = ({
 }) => {
   const labels = keycapLabels(binding, osType);
   const state = pressed
-    ? "bg-logo-primary text-white scale-[0.97]"
+    ? "bg-logo-primary text-white"
     : partial
       ? "bg-logo-primary/20 text-text ring-1 ring-logo-primary/50"
-      : `bg-[#1c1c1c] text-text/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_2px_rgba(0,0,0,0.55)] ${
+      : `bg-[#1c1c1c] text-text/95 ring-1 ring-inset ring-white/[0.08] ${
           lift
             ? "group-hover/keycaps:bg-[#242424] group-focus-visible/keycaps:bg-[#242424]"
             : ""
