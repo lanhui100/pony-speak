@@ -1304,6 +1304,63 @@ pub fn change_context_multimodal_screenshot_enabled_setting(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_visual_context_mode_setting(
+    app: AppHandle,
+    mode: settings::VisualContextPolicy,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.visual_context_mode = mode;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_decision_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.decision_enabled = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+fn normalize_optional_setting(value: Option<String>) -> Option<String> {
+    value
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_decision_base_url_setting(app: AppHandle, url: Option<String>) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.decision_base_url = normalize_optional_setting(url);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_decision_model_setting(app: AppHandle, model: Option<String>) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.decision_model = normalize_optional_setting(model);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_decision_api_key_setting(
+    app: AppHandle,
+    api_key: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.decision_api_key = normalize_optional_setting(api_key);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_post_process_base_url_setting(
     app: AppHandle,
     provider_id: String,

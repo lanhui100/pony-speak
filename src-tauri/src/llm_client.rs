@@ -602,8 +602,8 @@ fn shared_client(base_url: &str) -> Result<&'static reqwest::Client, String> {
         return Ok(client);
     }
     let mut builder = reqwest::Client::builder()
-        .pool_idle_timeout(Duration::from_secs(30))
-        .tcp_keepalive(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(120))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
         .connect_timeout(Duration::from_secs(10));
     if direct {
         builder = builder.no_proxy();
@@ -622,9 +622,9 @@ fn create_client(provider: &PostProcessProvider, api_key: &str) -> Result<Provid
     })
 }
 
-const PREWARM_COOLDOWN: Duration = Duration::from_secs(15);
+const PREWARM_COOLDOWN: Duration = Duration::from_secs(20);
 const PREWARM_RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(120);
-const PREWARM_TIMEOUT: Duration = Duration::from_secs(3);
+const PREWARM_TIMEOUT: Duration = Duration::from_millis(800);
 const PREWARM_HISTORY_CAP: usize = 32;
 
 /// Maps each origin to the earliest `Instant` when the next pre-warm is allowed.
@@ -669,6 +669,38 @@ fn extend_prewarm_backoff(origin: &str, backoff: Duration) {
     }
 }
 
+/// Async TCP/TLS connection pre-warming for an arbitrary HTTP(S) `base_url`.
+/// Sends a lightweight HEAD request with an 800ms timeout, debounced to at most
+/// once every 20s per host/origin so PTT KeyDown and Hands-Free SpeechStart
+/// eliminate cold-start handshake latency.
+pub async fn prewarm_connection_url(base_url: &str) {
+    let Some(origin) = prewarm_origin(base_url) else {
+        return;
+    };
+    if !should_prewarm_origin(&origin, Instant::now()) {
+        return;
+    }
+    let Ok(client) = shared_client(base_url) else {
+        return;
+    };
+    let target = format!("{origin}/");
+    if let Ok(resp) = client
+        .head(&target)
+        .header(
+            USER_AGENT,
+            HeaderValue::from_static("PonySpeak/1.0 (+https://github.com/lanhui100/pony-speak)"),
+        )
+        .timeout(PREWARM_TIMEOUT)
+        .send()
+        .await
+    {
+        if resp.status().as_u16() == 429 {
+            extend_prewarm_backoff(&origin, PREWARM_RATE_LIMIT_BACKOFF);
+        }
+    }
+    debug!("Pre-warmed LLM connection pool for {}", origin);
+}
+
 /// Fire-and-forget TCP/TLS connection pre-warming for the active LLM provider.
 /// Called when recording starts so handshake latency is hidden behind speech
 /// capture rather than added after transcription finishes.
@@ -676,35 +708,12 @@ pub fn prewarm_connection(provider: &PostProcessProvider) {
     if provider.id == "apple_intelligence" {
         return;
     }
-    let Some(origin) = prewarm_origin(&provider.base_url) else {
-        return;
-    };
-    if !should_prewarm_origin(&origin, Instant::now()) {
+    let base_url = provider.base_url.clone();
+    if prewarm_origin(&base_url).is_none() {
         return;
     }
-    let base_url = provider.base_url.clone();
     tauri::async_runtime::spawn(async move {
-        let Ok(client) = shared_client(&base_url) else {
-            return;
-        };
-        let target = format!("{origin}/");
-        if let Ok(resp) = client
-            .head(&target)
-            .header(
-                USER_AGENT,
-                HeaderValue::from_static(
-                    "PonySpeak/1.0 (+https://github.com/lanhui100/pony-speak)",
-                ),
-            )
-            .timeout(PREWARM_TIMEOUT)
-            .send()
-            .await
-        {
-            if resp.status().as_u16() == 429 {
-                extend_prewarm_backoff(&origin, PREWARM_RATE_LIMIT_BACKOFF);
-            }
-        }
-        debug!("Pre-warmed LLM connection pool for {}", origin);
+        prewarm_connection_url(&base_url).await;
     });
 }
 
@@ -1066,6 +1075,174 @@ pub(crate) async fn send_chat_completion_with_system_image_and_span(
         telemetry,
     )
     .await
+}
+
+/// Known assistant-reply leak prefixes checked during the first 24 chars of an
+/// SSE stream so we abort immediately instead of waiting for full completion.
+const ASSISTANT_REPLY_LEAK_PREFIXES: &[&str] =
+    &["好的，以下是", "以下是润色", "当然，", "Sure, here"];
+const LEAK_GUARD_PREFIX_CHARS: usize = 24;
+
+/// Result of [`chat_completion_stream`], distinguishing a clean completion from
+/// an early abort triggered by the assistant-reply leak guardrail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamCompletionOutcome {
+    Completed(String),
+    AbortedLeak { prefix: String },
+}
+
+/// Inspect the leading window (up to [`LEAK_GUARD_PREFIX_CHARS`] chars after
+/// trimming leading whitespace) for known assistant-reply leak prefixes.
+pub(crate) fn detect_assistant_reply_leak_prefix(accumulated: &str) -> Option<&'static str> {
+    let trimmed = accumulated.trim_start();
+    let prefix: String = trimmed.chars().take(LEAK_GUARD_PREFIX_CHARS).collect();
+    ASSISTANT_REPLY_LEAK_PREFIXES
+        .iter()
+        .copied()
+        .find(|p| prefix.starts_with(p))
+}
+
+/// Extract `choices[0].delta.content` from a single OpenAI-compatible SSE `data:` line.
+fn extract_sse_delta_content(line: &str) -> Option<String> {
+    let payload = line.trim().strip_prefix("data:")?.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return None;
+    }
+    let value: Value = serde_json::from_str(payload).ok()?;
+    value
+        .get("choices")?
+        .get(0)?
+        .get("delta")?
+        .get("content")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// Stream an OpenAI-compatible `/chat/completions` response over SSE with an
+/// early-abort guardrail: if the first 24 chars of accumulated content match a
+/// known assistant-reply leak prefix (`"好的，以下是"`, `"以下是润色"`, `"当然，"`,
+/// `"Sure, here"`), the stream is dropped immediately and
+/// [`StreamCompletionOutcome::AbortedLeak`] is returned so callers can fall back
+/// cleanly without waiting for full completion.
+///
+/// Leaves all existing non-streaming `send_chat_completion*` APIs untouched.
+#[allow(clippy::too_many_arguments)]
+pub async fn chat_completion_stream(
+    provider: &PostProcessProvider,
+    api_key: String,
+    model: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    disable_reasoning: bool,
+) -> Result<StreamCompletionOutcome, String> {
+    use futures_util::StreamExt;
+
+    if provider.api_format == PostProcessApiFormat::Anthropic {
+        return Err("chat_completion_stream only supports OpenAI-compatible endpoints".to_string());
+    }
+
+    let base_url = provider.base_url.trim_end_matches('/');
+    let url = format!("{base_url}/chat/completions");
+    let client = create_client(provider, &api_key)?;
+    let key = endpoint_key(provider, model);
+
+    let mut messages = Vec::with_capacity(2);
+    if let Some(sys) = system_prompt.filter(|s| !s.trim().is_empty()) {
+        messages.push(ChatMessage {
+            role: "system".to_string(),
+            content: ChatMessageContent::Text(sys),
+        });
+    }
+    messages.push(ChatMessage {
+        role: "user".to_string(),
+        content: ChatMessageContent::Text(user_content),
+    });
+
+    let reasoning = if disable_reasoning && !is_known_rejected(&key) {
+        reasoning_disable_params(provider)
+    } else {
+        ReasoningParams::default()
+    };
+
+    let request_body = ChatCompletionRequest {
+        model: model.to_string(),
+        messages,
+        stream: true,
+        response_format: None,
+        reasoning,
+    };
+
+    let response = client
+        .post(&url)
+        .json(&request_body)
+        .send()
+        .await
+        .map_err(|e| report_reqwest_error("Streaming chat completion request failed", &e))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let err_text = response
+            .text()
+            .await
+            .unwrap_or_else(|e| report_reqwest_error("Failed to read stream error body", &e));
+        return Err(format!(
+            "Streaming API request failed with status {}: {}",
+            status,
+            sanitize_error_body(&err_text)
+        ));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut line_buf = String::new();
+    let mut accumulated = String::new();
+    let mut leak_checked = false;
+
+    while let Some(chunk_res) = stream.next().await {
+        let bytes =
+            chunk_res.map_err(|e| report_reqwest_error("Failed reading SSE stream chunk", &e))?;
+        line_buf.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(newline_idx) = line_buf.find('\n') {
+            let line = line_buf[..newline_idx].to_string();
+            line_buf.drain(..=newline_idx);
+
+            let trimmed = line.trim();
+            if trimmed == "data: [DONE]" {
+                return Ok(StreamCompletionOutcome::Completed(accumulated));
+            }
+            if let Some(delta) = extract_sse_delta_content(trimmed) {
+                accumulated.push_str(&delta);
+                if !leak_checked {
+                    if let Some(leak) = detect_assistant_reply_leak_prefix(&accumulated) {
+                        info!(
+                            "Aborting SSE stream early due to assistant-reply leak prefix: {:?}",
+                            leak
+                        );
+                        drop(stream);
+                        return Ok(StreamCompletionOutcome::AbortedLeak {
+                            prefix: leak.to_string(),
+                        });
+                    }
+                    if accumulated.trim_start().chars().count() >= LEAK_GUARD_PREFIX_CHARS {
+                        leak_checked = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(delta) = extract_sse_delta_content(&line_buf) {
+        accumulated.push_str(&delta);
+        if !leak_checked {
+            if let Some(leak) = detect_assistant_reply_leak_prefix(&accumulated) {
+                return Ok(StreamCompletionOutcome::AbortedLeak {
+                    prefix: leak.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(StreamCompletionOutcome::Completed(accumulated))
 }
 
 /// Send a chat completion request with structured output support.
@@ -2857,6 +3034,48 @@ mod tests {
         );
         assert_eq!(prewarm_origin("ftp://example.com"), None);
         assert_eq!(prewarm_origin("not-a-url"), None);
+    }
+
+    #[test]
+    fn leak_prefix_guardrail_catches_known_assistant_replies() {
+        assert_eq!(
+            detect_assistant_reply_leak_prefix("好的，以下是润色后的文本：你好"),
+            Some("好的，以下是")
+        );
+        assert_eq!(
+            detect_assistant_reply_leak_prefix("  以下是润色结果"),
+            Some("以下是润色")
+        );
+        assert_eq!(
+            detect_assistant_reply_leak_prefix("当然，我可以帮你整理"),
+            Some("当然，")
+        );
+        assert_eq!(
+            detect_assistant_reply_leak_prefix("Sure, here is the cleaned version:"),
+            Some("Sure, here")
+        );
+        assert_eq!(
+            detect_assistant_reply_leak_prefix("我们今天下午三点开会，确认一下方案。"),
+            None
+        );
+    }
+
+    #[test]
+    fn sse_delta_parser_extracts_content_and_skips_done() {
+        let line = r#"data: {"choices":[{"delta":{"content":"你好"}}]}"#;
+        assert_eq!(extract_sse_delta_content(line).as_deref(), Some("你好"));
+        assert_eq!(extract_sse_delta_content("data: [DONE]"), None);
+        assert_eq!(extract_sse_delta_content(": keepalive"), None);
+    }
+
+    #[test]
+    fn custom_gateway_for_deepseek_v4_1_flash_sends_reasoning_effort_none() {
+        let custom_gateway = provider("custom", "https://gateway.example.invalid/v1");
+        let params = reasoning_disable_params(&custom_gateway);
+        let json = serde_json::to_value(&params).unwrap();
+        assert_eq!(json["reasoning_effort"], "none");
+        assert_eq!(PREWARM_COOLDOWN, Duration::from_secs(20));
+        assert_eq!(PREWARM_TIMEOUT, Duration::from_millis(800));
     }
 
     #[test]

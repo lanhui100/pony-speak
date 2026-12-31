@@ -170,6 +170,175 @@ fn lookup_session_window_handle(session_id: u64) -> Option<isize> {
         })
 }
 
+/// Speculative pre-polished preview entry for Hands-Free `CommitPreviewAction`.
+/// Only reused when both the raw ASR text and the captured window handle match.
+struct SpeculativePolishedPreview {
+    session_id: u64,
+    raw_text: String,
+    polished_text: String,
+    window_handle: Option<isize>,
+}
+
+static SPECULATIVE_POLISHED_PREVIEW: Lazy<std::sync::Mutex<Option<SpeculativePolishedPreview>>> =
+    Lazy::new(|| std::sync::Mutex::new(None));
+
+/// Store a speculative pre-polished preview tied to `session_id` and focus handle.
+#[allow(dead_code)]
+pub(crate) fn store_speculative_polished_preview(
+    session_id: u64,
+    raw_text: String,
+    polished_text: String,
+    window_handle: Option<isize>,
+) {
+    if let Ok(mut guard) = SPECULATIVE_POLISHED_PREVIEW.lock() {
+        *guard = Some(SpeculativePolishedPreview {
+            session_id,
+            raw_text,
+            polished_text,
+            window_handle,
+        });
+    }
+}
+
+/// Return the speculative polished text only if `session_id`, trimmed `raw_text`,
+/// and the foreground `window_handle` all match the captured utterance.
+fn take_matching_speculative_preview(
+    session_id: u64,
+    raw_text: &str,
+    captured_window_handle: Option<isize>,
+    current_window_handle: Option<isize>,
+) -> Option<String> {
+    let mut guard = SPECULATIVE_POLISHED_PREVIEW.lock().ok()?;
+    let entry = guard.take()?;
+    let focus_unchanged = captured_window_handle.is_none()
+        || (entry.window_handle == captured_window_handle
+            && current_window_handle == captured_window_handle);
+    if entry.session_id == session_id
+        && focus_unchanged
+        && entry.raw_text.trim() == raw_text.trim()
+        && !entry.polished_text.trim().is_empty()
+    {
+        Some(entry.polished_text)
+    } else {
+        None
+    }
+}
+
+/// Fire-and-forget TLS/HTTP2 pre-warming for both the active LLM provider and
+/// the optional Decision 2 gateway so sockets are hot before speech ends.
+fn prewarm_pipeline_connections(settings: &AppSettings) {
+    if is_post_process_ready(settings) {
+        if let Some(provider) = settings.active_post_process_provider() {
+            crate::llm_client::prewarm_connection(provider);
+        }
+    }
+    if settings.decision_enabled {
+        if let Some(client) = crate::decision_client::DecisionClient::from_settings(settings) {
+            client.spawn_prewarm();
+        }
+    }
+}
+
+/// Non-blocking post-polish semantic guardrail check via Decision 2.
+/// Propagates the current OpenTelemetry context so the async `decision.evaluate`
+/// span attaches to the parent dictation trace instead of becoming an orphan.
+/// Logs structured warning metrics without delaying paste/commit delivery.
+fn spawn_post_polish_guardrail(
+    settings: &AppSettings,
+    raw_asr: &str,
+    polished: &str,
+    selected_text: Option<&str>,
+) {
+    if !settings.decision_enabled {
+        return;
+    }
+    let Some(client) = crate::decision_client::DecisionClient::from_settings(settings) else {
+        return;
+    };
+    let raw_owned = raw_asr.to_string();
+    let polished_owned = polished.to_string();
+    let selected_owned = selected_text
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let parent_ctx = opentelemetry::Context::current();
+    tauri::async_runtime::spawn(
+        async move {
+            if let Some(verdict) = client
+                .check_guardrail(&raw_owned, &polished_owned, selected_owned.as_deref())
+                .await
+            {
+                if verdict.is_over_corrected || verdict.is_assistant_leak {
+                    warn!(
+                        "decision_guardrail_flagged over_corrected={} assistant_leak={} raw_chars={} polished_chars={}",
+                        verdict.is_over_corrected,
+                        verdict.is_assistant_leak,
+                        raw_owned.chars().count(),
+                        polished_owned.chars().count()
+                    );
+                } else {
+                    debug!(
+                        "decision_guardrail_ok raw_chars={} polished_chars={}",
+                        raw_owned.chars().count(),
+                        polished_owned.chars().count()
+                    );
+                }
+            }
+        }
+        .with_context(parent_ctx),
+    );
+}
+
+/// Run OpenAI-compatible SSE streaming polish with early-abort leak guardrail.
+/// On `AbortedLeak`, drops the stream immediately and returns
+/// `PostProcessOutcome::Failed` so the caller falls back cleanly to raw ASR.
+#[allow(dead_code)]
+async fn run_streaming_polish_with_leak_fallback(
+    settings: &AppSettings,
+    provider: &crate::settings::PostProcessProvider,
+    api_key: String,
+    model: &str,
+    transcription: &str,
+    user_content: String,
+    system_prompt: Option<String>,
+    disable_reasoning: bool,
+) -> PostProcessOutcome {
+    match crate::llm_client::chat_completion_stream(
+        provider,
+        api_key,
+        model,
+        user_content,
+        system_prompt,
+        disable_reasoning,
+    )
+    .await
+    {
+        Ok(crate::llm_client::StreamCompletionOutcome::Completed(raw)) => {
+            let cleaned = strip_invisible_chars(strip_think_block(&raw));
+            if cleaned.trim().is_empty() {
+                PostProcessOutcome::Failed
+            } else {
+                spawn_post_polish_guardrail(settings, transcription, &cleaned, None);
+                PostProcessOutcome::Done(cleaned)
+            }
+        }
+        Ok(crate::llm_client::StreamCompletionOutcome::AbortedLeak { prefix }) => {
+            warn!(
+                "Streaming polish aborted early on assistant-reply leak prefix ({:?}); falling back to raw ASR",
+                prefix
+            );
+            PostProcessOutcome::Failed
+        }
+        Err(e) => {
+            warn!(
+                "Streaming polish request failed ({}); falling back to raw ASR",
+                e
+            );
+            PostProcessOutcome::Failed
+        }
+    }
+}
+
 /// Advance the recording session counter so any in-flight cancelled pipeline
 /// yields overlay/tray/shortcut ownership immediately.
 pub(crate) fn bump_recording_session() {
@@ -457,6 +626,7 @@ pub(crate) fn trigger_hands_free_context_capture(app: &AppHandle) {
                 let window = crate::active_app::capture_active_window();
                 let owner_pid = crate::active_app::get_active_app_pid();
                 let settings = get_settings(&app_main);
+                prewarm_pipeline_connections(&settings);
                 let rx = app_main
                     .try_state::<crate::context::ContextCollector>()
                     .map(|cc| {
@@ -485,6 +655,7 @@ pub(crate) fn trigger_hands_free_context_capture(app: &AppHandle) {
         {
             let window = crate::active_app::capture_active_window();
             let settings = get_settings(&app_clone);
+            prewarm_pipeline_connections(&settings);
             let rx = app_clone
                 .try_state::<crate::context::ContextCollector>()
                 .map(|cc| {
@@ -1188,7 +1359,21 @@ async fn post_process_transcription_with_telemetry(
         .then(|| desktop_context.and_then(|d| d.editor.as_ref()))
         .flatten();
     let vision_rejected = crate::llm_client::is_provider_vision_rejected(&provider, &model);
-    let visual_mode = crate::context::resolve_visual_context_mode(settings, vision_rejected);
+    let resolved_visual_mode =
+        crate::context::resolve_visual_context_mode(settings, vision_rejected);
+    let visual_mode = match settings.visual_context_mode {
+        crate::settings::VisualContextPolicy::Off => crate::context::VisualContextMode::None,
+        crate::settings::VisualContextPolicy::Auto => resolved_visual_mode,
+        crate::settings::VisualContextPolicy::Always => {
+            if resolved_visual_mode == crate::context::VisualContextMode::None
+                && settings.context_screen_ocr_enabled
+            {
+                crate::context::VisualContextMode::Ocr
+            } else {
+                resolved_visual_mode
+            }
+        }
+    };
     let effective_ocr_enabled = matches!(visual_mode, crate::context::VisualContextMode::Ocr);
     let effective_multimodal_enabled =
         matches!(visual_mode, crate::context::VisualContextMode::Screenshot);
@@ -1271,6 +1456,7 @@ async fn post_process_transcription_with_telemetry(
     let session_terms: &[String] = &merged_session_terms;
 
     let effective_app_name = effective_window.and_then(|w| w.app_name.as_deref());
+    let effective_window_title = effective_window.and_then(|w| w.window_title.as_deref());
     let has_rich_context = editor_ctx.is_some()
         || !recent_utterances.is_empty()
         || !session_terms.is_empty()
@@ -1278,6 +1464,60 @@ async fn post_process_transcription_with_telemetry(
     let has_selected_text = editor_ctx
         .and_then(|e| e.selected_text.as_deref())
         .is_some_and(|s| !s.trim().is_empty());
+
+    // Round 1/2: Classify ASR model tier and utterance intent profile.
+    let model_tier = pony_speak_core::context::intent_profile::asr_model_tier_from_id_or_arch(
+        &settings.selected_model,
+        None,
+    );
+    let intent_profile = pony_speak_core::context::intent_profile::detect_intent_profile(
+        effective_app_name,
+        effective_window_title,
+        has_selected_text,
+        transcription,
+    );
+
+    // 0ms fast-path for ultra-short clean confirmations (e.g., 好 / 收到 / 没问题)
+    // when no text is selected.
+    if intent_profile
+        == pony_speak_core::context::intent_profile::PolishIntentProfile::PassthroughLight
+        && !has_selected_text
+    {
+        debug!(
+            "PassthroughLight 0ms fast-path bypassed LLM post-processing (chars={})",
+            transcription.trim().chars().count()
+        );
+        return PostProcessOutcome::Done(transcription.trim().to_string());
+    }
+
+    // Preserve user-overridden custom prompts 100%; upgrade only the default prompt
+    // to the cache-friendly two-layer intent-profile system prompt.
+    let effective_prompt = if selected_prompt_id == crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID {
+        pony_speak_core::context::intent_profile::build_intent_profile_system_prompt(
+            intent_profile,
+            model_tier,
+            &settings.custom_words,
+            &[],
+        )
+    } else {
+        prompt.clone()
+    };
+
+    let expected_lang =
+        (settings.selected_language != "auto").then_some(settings.selected_language.as_str());
+    let chinese_script = match settings.chinese_script {
+        crate::settings::ChineseScript::AsTranscribed => None,
+        crate::settings::ChineseScript::Simplified => Some("simplified"),
+        crate::settings::ChineseScript::TraditionalTw => Some("traditional_tw"),
+        crate::settings::ChineseScript::TraditionalHk => Some("traditional_hk"),
+    };
+    let asr_meta = pony_speak_core::context::budget::AsrSignalMetadata {
+        model_tier,
+        expected_lang,
+        chinese_script,
+        ..Default::default()
+    };
+
     let context_features_enabled = settings.context_editor_enabled
         || settings.context_session_memory_enabled
         || effective_ocr_enabled
@@ -1294,7 +1534,7 @@ async fn post_process_transcription_with_telemetry(
 
     let mut assembled_estimated_tokens = 0usize;
     let (mut system_prompt, user_content) = if use_structured_xml {
-        let assembled = crate::context::budget::assemble_context_xml(
+        let assembled = pony_speak_core::context::budget::assemble_context_xml_with_asr(
             &crate::context::budget::ContextAssemblyInput {
                 app_name: effective_app_name,
                 scene_hint,
@@ -1305,29 +1545,33 @@ async fn post_process_transcription_with_telemetry(
                 session_terms,
                 screen_terms,
             },
+            Some(&asr_meta),
             token_budget,
         );
         assembled_estimated_tokens = assembled.estimated_tokens;
         debug!(
-            "Assembled structured polish context (est_tokens={}, budget={})",
-            assembled.estimated_tokens, token_budget
+            "Assembled structured polish context (est_tokens={}, budget={}, intent={}, tier={})",
+            assembled.estimated_tokens,
+            token_budget,
+            intent_profile.as_str(),
+            model_tier.as_str()
         );
         build_cache_friendly_prompts_with_context_and_rules(
-            &prompt,
+            &effective_prompt,
             transcription,
             &settings.custom_words,
             effective_app_name,
-            effective_window.and_then(|w| w.window_title.as_deref()),
+            effective_window_title,
             &assembled,
             &context_rules,
         )
     } else {
         build_cache_friendly_prompts(
-            &prompt,
+            &effective_prompt,
             transcription,
             &settings.custom_words,
             effective_app_name,
-            effective_window.and_then(|w| w.window_title.as_deref()),
+            effective_window_title,
         )
     };
 
@@ -1504,6 +1748,12 @@ async fn post_process_transcription_with_telemetry(
                                 provider.id,
                                 result.len()
                             );
+                            spawn_post_polish_guardrail(
+                                settings,
+                                transcription,
+                                &result,
+                                editor_ctx.and_then(|e| e.selected_text.as_deref()),
+                            );
                             return PostProcessOutcome::Done(result);
                         } else {
                             let metrics = crate::observability::compute_polish_outcome_metrics(
@@ -1625,6 +1875,12 @@ async fn post_process_transcription_with_telemetry(
                 "LLM post-processing succeeded for provider '{}'. Output length: {} chars",
                 provider.id,
                 content.len()
+            );
+            spawn_post_polish_guardrail(
+                settings,
+                transcription,
+                &content,
+                editor_ctx.and_then(|e| e.selected_text.as_deref()),
             );
             PostProcessOutcome::Done(content)
         }
@@ -1810,11 +2066,7 @@ impl ShortcutAction for TranscribeAction {
         // Get the microphone mode to determine audio feedback timing
         let plan_started = Instant::now();
         let settings = get_settings(app);
-        if is_post_process_ready(&settings) {
-            if let Some(provider) = settings.active_post_process_provider() {
-                crate::llm_client::prewarm_connection(provider);
-            }
-        }
+        prewarm_pipeline_connections(&settings);
         let is_always_on = settings.always_on_microphone;
 
         let selected_model_info = app
@@ -3142,8 +3394,8 @@ impl ShortcutAction for CommitPreviewAction {
         let captured_window_handle = lookup_session_window_handle(source_session);
 
         let preview_text = crate::hands_free::take_latest_preview_text();
-        let trimmed = preview_text.trim().to_string();
-        if trimmed.is_empty() {
+        let raw_trimmed = preview_text.trim().to_string();
+        if raw_trimmed.is_empty() {
             debug!("CommitPreviewAction ignored: no live preview text available");
             return;
         }
@@ -3156,13 +3408,25 @@ impl ShortcutAction for CommitPreviewAction {
             return;
         }
 
+        let current_window_handle = crate::active_app::get_foreground_window_handle();
+        let (trimmed, reused_speculative) = match take_matching_speculative_preview(
+            source_session,
+            &raw_trimmed,
+            captured_window_handle,
+            current_window_handle,
+        ) {
+            Some(polished) => (polished, true),
+            None => (raw_trimmed, false),
+        };
+
         let settings = get_settings(app);
         let keep_hands_free = crate::hands_free::is_active() && settings.hands_free_mode;
 
         info!(
-            "CommitPreviewAction triggered: pushing {} preview chars directly (keep_hands_free={})",
+            "CommitPreviewAction triggered: pushing {} preview chars directly (keep_hands_free={}, reused_speculative={})",
             trimmed.chars().count(),
-            keep_hands_free
+            keep_hands_free,
+            reused_speculative
         );
 
         // Advance session id so any in-flight cancelled pipeline knows it no
