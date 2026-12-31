@@ -14,6 +14,7 @@ import type {
   ShortcutActivation,
   VadBackend,
   LanguageDetectionMode,
+  VisualContextPolicy,
 } from "@/bindings";
 import { commands } from "@/bindings";
 import { notify } from "@/stores/noticeStore";
@@ -195,6 +196,16 @@ const settingUpdaters: {
     commands.changeContextScreenOcrEnabledSetting(value as boolean),
   context_multimodal_screenshot_enabled: (value) =>
     commands.changeContextMultimodalScreenshotEnabledSetting(value as boolean),
+  visual_context_mode: (value) =>
+    commands.changeVisualContextModeSetting(value as VisualContextPolicy),
+  decision_enabled: (value) =>
+    commands.changeDecisionEnabledSetting(value as boolean),
+  decision_base_url: (value) =>
+    commands.changeDecisionBaseUrlSetting((value as string | null) ?? null),
+  decision_model: (value) =>
+    commands.changeDecisionModelSetting((value as string | null) ?? null),
+  decision_api_key: (value) =>
+    commands.changeDecisionApiKeySetting((value as string | null) ?? null),
   lazy_stream_close: (value) =>
     commands.changeLazyStreamCloseSetting(value as boolean),
   airpods_mode: async (value) => {

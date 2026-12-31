@@ -20,6 +20,17 @@ pub const SPAN_TRANSCRIPTION_PREVIEW: &str = "transcription.preview";
 pub const SPAN_TURN_DETECT: &str = "turn.detect";
 pub const SPAN_VOICEPRINT_VERIFY: &str = "voiceprint.verify";
 pub const SPAN_LLM_CHAT: &str = "llm.chat";
+pub const SPAN_DECISION_EVALUATE: &str = "decision.evaluate";
+
+pub const ATTR_DECISION_OPERATION: &str = "decision.operation";
+pub const ATTR_DECISION_PROTOCOL: &str = "decision.protocol";
+pub const ATTR_DECISION_ENDPOINT_HOST: &str = "decision.endpoint_host";
+pub const ATTR_DECISION_MODEL: &str = "decision.model";
+pub const ATTR_DECISION_TTFT_MS: &str = "decision.ttft_ms";
+pub const ATTR_DECISION_TOTAL_MS: &str = "decision.total_ms";
+pub const ATTR_DECISION_HTTP_STATUS: &str = "decision.http_status";
+pub const ATTR_DECISION_OUTCOME: &str = "decision.outcome";
+pub const ATTR_DECISION_VIA_PROXY_CLIENT: &str = "decision.via_proxy_client";
 pub const SPAN_PASTE_COMMIT: &str = "paste.commit";
 
 pub const ATTR_LANGFUSE_TRACE_NAME: &str = "langfuse.trace.name";
@@ -934,6 +945,108 @@ impl LlmChatSpan {
 }
 
 impl Drop for LlmChatSpan {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take() {
+            span.end();
+        }
+    }
+}
+
+/// Child span guard for a Gemini Decision 2 evaluation (`decision.evaluate`, Langfuse `generation`).
+/// Automatically attaches to `Context::current()` when invoked inside a `DictationTrace`
+/// (including async guardrail tasks spawned via `.with_context(parent_ctx)`).
+/// Never records raw transcript text, selected text, or API keys.
+pub struct DecisionSpan {
+    span: Option<SdkSpan>,
+}
+
+impl DecisionSpan {
+    pub fn start(
+        operation: &str,
+        protocol: &str,
+        endpoint_host: &str,
+        model: &str,
+        via_proxy_client: bool,
+    ) -> Self {
+        let span = with_tracer(|tracer| {
+            let builder = tracer
+                .span_builder(SPAN_DECISION_EVALUATE)
+                .with_kind(SpanKind::Client)
+                .with_attributes([
+                    KeyValue::new(ATTR_LANGFUSE_OBS_TYPE, "generation"),
+                    KeyValue::new(ATTR_DECISION_OPERATION, operation.to_string()),
+                    KeyValue::new(ATTR_DECISION_PROTOCOL, protocol.to_string()),
+                    KeyValue::new(ATTR_DECISION_ENDPOINT_HOST, endpoint_host.to_string()),
+                    KeyValue::new(ATTR_DECISION_MODEL, model.to_string()),
+                    KeyValue::new(ATTR_DECISION_VIA_PROXY_CLIENT, via_proxy_client),
+                ]);
+            let current = Context::current();
+            if current.has_active_span() {
+                tracer.build_with_context(builder, &current)
+            } else {
+                tracer.build(builder)
+            }
+        });
+        Self { span }
+    }
+
+    pub fn record_ttft_ms(&mut self, ttft_ms: f64) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_DECISION_TTFT_MS, ttft_ms));
+        }
+    }
+
+    pub fn record_total_ms(&mut self, total_ms: f64) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_DECISION_TOTAL_MS, total_ms));
+        }
+    }
+
+    pub fn record_http_status(&mut self, status_code: u16) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_HTTP_STATUS,
+                i64::from(status_code),
+            ));
+        }
+    }
+
+    pub fn record_outcome(&mut self, outcome: &str) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_DECISION_OUTCOME, outcome.to_string()));
+            if outcome != "ok" {
+                span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "WARNING"));
+            }
+        }
+    }
+
+    pub fn record_usage(&mut self, input_tokens: Option<u64>, output_tokens: Option<u64>) {
+        let Some(span) = self.span.as_mut() else {
+            return;
+        };
+        if let Some(input) = input_tokens {
+            span.set_attribute(KeyValue::new(
+                ATTR_GEN_AI_USAGE_INPUT_TOKENS,
+                i64::try_from(input).unwrap_or(i64::MAX),
+            ));
+        }
+        if let Some(output) = output_tokens {
+            span.set_attribute(KeyValue::new(
+                ATTR_GEN_AI_USAGE_OUTPUT_TOKENS,
+                i64::try_from(output).unwrap_or(i64::MAX),
+            ));
+        }
+    }
+
+    pub fn record_error(&mut self, message: &str) {
+        if let Some(span) = self.span.as_mut() {
+            span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "ERROR"));
+            span.set_status(Status::error(message.to_string()));
+        }
+    }
+}
+
+impl Drop for DecisionSpan {
     fn drop(&mut self) {
         if let Some(mut span) = self.span.take() {
             span.end();
