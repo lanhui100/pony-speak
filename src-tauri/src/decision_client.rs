@@ -89,10 +89,10 @@ impl DecisionClientConfig {
             return None;
         }
 
-        let active_provider = settings.active_post_process_provider();
-        if active_provider.is_some_and(|p| p.id == "apple_intelligence") {
+        if settings.post_process_provider_id == "apple_intelligence" {
             return None;
         }
+        let active_provider = settings.active_post_process_provider();
 
         let custom_provider = active_provider.filter(|p| p.id == "custom");
         let custom_base_url = custom_provider
