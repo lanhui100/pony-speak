@@ -2355,6 +2355,16 @@ impl ShortcutAction for TranscribeAction {
                 // have replaced it.
                 let input_silent = rm.last_input_silent();
                 let (mut capture_rms_stats, capture_device_key) = rm.last_rms_stats_with_device();
+                let audio_pipeline_recorded = if let Some(trace) = captured_trace.as_ref() {
+                    record_audio_pipeline_for_capture(
+                        trace,
+                        &get_settings(&ah),
+                        &capture_rms_stats,
+                    );
+                    true
+                } else {
+                    false
+                };
                 debug!(
                     "Recording stopped and samples retrieved in {:?}, sample count: {}",
                     stop_recording_time.elapsed(),
@@ -2403,6 +2413,13 @@ impl ShortcutAction for TranscribeAction {
                             captured_app_category,
                         )
                     });
+                    if !audio_pipeline_recorded {
+                        record_audio_pipeline_for_capture(
+                            &dictation_trace,
+                            &get_settings(&ah),
+                            &capture_rms_stats,
+                        );
+                    }
 
                     // Enhanced voiceprint gate (speaker verification + optional segment filter).
                     // When a live stream is already running and audio won't be short-clip padded
@@ -2548,6 +2565,12 @@ impl ShortcutAction for TranscribeAction {
                                 tm.cancel_stream();
                                 let prev_rejected = capture_rms_stats.rejected_voiced_frames;
                                 let prev_penalty = capture_rms_stats.mean_acoustic_penalty_db;
+                                let prev_ambient_floor = capture_rms_stats.ambient_noise_floor_rms;
+                                let prev_ambient_regime = capture_rms_stats.ambient_regime;
+                                let prev_hold_capped = capture_rms_stats.hold_capped_count;
+                                let prev_prefill_trimmed =
+                                    capture_rms_stats.prefill_trimmed_samples;
+                                let prev_denoiser = capture_rms_stats.denoiser;
                                 capture_rms_stats = crate::audio_toolkit::CaptureRmsStats::from_pcm(
                                     &filtered,
                                     512,
@@ -2555,6 +2578,11 @@ impl ShortcutAction for TranscribeAction {
                                 );
                                 capture_rms_stats.rejected_voiced_frames = prev_rejected;
                                 capture_rms_stats.mean_acoustic_penalty_db = prev_penalty;
+                                capture_rms_stats.ambient_noise_floor_rms = prev_ambient_floor;
+                                capture_rms_stats.ambient_regime = prev_ambient_regime;
+                                capture_rms_stats.hold_capped_count = prev_hold_capped;
+                                capture_rms_stats.prefill_trimmed_samples = prev_prefill_trimmed;
+                                capture_rms_stats.denoiser = prev_denoiser;
                                 samples = filtered;
                             }
 
@@ -2723,7 +2751,9 @@ impl ShortcutAction for TranscribeAction {
                             let nf_rejection = crate::audio_toolkit::evaluate_post_asr_near_field(
                                 crate::audio_toolkit::PostAsrNearFieldInput {
                                     enabled: nf_settings.near_field_gate_enabled,
-                                    sensitivity: nf_settings.near_field_gate_sensitivity,
+                                    sensitivity: crate::settings::effective_near_field_sensitivity(
+                                        &nf_settings,
+                                    ),
                                     rms_stats: capture_rms_stats,
                                     text: &transcription,
                                     audio_duration_ms: unpadded_duration_ms,
@@ -3133,12 +3163,13 @@ impl ShortcutAction for TranscribeAction {
                                                         paste_time.elapsed()
                                                     );
                                                     if let Some(p75) =
-                                                        capture_rms_stats.speech_p75_rms
+                                                        capture_rms_stats.raw_speech_p75_rms.or(capture_rms_stats.speech_p75_rms)
                                                     {
-                                                        crate::settings::update_near_field_baseline(
+                                                        let _ = crate::settings::update_near_field_baseline_with_noise_floor(
                                                             &ah_clone,
                                                             Some(capture_device_key.as_str()),
                                                             p75,
+                                                            (capture_rms_stats.ambient_noise_floor_rms > 0.0).then_some(capture_rms_stats.ambient_noise_floor_rms),
                                                         );
                                                     }
                                                     if !post_process_failed {
@@ -3653,6 +3684,38 @@ pub static ACTION_MAP: Lazy<HashMap<String, Arc<dyn ShortcutAction>>> = Lazy::ne
     );
     map
 });
+
+fn record_audio_pipeline_for_capture(
+    trace: &crate::observability::DictationTrace,
+    settings: &crate::settings::AppSettings,
+    stats: &crate::audio_toolkit::CaptureRmsStats,
+) {
+    let vad_backend = match settings.vad_backend {
+        crate::settings::VadBackend::Silero => "silero",
+        crate::settings::VadBackend::Earshot => "earshot",
+    };
+    let prefill_trimmed_ms = ((stats.prefill_trimmed_samples as u64).saturating_mul(1000)
+        / crate::audio_toolkit::constants::WHISPER_SAMPLE_RATE as u64)
+        .min(i64::MAX as u64) as i64;
+    trace.record_audio_pipeline(&crate::observability::AudioPipelineMetrics {
+        noise_suppression_enabled: settings.noise_suppression_enabled,
+        denoiser_requested: stats.denoiser.requested_backend.as_str(),
+        denoiser_backend: stats.denoiser.active_backend.as_str(),
+        spectral_suppressor_active: stats.denoiser.spectral_suppressor_active,
+        near_field_mode: crate::settings::effective_near_field_sensitivity(settings).as_str(),
+        vad_enabled: settings.vad_enabled,
+        vad_backend,
+        voiceprint_enabled: settings.voiceprint_enabled,
+        ambient_regime: stats.ambient_regime.as_str(),
+        ambient_noise_floor_dbfs: crate::audio_toolkit::audio::rms_to_dbfs(
+            stats.ambient_noise_floor_rms,
+        ) as f64,
+        noise_attenuation_db: stats.denoiser.noise_attenuation_db.map(|v| v as f64),
+        denoiser_ms: stats.denoiser.denoiser_ms.min(i64::MAX as u64) as i64,
+        hold_capped_count: stats.hold_capped_count.min(i64::MAX as usize) as i64,
+        prefill_trimmed_ms,
+    });
+}
 
 #[cfg(test)]
 mod tests {

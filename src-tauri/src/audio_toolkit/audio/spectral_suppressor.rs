@@ -17,7 +17,7 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 
-use super::near_field_gate::NearFieldSensitivity;
+use super::near_field_gate::{AmbientRegime, NearFieldSensitivity};
 
 /// 256-sample STFT window (16 ms at 16 kHz).
 pub const SPECTRAL_FFT_LEN: usize = 256;
@@ -49,6 +49,8 @@ const PSD_EPS: f32 = 1e-10;
 /// Minimum linear spectral gain floor for each near-field sensitivity preset.
 pub fn spectral_gain_floor(sensitivity: NearFieldSensitivity) -> f32 {
     match sensitivity {
+        // Adaptive default (~ -10.5 dB); updated dynamically per AmbientRegime
+        NearFieldSensitivity::Auto => 0.30,
         // Max -6 dB attenuation
         NearFieldSensitivity::Relaxed => 0.50,
         // Max -9 dB attenuation
@@ -137,6 +139,23 @@ impl SpectralNearFieldSuppressor {
 
     pub fn has_noise_estimate(&self) -> bool {
         self.has_noise_estimate
+    }
+
+    /// Clear buffered noise remainder on `Noise -> Speech` transitions while
+    /// preserving the learned `noise_psd` estimate.
+    pub fn reset_noise_pending(&mut self) {
+        self.pending_noise.clear();
+        self.noise_analysis_buf.fill(0.0);
+        self.noise_primed = false;
+    }
+
+    /// Adapt attenuation floor dynamically for `Auto` mode based on ambient noise regime.
+    pub fn set_gain_floor_for_regime(&mut self, regime: AmbientRegime) {
+        self.gain_floor = match regime {
+            AmbientRegime::Quiet => 0.45,
+            AmbientRegime::Moderate => 0.32,
+            AmbientRegime::Noisy => 0.22,
+        };
     }
 
     /// Update the per-bin background / far-field noise PSD from a frame

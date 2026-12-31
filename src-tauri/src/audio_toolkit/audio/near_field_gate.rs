@@ -59,16 +59,53 @@ const NOISE_FLOOR_TAU_UP_MS: f64 = 1_600.0;
 /// Noise-floor EMA release time constant (ms) when ambient energy drops.
 const NOISE_FLOOR_TAU_DOWN_MS: f64 = 210.0;
 
+/// Automatically classified ambient noise regime based on raw HPF noise floor
+/// and rejected far-field burst pressure.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbientRegime {
+    /// Quiet room (`noise_floor_rms < 0.0056`, ~ -45 dBFS).
+    #[default]
+    Quiet,
+    /// Moderate background noise (`-45 dBFS .. -35 dBFS`).
+    Moderate,
+    /// Noisy environment (`>= -35 dBFS` or sustained far-field chatter).
+    Noisy,
+}
+
+impl AmbientRegime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::Moderate => "moderate",
+            Self::Noisy => "noisy",
+        }
+    }
+}
+
+/// Convert linear RMS amplitude in `[0, 1]` to dBFS (clamped at -120 dBFS).
+pub fn rms_to_dbfs(rms: f32) -> f32 {
+    if !rms.is_finite() || rms <= 1e-6 {
+        -120.0
+    } else {
+        (20.0 * (rms as f64).log10()) as f32
+    }
+}
+
 /// Sensitivity preset for the near-field energy gate.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum NearFieldSensitivity {
+    /// Automatic environment-adaptive mode (default): dynamically adjusts open/hold
+    /// thresholds, hold timeout, prefill trimming, and L2 reverb penalty based on
+    /// real-time raw ambient noise floor.
+    #[default]
+    Auto,
     /// Wide tolerance (-15 dB open / -22 dB hold): best for quiet speakers or
     /// microphones placed farther away.
     Relaxed,
-    /// Default everyday setting (-11 dB open / -18 dB hold): blocks typical
+    /// Everyday static setting (-11 dB open / -18 dB hold): blocks typical
     /// distant TV / office chatter while preserving natural speech.
-    #[default]
     Balanced,
     /// Aggressive far-field rejection (-8 dB open / -15 dB hold): best for
     /// noisy shared offices when speaking close to the mic.
@@ -76,19 +113,65 @@ pub enum NearFieldSensitivity {
 }
 
 impl NearFieldSensitivity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Relaxed => "relaxed",
+            Self::Balanced => "balanced",
+            Self::Strict => "strict",
+        }
+    }
+
     /// Returns `(open_ratio, hold_ratio, snr_margin, min_open_rms, min_hold_rms)`.
     ///
     /// Ratios are linear amplitude multipliers relative to `baseline_rms`:
     /// - `-8 dB`  ≈ `0.3981`
     /// - `-11 dB` ≈ `0.2818`
+    /// - `-12 dB` ≈ `0.2512`
     /// - `-15 dB` ≈ `0.1778`
     /// - `-18 dB` ≈ `0.1259`
     /// - `-22 dB` ≈ `0.0794`
     pub const fn params(self) -> (f32, f32, f32, f32, f32) {
+        self.params_for_regime(AmbientRegime::Quiet)
+    }
+
+    /// Regime-aware parameters: static presets ignore `regime`, while `Auto`
+    /// smoothly tightens gating as ambient noise rises.
+    pub const fn params_for_regime(self, regime: AmbientRegime) -> (f32, f32, f32, f32, f32) {
         match self {
+            Self::Auto => match regime {
+                AmbientRegime::Quiet => (0.2512, 0.1122, 2.4, 0.008, 0.004),
+                AmbientRegime::Moderate => (0.2818, 0.1259, 2.7, 0.011, 0.005),
+                AmbientRegime::Noisy => (0.3981, 0.1778, 3.2, 0.016, 0.008),
+            },
             Self::Relaxed => (0.1778, 0.0794, 2.0, 0.006, 0.003),
             Self::Balanced => (0.2818, 0.1259, 2.5, 0.010, 0.005),
             Self::Strict => (0.3981, 0.1778, 3.2, 0.015, 0.007),
+        }
+    }
+
+    /// Maximum hold duration (ms) without re-crossing `open_threshold`.
+    pub const fn max_hold_without_reopen_ms(self, regime: AmbientRegime) -> u64 {
+        match self {
+            Self::Auto => match regime {
+                AmbientRegime::Quiet => MAX_HOLD_WITHOUT_REOPEN_MS,
+                AmbientRegime::Moderate => 1_000,
+                AmbientRegime::Noisy => 650,
+            },
+            Self::Relaxed | Self::Balanced => MAX_HOLD_WITHOUT_REOPEN_MS,
+            Self::Strict => 800,
+        }
+    }
+
+    /// Maximum L2 far-field acoustic penalty (dB) applied to `open_threshold`.
+    pub const fn max_far_field_penalty_db(self, regime: AmbientRegime) -> f32 {
+        match self {
+            Self::Auto => match regime {
+                AmbientRegime::Quiet => MAX_FAR_FIELD_PENALTY_DB,
+                AmbientRegime::Moderate => 4.5,
+                AmbientRegime::Noisy => 6.0,
+            },
+            Self::Relaxed | Self::Balanced | Self::Strict => MAX_FAR_FIELD_PENALTY_DB,
         }
     }
 }
@@ -541,6 +624,14 @@ pub struct NearFieldGateTelemetry {
     pub rejected_voiced_frames: usize,
     /// Mean L2 acoustic penalty (in dB) observed across voiced frames in this session.
     pub mean_acoustic_penalty_db: f32,
+    /// Last tracked raw ambient noise floor RMS.
+    pub ambient_noise_floor_rms: f32,
+    /// Classified ambient noise regime at end of session.
+    pub ambient_regime: AmbientRegime,
+    /// Number of times hold-without-reopen timeout closed the gate.
+    pub hold_capped_count: usize,
+    /// Number of prefill samples trimmed in noisy regimes.
+    pub prefill_trimmed_samples: usize,
 }
 
 /// Summary of RMS energy and near-field gate telemetry observed during a completed recording session.
@@ -548,6 +639,8 @@ pub struct NearFieldGateTelemetry {
 pub struct CaptureRmsStats {
     /// 75th-percentile RMS of active speech frames, if enough frames were captured.
     pub speech_p75_rms: Option<f32>,
+    /// 75th-percentile RMS of raw (pre-denoise) active speech frames.
+    pub raw_speech_p75_rms: Option<f32>,
     /// Peak frame RMS observed across active speech frames.
     pub max_frame_rms: f32,
     /// Number of active speech frames observed.
@@ -558,17 +651,33 @@ pub struct CaptureRmsStats {
     pub rejected_voiced_frames: usize,
     /// Mean L2 acoustic penalty (dB) observed across voiced frames during capture.
     pub mean_acoustic_penalty_db: f32,
+    /// Raw ambient noise floor RMS observed during non-speech frames.
+    pub ambient_noise_floor_rms: f32,
+    /// Classified ambient noise regime during capture.
+    pub ambient_regime: AmbientRegime,
+    /// Number of times hold-without-reopen cap forced the gate closed.
+    pub hold_capped_count: usize,
+    /// Number of leading noisy prefill samples trimmed on speech onset.
+    pub prefill_trimmed_samples: usize,
+    /// Per-recording denoiser routing, runtime, and noise attenuation telemetry.
+    pub denoiser: super::denoiser::DenoiserTelemetry,
 }
 
 impl Default for CaptureRmsStats {
     fn default() -> Self {
         Self {
             speech_p75_rms: None,
+            raw_speech_p75_rms: None,
             max_frame_rms: 0.0,
             active_speech_frames: 0,
             baseline_rms: DEFAULT_NEAR_FIELD_BASELINE_RMS,
             rejected_voiced_frames: 0,
             mean_acoustic_penalty_db: 0.0,
+            ambient_noise_floor_rms: INITIAL_NOISE_FLOOR_RMS,
+            ambient_regime: AmbientRegime::Quiet,
+            hold_capped_count: 0,
+            prefill_trimmed_samples: 0,
+            denoiser: super::denoiser::DenoiserTelemetry::default(),
         }
     }
 }
@@ -577,7 +686,7 @@ impl CaptureRmsStats {
     /// Relative speech level in dB compared to the active near-field baseline.
     /// Negative values indicate speech quieter than the personal baseline.
     pub fn energy_ratio_db(&self) -> Option<f32> {
-        let p75 = self.speech_p75_rms?;
+        let p75 = self.raw_speech_p75_rms.or(self.speech_p75_rms)?;
         let base = sanitize_baseline(self.baseline_rms);
         if p75 <= 1e-7 || !p75.is_finite() {
             return None;
@@ -607,13 +716,14 @@ impl CaptureRmsStats {
                 }
             }
         }
+        let p75 = compute_p75_rms(&frame_rms);
         Self {
-            speech_p75_rms: compute_p75_rms(&frame_rms),
+            speech_p75_rms: p75,
+            raw_speech_p75_rms: p75,
             max_frame_rms: max_rms,
             active_speech_frames: frame_rms.len(),
             baseline_rms: sanitize_baseline(baseline_rms),
-            rejected_voiced_frames: 0,
-            mean_acoustic_penalty_db: 0.0,
+            ..Self::default()
         }
     }
 
@@ -697,6 +807,26 @@ pub fn update_baseline_ema(current: Option<f32>, observed_p75_rms: f32) -> Optio
     }
 }
 
+/// Minimum speech-to-ambient-noise linear ratio (~6 dB SNR) required before
+/// trusting a recording to update the learned near-field baseline.
+const MIN_BASELINE_UPDATE_SNR_RATIO: f32 = 2.0;
+
+/// SNR-guarded baseline EMA update: refuses to let low-SNR noisy recordings
+/// corrupt `baseline_rms`, while preserving normal convergence on clean near-field speech.
+pub fn update_baseline_ema_snr_guarded(
+    current: Option<f32>,
+    observed_p75_rms: f32,
+    ambient_noise_floor_rms: f32,
+) -> Option<f32> {
+    if ambient_noise_floor_rms.is_finite()
+        && ambient_noise_floor_rms > 0.0
+        && observed_p75_rms < ambient_noise_floor_rms * MIN_BASELINE_UPDATE_SNR_RATIO
+    {
+        return None;
+    }
+    update_baseline_ema(current, observed_p75_rms)
+}
+
 /// Stateful per-recording near-field hysteresis gate.
 #[derive(Debug, Clone)]
 pub struct NearFieldGate {
@@ -709,10 +839,12 @@ pub struct NearFieldGate {
     noise_floor_alpha_up: f32,
     noise_floor_alpha_down: f32,
     noise_floor_rms: f32,
+    current_regime: AmbientRegime,
     hpf: HighPassFilter2ndOrder,
     acoustic: AcousticNearFieldAnalyzer,
     last_acoustic_cue: AcousticCue,
     rejected_voiced_frames: usize,
+    hold_capped_count: usize,
     acoustic_penalty_sum_db: f64,
     acoustic_voiced_frames: usize,
 }
@@ -745,10 +877,12 @@ impl NearFieldGate {
             noise_floor_alpha_up,
             noise_floor_alpha_down,
             noise_floor_rms: INITIAL_NOISE_FLOOR_RMS,
+            current_regime: AmbientRegime::Quiet,
             hpf: HighPassFilter2ndOrder::speech_default(),
             acoustic: AcousticNearFieldAnalyzer::new(sanitized.frame_samples),
             last_acoustic_cue: AcousticCue::default(),
             rejected_voiced_frames: 0,
+            hold_capped_count: 0,
             acoustic_penalty_sum_db: 0.0,
             acoustic_voiced_frames: 0,
         }
@@ -759,12 +893,78 @@ impl NearFieldGate {
         self.hangover_remaining = 0;
         self.frames_since_open_crossing = 0;
         self.noise_floor_rms = INITIAL_NOISE_FLOOR_RMS;
+        self.current_regime = AmbientRegime::Quiet;
         self.hpf.reset();
         self.acoustic.reset();
         self.last_acoustic_cue = AcousticCue::default();
         self.rejected_voiced_frames = 0;
+        self.hold_capped_count = 0;
         self.acoustic_penalty_sum_db = 0.0;
         self.acoustic_voiced_frames = 0;
+    }
+
+    /// Current hysteresis-stabilized ambient noise regime.
+    ///
+    /// Note: Because `noise_floor_rms` is capped at `baseline_rms * MAX_NOISE_FLOOR_RATIO`
+    /// (`0.6`) to prevent lockout on very quiet microphones, devices with
+    /// `baseline_rms <= 0.030` reach `Noisy` only via combined floor + rejected
+    /// chatter pressure (or stay in `Moderate`).
+    pub fn ambient_regime(&self) -> AmbientRegime {
+        self.current_regime
+    }
+
+    /// Update `current_regime` using Schmitt-trigger enter/exit deadbands so a
+    /// noise floor hovering near a boundary cannot oscillate frame-by-frame.
+    fn refresh_ambient_regime(&mut self) {
+        let nf = self.noise_floor_rms;
+        let chatter_enter = nf >= 0.010 && self.rejected_voiced_frames >= 8;
+        let chatter_hold = nf >= 0.008 && self.rejected_voiced_frames >= 8;
+        self.current_regime = match self.current_regime {
+            AmbientRegime::Quiet => {
+                if nf >= 0.018 || chatter_enter {
+                    AmbientRegime::Noisy
+                } else if nf >= 0.0056 {
+                    AmbientRegime::Moderate
+                } else {
+                    AmbientRegime::Quiet
+                }
+            }
+            AmbientRegime::Moderate => {
+                if nf >= 0.018 || chatter_enter {
+                    AmbientRegime::Noisy
+                } else if nf < 0.0044 {
+                    AmbientRegime::Quiet
+                } else {
+                    AmbientRegime::Moderate
+                }
+            }
+            AmbientRegime::Noisy => {
+                if nf < 0.014 && !chatter_hold {
+                    if nf < 0.0044 {
+                        AmbientRegime::Quiet
+                    } else {
+                        AmbientRegime::Moderate
+                    }
+                } else {
+                    AmbientRegime::Noisy
+                }
+            }
+        };
+    }
+
+    fn effective_max_hold_frames(&self) -> usize {
+        let ms = self
+            .config
+            .sensitivity
+            .max_hold_without_reopen_ms(self.ambient_regime());
+        if ms == MAX_HOLD_WITHOUT_REOPEN_MS {
+            return self.max_hold_without_reopen_frames;
+        }
+        let sr = constants::WHISPER_SAMPLE_RATE as u64;
+        let denominator = (self.config.frame_samples as u64)
+            .saturating_mul(1000)
+            .max(1);
+        (ms * sr).div_ceil(denominator).max(1) as usize
     }
 
     /// Per-session near-field gate telemetry snapshot (monotonic until `reset()`).
@@ -778,6 +978,10 @@ impl NearFieldGate {
         NearFieldGateTelemetry {
             rejected_voiced_frames: self.rejected_voiced_frames,
             mean_acoustic_penalty_db,
+            ambient_noise_floor_rms: self.noise_floor_rms,
+            ambient_regime: self.ambient_regime(),
+            hold_capped_count: self.hold_capped_count,
+            prefill_trimmed_samples: 0,
         }
     }
 
@@ -801,7 +1005,9 @@ impl NearFieldGate {
 
     /// Current RMS threshold required to open the gate from idle/closed state.
     pub fn open_threshold(&self) -> f32 {
-        let (open_ratio, _, snr_margin, min_open_rms, _) = self.config.sensitivity.params();
+        let regime = self.ambient_regime();
+        let (open_ratio, _, snr_margin, min_open_rms, _) =
+            self.config.sensitivity.params_for_regime(regime);
         let by_baseline = (self.config.baseline_rms * open_ratio).max(min_open_rms);
         let by_noise = self.noise_floor_rms * snr_margin;
         let ceiling = self.config.baseline_rms * MAX_OPEN_THRESHOLD_RATIO;
@@ -810,7 +1016,8 @@ impl NearFieldGate {
 
     /// Lower RMS threshold used to keep the gate open while speech is active.
     pub fn hold_threshold(&self) -> f32 {
-        let (_, hold_ratio, _, _, min_hold_rms) = self.config.sensitivity.params();
+        let regime = self.ambient_regime();
+        let (_, hold_ratio, _, _, min_hold_rms) = self.config.sensitivity.params_for_regime(regime);
         let by_baseline = (self.config.baseline_rms * hold_ratio).max(min_hold_rms);
         by_baseline.min(self.open_threshold() * 0.75)
     }
@@ -881,32 +1088,57 @@ impl NearFieldGate {
             self.acoustic_voiced_frames += 1;
         }
 
+        let regime = self.ambient_regime();
         let base_open_th = self.open_threshold();
-        let (_, _, _, min_open_rms, _) = self.config.sensitivity.params();
+        let (_, _, _, min_open_rms, _) = self.config.sensitivity.params_for_regime(regime);
         let ceiling = self.config.baseline_rms * MAX_OPEN_THRESHOLD_RATIO;
         let floor = min_open_rms.min(ceiling);
-        let penalty_mult = (cue.penalty_db * (std::f32::consts::LN_10 / 20.0)).exp();
+        // Scale positive far-field penalty when Auto mode enters Moderate/Noisy regimes.
+        let max_far_penalty = self.config.sensitivity.max_far_field_penalty_db(regime);
+        let effective_penalty_db =
+            if cue.penalty_db > 0.0 && max_far_penalty > MAX_FAR_FIELD_PENALTY_DB {
+                (cue.penalty_db * (max_far_penalty / MAX_FAR_FIELD_PENALTY_DB)).min(max_far_penalty)
+            } else {
+                cue.penalty_db
+            };
+        let penalty_mult = (effective_penalty_db * (std::f32::consts::LN_10 / 20.0)).exp();
         let open_th = (base_open_th * penalty_mult).clamp(floor, ceiling);
         let hold_th = self.hold_threshold();
+        let max_hold_frames = self.effective_max_hold_frames();
 
         if self.is_open {
             if rms >= open_th {
                 self.frames_since_open_crossing = 0;
                 self.hangover_remaining = self.hangover_frames;
                 true
-            } else if rms >= hold_th
-                && self.frames_since_open_crossing < self.max_hold_without_reopen_frames
-            {
+            } else if rms >= hold_th && self.frames_since_open_crossing < max_hold_frames {
                 self.frames_since_open_crossing += 1;
                 self.hangover_remaining = self.hangover_frames;
                 true
             } else if self.hangover_remaining > 0 {
+                if rms >= hold_th && self.frames_since_open_crossing >= max_hold_frames {
+                    self.hold_capped_count += 1;
+                    self.hangover_remaining = 0;
+                    self.is_open = false;
+                    self.frames_since_open_crossing = 0;
+                    self.acoustic.reset();
+                    self.last_acoustic_cue = AcousticCue::default();
+                    self.rejected_voiced_frames += 1;
+                    self.refresh_ambient_regime();
+                    return false;
+                }
                 self.hangover_remaining -= 1;
                 true
             } else {
+                if rms >= hold_th && self.frames_since_open_crossing >= max_hold_frames {
+                    self.hold_capped_count += 1;
+                }
                 self.is_open = false;
                 self.frames_since_open_crossing = 0;
+                self.acoustic.reset();
+                self.last_acoustic_cue = AcousticCue::default();
                 self.rejected_voiced_frames += 1;
+                self.refresh_ambient_regime();
                 false
             }
         } else if rms >= open_th {
@@ -916,6 +1148,7 @@ impl NearFieldGate {
             true
         } else {
             self.rejected_voiced_frames += 1;
+            self.refresh_ambient_regime();
             false
         }
     }
@@ -932,6 +1165,7 @@ impl NearFieldGate {
         let max_floor = self.config.baseline_rms * MAX_NOISE_FLOOR_RATIO;
         self.noise_floor_rms =
             (self.noise_floor_rms * (1.0 - alpha) + rms * alpha).clamp(0.0005, max_floor);
+        self.refresh_ambient_regime();
     }
 }
 
@@ -975,7 +1209,16 @@ pub struct PostAsrNearFieldInput<'a> {
 impl NearFieldSensitivity {
     /// Post-ASR thresholds: `(hard_reject_db, soft_reject_db, low_conf_threshold)`.
     pub const fn post_asr_params(self) -> (f32, f32, f32) {
+        self.post_asr_params_for_regime(AmbientRegime::Quiet)
+    }
+
+    pub const fn post_asr_params_for_regime(self, regime: AmbientRegime) -> (f32, f32, f32) {
         match self {
+            Self::Auto => match regime {
+                AmbientRegime::Quiet => (-17.0, -13.0, 0.52),
+                AmbientRegime::Moderate => (-15.0, -11.0, 0.58),
+                AmbientRegime::Noisy => (-13.0, -9.0, 0.65),
+            },
             Self::Relaxed => (-20.0, -16.0, 0.45),
             Self::Balanced => (-16.0, -12.0, 0.55),
             Self::Strict => (-13.0, -9.0, 0.65),
@@ -993,7 +1236,9 @@ pub fn evaluate_post_asr_near_field(
         return None;
     }
     let ratio_db = input.rms_stats.energy_ratio_db()?;
-    let (hard_reject_db, soft_reject_db, low_conf_th) = input.sensitivity.post_asr_params();
+    let (hard_reject_db, soft_reject_db, low_conf_th) = input
+        .sensitivity
+        .post_asr_params_for_regime(input.rms_stats.ambient_regime);
 
     // 1. Severe far-field energy deficit across a sustained clip
     if input.rms_stats.active_speech_frames >= MIN_STATS_ACTIVE_FRAMES && ratio_db <= hard_reject_db
@@ -1692,5 +1937,81 @@ mod tests {
         let t_reset = gate.telemetry();
         assert_eq!(t_reset.rejected_voiced_frames, 0);
         assert_eq!(t_reset.mean_acoustic_penalty_db, 0.0);
+    }
+
+    #[test]
+    fn auto_mode_adapts_regime_and_tightens_open_and_hold_cap_in_noisy_environment() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Auto, 0.08, 512);
+        let mut gate = NearFieldGate::new(cfg);
+
+        assert_eq!(gate.ambient_regime(), AmbientRegime::Quiet);
+        let quiet_open = gate.open_threshold();
+
+        // Feed sustained noisy ambient (~0.025 RMS) as non-speech frames.
+        let noisy_bg = speech_frame(0.025, 512);
+        for _ in 0..160 {
+            assert!(!gate.observe(&noisy_bg, false));
+        }
+        assert_eq!(gate.ambient_regime(), AmbientRegime::Noisy);
+        let noisy_open = gate.open_threshold();
+        assert!(
+            noisy_open > quiet_open * 1.3,
+            "Auto mode should tighten open threshold in Noisy regime (quiet={quiet_open:.4}, noisy={noisy_open:.4})"
+        );
+
+        // Open with strong near-field speech, then sustain hold-only chatter.
+        let near = speech_frame(0.08, 512);
+        assert!(gate.observe(&near, true));
+        let hold_only = speech_frame(0.018, 512);
+        let mut closed_at = None;
+        for step in 0..40 {
+            if !gate.observe(&hold_only, true) {
+                closed_at = Some(step);
+                break;
+            }
+        }
+        let closed_step = closed_at.expect("Noisy regime hold cap should force gate closed");
+        // 650 ms @ 32 ms/frame = 21 frames (much tighter than 1500 ms = 47 frames).
+        assert!(
+            closed_step <= 25,
+            "expected Noisy hold cap <= 25 frames, closed at {closed_step}"
+        );
+        assert!(gate.telemetry().hold_capped_count >= 1);
+    }
+
+    #[test]
+    fn snr_guarded_baseline_update_rejects_low_snr_noisy_recordings() {
+        // Low SNR (< 6 dB): speech 0.045 vs ambient 0.030 -> rejected
+        assert!(update_baseline_ema_snr_guarded(Some(0.07), 0.045, 0.030).is_none());
+        // Clean near-field (> 6 dB): speech 0.080 vs ambient 0.005 -> accepted
+        let updated = update_baseline_ema_snr_guarded(Some(0.07), 0.080, 0.005).unwrap();
+        assert!(updated > 0.07 && updated < 0.08);
+    }
+
+    #[test]
+    fn ambient_regime_uses_schmitt_hysteresis_to_prevent_boundary_chatter() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Auto, 0.08, 512);
+        let mut gate = NearFieldGate::new(cfg);
+
+        // Ramp into Moderate (>= 0.0056)
+        let mod_bg = speech_frame(0.008, 512);
+        for _ in 0..80 {
+            assert!(!gate.observe(&mod_bg, false));
+        }
+        assert_eq!(gate.ambient_regime(), AmbientRegime::Moderate);
+
+        // Dip slightly below 0.0056 (to 0.0050, above exit deadband 0.0044) -> stays Moderate
+        let hover_bg = speech_frame(0.0050, 512);
+        for _ in 0..40 {
+            assert!(!gate.observe(&hover_bg, false));
+        }
+        assert_eq!(gate.ambient_regime(), AmbientRegime::Moderate);
+
+        // Drop well below 0.0044 -> exits back to Quiet
+        let quiet_bg = speech_frame(0.001, 512);
+        for _ in 0..60 {
+            assert!(!gate.observe(&quiet_bg, false));
+        }
+        assert_eq!(gate.ambient_regime(), AmbientRegime::Quiet);
     }
 }
