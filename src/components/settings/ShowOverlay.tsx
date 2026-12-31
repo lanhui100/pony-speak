@@ -82,7 +82,8 @@ export const ShowOverlay: React.FC<ShowOverlayProps> = React.memo(
     const selectedStyle = (getSetting("overlay_style") ||
       "live") as OverlayStyle;
     const rawPosition = getSetting("overlay_position") as
-      OverlayPosition | undefined;
+      | OverlayPosition
+      | undefined;
     const selectedPosition: OverlayPosition =
       rawPosition && VALID_POSITIONS.has(rawPosition) ? rawPosition : "top";
 
