@@ -12,8 +12,6 @@ interface OcrModelDownloadProgress {
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { SettingContainer } from "../ui/SettingContainer";
 import { Button } from "../ui/Button";
-import { Input } from "../ui/Input";
-import { ApiKeyField } from "./PostProcessingSettingsApi/ApiKeyField";
 import { useSettings } from "../../hooks/useSettings";
 
 interface ContextAwarenessSettingsProps {
@@ -35,16 +33,6 @@ export const ContextAwarenessSettings: React.FC<ContextAwarenessSettingsProps> =
     const screenOcrEnabled = getSetting("context_screen_ocr_enabled") ?? true;
     const multimodalEnabled =
       getSetting("context_multimodal_screenshot_enabled") ?? false;
-    const decisionEnabled = getSetting("decision_enabled") ?? false;
-    const decisionApiKey = getSetting("decision_api_key") ?? "";
-    const decisionBaseUrl = getSetting("decision_base_url") ?? "";
-
-    const [decisionBaseUrlDraft, setDecisionBaseUrlDraft] =
-      useState(decisionBaseUrl);
-
-    useEffect(() => {
-      setDecisionBaseUrlDraft(decisionBaseUrl);
-    }, [decisionBaseUrl]);
 
     const [ocrStatus, setOcrStatus] = useState<OcrModelStatus | null>(null);
     const [downloadProgress, setDownloadProgress] =
@@ -257,82 +245,6 @@ export const ContextAwarenessSettings: React.FC<ContextAwarenessSettingsProps> =
               descriptionMode={descriptionMode}
               grouped={grouped}
             />
-            <ToggleSwitch
-              checked={decisionEnabled}
-              onChange={(value) => updateSetting("decision_enabled", value)}
-              isUpdating={isUpdating("decision_enabled")}
-              label={t("settings.postProcessing.context.decision.label")}
-              description={t(
-                "settings.postProcessing.context.decision.description",
-              )}
-              descriptionMode={descriptionMode}
-              grouped={grouped}
-            />
-            {decisionEnabled && (
-              <>
-                <SettingContainer
-                  title={t(
-                    "settings.postProcessing.context.decision.apiKey.label",
-                  )}
-                  description={t(
-                    "settings.postProcessing.context.decision.apiKey.description",
-                  )}
-                  descriptionMode={descriptionMode}
-                  layout="horizontal"
-                  grouped={grouped}
-                >
-                  <div className="flex items-center gap-2">
-                    <ApiKeyField
-                      value={decisionApiKey}
-                      onBlur={(value) => {
-                        const next = value.trim() || null;
-                        if (next !== (decisionApiKey.trim() || null)) {
-                          void updateSetting("decision_api_key", next);
-                        }
-                      }}
-                      placeholder={t(
-                        "settings.postProcessing.context.decision.apiKey.placeholder",
-                      )}
-                      disabled={isUpdating("decision_api_key")}
-                      className="w-full min-w-0 sm:min-w-[240px]"
-                    />
-                  </div>
-                </SettingContainer>
-                <SettingContainer
-                  title={t(
-                    "settings.postProcessing.context.decision.baseUrl.label",
-                  )}
-                  description={t(
-                    "settings.postProcessing.context.decision.baseUrl.description",
-                  )}
-                  descriptionMode={descriptionMode}
-                  layout="horizontal"
-                  grouped={grouped}
-                >
-                  <div className="flex items-center gap-2">
-                    <Input
-                      type="text"
-                      value={decisionBaseUrlDraft}
-                      onChange={(event) =>
-                        setDecisionBaseUrlDraft(event.target.value)
-                      }
-                      onBlur={() => {
-                        const next = decisionBaseUrlDraft.trim() || null;
-                        if (next !== (decisionBaseUrl.trim() || null)) {
-                          void updateSetting("decision_base_url", next);
-                        }
-                      }}
-                      placeholder={t(
-                        "settings.postProcessing.context.decision.baseUrl.placeholder",
-                      )}
-                      variant="compact"
-                      disabled={isUpdating("decision_base_url")}
-                      className="flex-1 w-full min-w-0 sm:min-w-[240px]"
-                    />
-                  </div>
-                </SettingContainer>
-              </>
-            )}
             <ToggleSwitch
               checked={screenOcrEnabled}
               onChange={(value) =>

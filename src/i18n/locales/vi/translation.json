@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Mô hình",
+          "title": "Mô hình trau chuốt",
           "descriptionCustom": "Cung cấp định danh mô hình được yêu cầu bởi điểm cuối tùy chỉnh của bạn.",
           "descriptionDefault": "Chọn một mô hình được cung cấp bởi nhà cung cấp đã chọn.",
           "placeholderWithOptions": "Tìm kiếm hoặc chọn một mô hình",
           "placeholderNoOptions": "Nhập tên mô hình",
           "refreshModels": "Làm mới mô hình"
+        },
+        "decisionModel": {
+          "title": "Mô hình quyết định",
+          "description": "Tùy chọn. Mô hình gọn nhẹ cho định tuyến ý định và kiểm soát ngữ nghĩa dùng chung nhà cung cấp và khóa API. Để trống để tắt.",
+          "placeholderWithOptions": "Tìm hoặc chọn mô hình (để trống để tắt)",
+          "placeholderNoOptions": "vd: gemini-decision-2 (để trống để tắt)"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

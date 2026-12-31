@@ -1319,6 +1319,16 @@ pub fn change_visual_context_mode_setting(
 pub fn change_decision_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.decision_enabled = enabled;
+    if enabled
+        && settings
+            .decision_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        settings.decision_model = Some(crate::decision_client::DEFAULT_DECISION_MODEL.to_string());
+    }
     settings::write_settings(&app, settings);
     Ok(())
 }
@@ -1342,7 +1352,9 @@ pub fn change_decision_base_url_setting(app: AppHandle, url: Option<String>) -> 
 #[specta::specta]
 pub fn change_decision_model_setting(app: AppHandle, model: Option<String>) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
-    settings.decision_model = normalize_optional_setting(model);
+    let normalized = normalize_optional_setting(model);
+    settings.decision_enabled = normalized.is_some();
+    settings.decision_model = normalized;
     settings::write_settings(&app, settings);
     Ok(())
 }

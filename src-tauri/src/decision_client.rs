@@ -76,19 +76,60 @@ pub struct DecisionClientConfig {
 
 impl DecisionClientConfig {
     /// Build a config from [`AppSettings`]. Returns `None` when Decision 2 is
-    /// disabled. When `decision_base_url` is `None` or empty, defaults to
-    /// [`DEFAULT_GOOGLE_DECISIONS_URL`] using [`DecisionProtocol::GoogleOfficial`].
+    /// disabled.
+    ///
+    /// Reuses the active post-processing provider's `base_url` and `api_key`
+    /// when configured (skipping `apple_intelligence`), so custom unified
+    /// gateways do not require configuring a separate URL or API key for
+    /// Decision 2. Falls back to explicit `decision_base_url` /
+    /// `decision_api_key` overrides or [`DEFAULT_GOOGLE_DECISIONS_URL`] when
+    /// the active provider is not configured.
     pub fn from_settings(settings: &AppSettings) -> Option<Self> {
         if !settings.decision_enabled {
             return None;
         }
-        let base_url = settings
+
+        if settings.post_process_provider_id == "apple_intelligence" {
+            return None;
+        }
+        let active_provider = settings.active_post_process_provider();
+
+        let custom_provider = active_provider.filter(|p| p.id == "custom");
+        let custom_base_url = custom_provider
+            .map(|p| p.base_url.trim())
+            .filter(|s| !s.is_empty());
+        let custom_api_key = custom_provider
+            .and_then(|p| settings.post_process_api_keys.get(&p.id))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+
+        let override_base_url = settings
             .decision_base_url
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(DEFAULT_GOOGLE_DECISIONS_URL)
-            .to_string();
+            .filter(|s| !s.is_empty());
+        let override_api_key = settings
+            .decision_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (base_url, api_key) = if let Some(url) = custom_base_url {
+            (
+                url.to_string(),
+                custom_api_key.or(override_api_key).map(str::to_string),
+            )
+        } else if override_base_url.is_some() || override_api_key.is_some() {
+            (
+                override_base_url
+                    .unwrap_or(DEFAULT_GOOGLE_DECISIONS_URL)
+                    .to_string(),
+                override_api_key.map(str::to_string),
+            )
+        } else {
+            return None;
+        };
+
         let protocol = detect_protocol(&base_url);
         let model = settings
             .decision_model
@@ -97,12 +138,6 @@ impl DecisionClientConfig {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_DECISION_MODEL)
             .to_string();
-        let api_key = settings
-            .decision_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
 
         Some(Self {
             enabled: true,
@@ -255,23 +290,45 @@ fn shared_http_client(base_url: &str) -> Result<&'static reqwest::Client, String
     Ok(cell.get_or_init(|| client))
 }
 
+/// Strip a suffix ASCII case-insensitively from `s`.
+fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let s_len = s.len();
+    let suf_len = suffix.len();
+    if s_len >= suf_len && s[s_len - suf_len..].eq_ignore_ascii_case(suffix) {
+        Some(&s[..s_len - suf_len])
+    } else {
+        None
+    }
+}
+
 /// Normalize a configured base URL into the concrete `/v1/systemone` endpoint.
 pub fn systemone_endpoint(base_url: &str) -> Option<String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
+    let trimmed = base_url.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    let mut parsed = reqwest::Url::parse(trimmed).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
-    if trimmed.ends_with("/v1/systemone") {
-        Some(trimmed.to_string())
-    } else if trimmed.ends_with("/v1") {
-        Some(format!("{trimmed}/systemone"))
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+
+    let raw_path = parsed.path().trim_end_matches('/');
+    let stripped = strip_suffix_ignore_ascii_case(raw_path, "/chat/completions")
+        .or_else(|| strip_suffix_ignore_ascii_case(raw_path, "/messages"))
+        .unwrap_or(raw_path)
+        .trim_end_matches('/');
+
+    let next_path = if strip_suffix_ignore_ascii_case(stripped, "/v1/systemone").is_some() {
+        stripped.to_string()
+    } else if strip_suffix_ignore_ascii_case(stripped, "/v1").is_some() {
+        format!("{stripped}/systemone")
     } else {
-        Some(format!("{trimmed}/v1/systemone"))
-    }
+        format!("{stripped}/v1/systemone")
+    };
+    parsed.set_path(&next_path);
+    Some(parsed.into())
 }
 
 /// Resolve the concrete POST URL for the selected [`DecisionProtocol`].
@@ -967,6 +1024,103 @@ mod tests {
         let parsed = parse_guardrail_response(&resp).unwrap();
         assert!(parsed.is_over_corrected);
         assert!(!parsed.is_assistant_leak);
+    }
+
+    #[test]
+    fn from_settings_reuses_active_custom_provider_url_and_key() {
+        let mut s = crate::settings::get_default_settings();
+        s.post_process_provider_id = "custom".to_string();
+        if let Some(p) = s
+            .post_process_providers
+            .iter_mut()
+            .find(|p| p.id == "custom")
+        {
+            p.base_url = "https://tokens.ponyjob.top/v1".to_string();
+        }
+        s.post_process_api_keys
+            .insert("custom".to_string(), "sk-custom-unified-key".to_string());
+        s.decision_enabled = true;
+        s.decision_model = Some("gemini-decision-2".to_string());
+        s.decision_base_url = Some("https://stale-legacy.example.invalid".to_string());
+        s.decision_api_key = Some("sk-stale-legacy".to_string());
+
+        let client = DecisionClient::from_settings(&s).expect("decision client");
+        assert_eq!(client.protocol(), DecisionProtocol::SystemOneProxy);
+        assert_eq!(
+            client.endpoint().as_deref(),
+            Some("https://tokens.ponyjob.top/v1/systemone")
+        );
+        assert_eq!(
+            client.config().api_key.as_deref(),
+            Some("sk-custom-unified-key")
+        );
+        assert_eq!(client.config().model, "gemini-decision-2");
+    }
+
+    #[test]
+    fn resolve_endpoint_strips_chat_completions_suffix_from_provider_base_url() {
+        assert_eq!(
+            resolve_endpoint(
+                "https://tokens.ponyjob.top/v1/chat/completions",
+                DecisionProtocol::SystemOneProxy
+            )
+            .as_deref(),
+            Some("https://tokens.ponyjob.top/v1/systemone")
+        );
+    }
+
+    #[test]
+    fn from_settings_does_not_leak_stock_provider_credentials() {
+        let mut s = crate::settings::get_default_settings();
+        s.post_process_provider_id = "openai".to_string();
+        s.post_process_api_keys
+            .insert("openai".to_string(), "sk-openai-secret".to_string());
+        s.decision_enabled = true;
+        s.decision_model = Some("gemini-decision-2".to_string());
+        s.decision_base_url = None;
+        s.decision_api_key = None;
+
+        assert!(DecisionClient::from_settings(&s).is_none());
+    }
+
+    #[test]
+    fn from_settings_returns_none_for_apple_intelligence() {
+        let mut s = crate::settings::get_default_settings();
+        s.post_process_provider_id = "apple_intelligence".to_string();
+        s.decision_enabled = true;
+        s.decision_model = Some("gemini-decision-2".to_string());
+        s.decision_base_url = Some("https://tokens.ponyjob.top/v1".to_string());
+        s.decision_api_key = Some("sk-legacy".to_string());
+
+        assert!(DecisionClient::from_settings(&s).is_none());
+    }
+
+    #[test]
+    fn resolve_endpoint_handles_case_insensitive_suffixes_messages_and_query_params() {
+        assert_eq!(
+            resolve_endpoint(
+                "https://tokens.ponyjob.top/v1/Chat/Completions?foo=bar#frag",
+                DecisionProtocol::SystemOneProxy
+            )
+            .as_deref(),
+            Some("https://tokens.ponyjob.top/v1/systemone")
+        );
+        assert_eq!(
+            resolve_endpoint(
+                "https://tokens.ponyjob.top/v1/messages",
+                DecisionProtocol::SystemOneProxy
+            )
+            .as_deref(),
+            Some("https://tokens.ponyjob.top/v1/systemone")
+        );
+        assert_eq!(
+            resolve_endpoint(
+                "https://tokens.ponyjob.top/V1/SystemOne?x=1",
+                DecisionProtocol::SystemOneProxy
+            )
+            .as_deref(),
+            Some("https://tokens.ponyjob.top/V1/SystemOne")
+        );
     }
 
     #[test]

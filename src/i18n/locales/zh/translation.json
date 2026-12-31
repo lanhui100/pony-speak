@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "模型",
+          "title": "润色模型",
           "descriptionCustom": "提供自定义端点期望的模型标识符。",
           "descriptionDefault": "选择所选提供商提供的模型。",
           "placeholderWithOptions": "搜索或选择模型",
           "placeholderNoOptions": "输入模型名称",
           "refreshModels": "刷新模型"
+        },
+        "decisionModel": {
+          "title": "决策模型",
+          "description": "可选，复用同一提供商的决策模型（如 gemini-decision-2），用于路由判断与语义护栏；留空则关闭。",
+          "placeholderWithOptions": "选择或输入决策模型（可选）",
+          "placeholderNoOptions": "可选，例如 gemini-decision-2"
         }
       },
       "prompts": {
@@ -778,20 +784,6 @@
         "multimodal": {
           "label": "附带当前窗口截图（云端视觉）",
           "description": "向云端润色模型附带当前窗口的压缩截图以获得更完整的视觉上下文（开启后优先使用截图并跳过本地 OCR）；检测到密码框或敏感信息时自动中止。"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "启用 Gemini Decision 2，自动判断润色时是否需要附带视觉上下文。",
-          "apiKey": {
-            "label": "API 密钥",
-            "description": "Gemini Decision 2 的 API 密钥。",
-            "placeholder": "输入 API 密钥"
-          },
-          "baseUrl": {
-            "label": "基础 URL",
-            "description": "可选，自定义 Gemini Decision 2 接口地址。",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         },
         "ocrModel": {
           "label": "增强本地 OCR 引擎（PaddleOCR）",

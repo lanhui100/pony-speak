@@ -732,12 +732,18 @@
           "placeholder": "sk-…"
         },
         "model": {
-          "title": "モデル",
+          "title": "推敲モデル",
           "descriptionCustom": "カスタムエンドポイントが期待するモデル識別子を指定。",
           "descriptionDefault": "選択したプロバイダーが提供するモデルを選択。",
           "placeholderWithOptions": "モデルを検索または選択",
           "placeholderNoOptions": "モデル名を入力",
           "refreshModels": "モデルを更新"
+        },
+        "decisionModel": {
+          "title": "判定モデル",
+          "description": "任意。同じプロバイダーの判定モデル（例: gemini-decision-2）を使用します。空欄で無効。",
+          "placeholderWithOptions": "判定モデルを選択または入力（任意）",
+          "placeholderNoOptions": "任意（例: gemini-decision-2）"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

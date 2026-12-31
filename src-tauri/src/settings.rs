@@ -837,7 +837,7 @@ fn default_model() -> String {
     "".to_string()
 }
 
-const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 7;
+const CURRENT_SETTINGS_SCHEMA_VERSION: u32 = 8;
 
 fn default_settings_schema_version() -> u32 {
     CURRENT_SETTINGS_SCHEMA_VERSION
@@ -1861,6 +1861,28 @@ fn apply_settings_migrations(
             if existing.prompt == LEGACY_ZH_POLISH_PROMPT_V2 {
                 existing.prompt = SCENE_ADAPTIVE_ZH_POLISH_PROMPT.to_string();
             }
+        }
+        settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
+        updated = true;
+    }
+    if stored_schema_version < 8 {
+        // One-time migration: PR #70 made `Auto` the default near-field mode and hid
+        // the UI selector, leaving upgraded users stuck on legacy `Balanced`.
+        if settings.near_field_gate_sensitivity == NearFieldSensitivity::Balanced {
+            settings.near_field_gate_sensitivity = NearFieldSensitivity::Auto;
+        }
+        // Backfill the default decision model name when Decision 2 was enabled via the
+        // retired standalone toggle without specifying a model identifier.
+        if settings.decision_enabled
+            && settings
+                .decision_model
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            settings.decision_model =
+                Some(crate::decision_client::DEFAULT_DECISION_MODEL.to_string());
         }
         settings.settings_schema_version = CURRENT_SETTINGS_SCHEMA_VERSION;
         updated = true;
@@ -3067,5 +3089,63 @@ mod tests {
         );
         s_off.near_field_gate_enabled = false;
         assert_eq!(effective_denoiser_backend(&s_off), DenoiserBackend::None);
+    }
+
+    #[test]
+    fn v8_migration_upgrades_legacy_balanced_to_auto_and_backfills_decision_model() {
+        let raw = serde_json::json!({
+            "settings_schema_version": 7,
+            "onboarding_completed": true,
+            "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+            "overlay_style": "live",
+            "chinese_script": "as_transcribed",
+            "near_field_gate_sensitivity": "balanced",
+            "decision_enabled": true,
+            "decision_model": null
+        });
+        let mut settings: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(
+            settings.near_field_gate_sensitivity,
+            NearFieldSensitivity::Balanced
+        );
+        assert!(apply_settings_migrations(&mut settings, &raw));
+        assert_eq!(
+            settings.near_field_gate_sensitivity,
+            NearFieldSensitivity::Auto
+        );
+        assert_eq!(
+            settings.decision_model.as_deref(),
+            Some(crate::decision_client::DEFAULT_DECISION_MODEL)
+        );
+        assert_eq!(
+            settings.settings_schema_version,
+            CURRENT_SETTINGS_SCHEMA_VERSION
+        );
+        // Second run at v8 must be idempotent.
+        let raw_v8 = serde_json::to_value(&settings).unwrap();
+        assert!(!apply_settings_migrations(&mut settings, &raw_v8));
+    }
+
+    #[test]
+    fn v8_migration_preserves_explicit_strict_and_relaxed_near_field_modes() {
+        for (mode_str, expected) in [
+            ("strict", NearFieldSensitivity::Strict),
+            ("relaxed", NearFieldSensitivity::Relaxed),
+        ] {
+            let raw = serde_json::json!({
+                "settings_schema_version": 7,
+                "onboarding_completed": true,
+                "whats_new_last_seen_version": default_whats_new_last_seen_version(),
+                "overlay_style": "live",
+                "chinese_script": "as_transcribed",
+                "near_field_gate_sensitivity": mode_str,
+                "decision_enabled": false,
+                "decision_model": null
+            });
+            let mut settings: AppSettings = serde_json::from_value(raw.clone()).unwrap();
+            assert!(apply_settings_migrations(&mut settings, &raw));
+            assert_eq!(settings.near_field_gate_sensitivity, expected);
+            assert!(settings.decision_model.is_none());
+        }
     }
 }

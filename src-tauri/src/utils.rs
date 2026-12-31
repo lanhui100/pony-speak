@@ -246,6 +246,10 @@ fn cancel_current_operation_inner(app: &AppHandle, outcome: &str, keep_hands_fre
         && crate::hands_free::is_active()
         && crate::settings::get_settings(app).hands_free_mode;
 
+    // Capture active session ID BEFORE optionally bumping it so utterance
+    // cleanup and audio telemetry attach to the cancelled session's trace.
+    let prev_session = crate::actions::current_recording_session_id();
+
     if stay_in_hands_free {
         // Advance session counter before cancelling so in-flight tasks and
         // FinishGuard do not hide the overlay or unregister session shortcuts.
@@ -259,14 +263,19 @@ fn cancel_current_operation_inner(app: &AppHandle, outcome: &str, keep_hands_fre
     // Cancel any ongoing recording and streaming/batch transcription FIRST so
     // no in-flight worker can emit trailing preview text after we clear it.
     let audio_manager = app.state::<Arc<AudioRecordingManager>>();
-    let recording_was_active = audio_manager.is_recording();
-    audio_manager.cancel_recording();
+    let captured_stats = audio_manager.cancel_recording();
+    let recording_was_active = captured_stats.is_some();
 
     let tm = app.state::<Arc<TranscriptionManager>>();
     tm.cancel_stream();
     tm.cancel_transcription();
 
-    crate::actions::clear_active_utterance_with_outcome(outcome);
+    let audio_settings = crate::settings::get_settings(app);
+    crate::actions::clear_utterance_session_with_outcome_and_audio(
+        prev_session,
+        outcome,
+        captured_stats.as_ref().map(|s| (&audio_settings, s)),
+    );
     crate::hands_free::clear_semantic_turn_ended();
     crate::hands_free::clear_latest_preview_text();
     crate::managers::transcription::emit_stream_text_unconditional(app, "", "");

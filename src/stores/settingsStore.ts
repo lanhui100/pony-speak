@@ -409,9 +409,15 @@ export const useSettingsStore = create<SettingsStore>()(
       setUpdating(updateKey, true);
 
       try {
-        set((state) => ({
-          settings: state.settings ? { ...state.settings, [key]: value } : null,
-        }));
+        set((state) => {
+          if (!state.settings) return { settings: null };
+          const patch: Partial<Settings> = { [key]: value };
+          if (key === "decision_model") {
+            const normalized = typeof value === "string" ? value.trim() : value;
+            patch.decision_enabled = Boolean(normalized);
+          }
+          return { settings: { ...state.settings, ...patch } };
+        });
 
         const updater = settingUpdaters[key];
         if (updater) {
@@ -422,7 +428,11 @@ export const useSettingsStore = create<SettingsStore>()(
       } catch (error) {
         console.error(`Failed to update setting ${String(key)}:`, error);
         if (settings) {
-          set({ settings: { ...settings, [key]: originalValue } });
+          const rollback: Partial<Settings> = { [key]: originalValue };
+          if (key === "decision_model") {
+            rollback.decision_enabled = settings.decision_enabled;
+          }
+          set({ settings: { ...settings, ...rollback } });
         }
       } finally {
         setUpdating(updateKey, false);
@@ -619,6 +629,17 @@ export const useSettingsStore = create<SettingsStore>()(
         if (modelResult.status === "error") {
           console.error("Failed to reset model setting:", modelResult.error);
           return;
+        }
+
+        if (providerId === "custom") {
+          const decisionResult =
+            await commands.changeDecisionModelSetting(null);
+          if (decisionResult.status === "error") {
+            console.error(
+              "Failed to reset decision model setting:",
+              decisionResult.error,
+            );
+          }
         }
 
         // Clear cached model options only after both backend writes succeed.

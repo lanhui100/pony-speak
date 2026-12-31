@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "मॉडल",
+          "title": "पॉलिश मॉडल",
           "descriptionCustom": "वह मॉडल आईडी डालें जो आपके कस्टम एंडपॉइंट को चाहिए.",
           "descriptionDefault": "चुने गए प्रोवाइडर का कोई मॉडल चुनें.",
           "placeholderWithOptions": "मॉडल खोजें या चुनें",
           "placeholderNoOptions": "मॉडल का नाम लिखें",
           "refreshModels": "मॉडल रीफ़्रेश करें"
+        },
+        "decisionModel": {
+          "title": "निर्णय मॉडल",
+          "description": "वैकल्पिक। उसी प्रदाता और API कुंजी का उपयोग करके इरादा रूटिंग और सिमैंटिक सुरक्षा के लिए हल्का मॉडल। अक्षम करने के लिए खाली छोड़ दें।",
+          "placeholderWithOptions": "मॉडल खोजें या चुनें (अक्षम करने के लिए खाली छोड़ें)",
+          "placeholderNoOptions": "जैसे gemini-decision-2 (अक्षम करने के लिए खाली छोड़ें)"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },
