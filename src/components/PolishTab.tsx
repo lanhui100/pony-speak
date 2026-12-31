@@ -18,7 +18,7 @@ export const PolishTab: React.FC = () => {
   const polishEnabled = Boolean(getSetting("post_process_enabled"));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* 1. Text Polish & Custom Vocabulary */}
       <SettingsGroup title={t("minimal.prefs.polishTitle")}>
         <PostProcessingToggle descriptionMode="tooltip" grouped={true} />

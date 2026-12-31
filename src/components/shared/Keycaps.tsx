@@ -43,9 +43,9 @@ export const Keycaps: React.FC<KeycapsProps> = ({
     ? "bg-logo-primary text-white scale-[0.97]"
     : partial
       ? "bg-logo-primary/20 text-text ring-1 ring-logo-primary/50"
-      : `bg-surface-control text-text/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
+      : `bg-[#1c1c1c] text-text/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_1px_2px_rgba(0,0,0,0.55)] ${
           lift
-            ? "group-hover/keycaps:bg-surface-control-hover group-focus-visible/keycaps:bg-surface-control-hover"
+            ? "group-hover/keycaps:bg-[#242424] group-focus-visible/keycaps:bg-[#242424]"
             : ""
         }`;
 

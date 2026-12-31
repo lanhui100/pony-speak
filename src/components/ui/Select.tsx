@@ -46,12 +46,16 @@ const focusBackground = "rgba(255, 255, 255, 0.12)";
 const selectStyles: StylesConfig<SelectOption, false> = {
   control: (base, state) => ({
     ...base,
-    minHeight: 38,
+    height: 36,
+    minHeight: 36,
     borderRadius: 12,
     border: "none",
-    boxShadow: state.isFocused ? "0 0 0 1px rgba(255, 255, 255, 0.24)" : "none",
+    boxShadow: state.isFocused
+      ? "0 0 0 1px rgba(255, 255, 255, 0.2)"
+      : "inset 0 1px 1px rgba(0, 0, 0, 0.35)",
     backgroundColor: state.isFocused ? focusBackground : baseBackground,
-    fontSize: "0.875rem",
+    fontSize: "13px",
+    lineHeight: "1.25",
     color: "var(--color-text)",
     transition: "all 150ms ease",
     ":hover": {
@@ -60,15 +64,22 @@ const selectStyles: StylesConfig<SelectOption, false> = {
   }),
   valueContainer: (base) => ({
     ...base,
+    height: 36,
     paddingInline: 12,
-    paddingBlock: 5,
+    paddingBlock: 0,
+    display: "flex",
+    alignItems: "center",
   }),
   input: (base) => ({
     ...base,
+    margin: 0,
+    paddingBlock: 0,
     color: "var(--color-text)",
   }),
   singleValue: (base) => ({
     ...base,
+    margin: 0,
+    lineHeight: "1.25",
     color: "var(--color-text)",
   }),
   dropdownIndicator: (base, state) => ({
@@ -91,7 +102,7 @@ const selectStyles: StylesConfig<SelectOption, false> = {
   menu: (provided) => ({
     ...provided,
     zIndex: 30,
-    backgroundColor: "rgba(24, 24, 30, 0.96)",
+    backgroundColor: "rgba(26, 26, 26, 0.98)",
     backdropFilter: "blur(24px)",
     color: "var(--color-text)",
     border: "none",

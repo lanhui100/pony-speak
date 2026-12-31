@@ -56,10 +56,10 @@ const ModelPresetButton: React.FC<{
     <button
       type="button"
       onClick={handleClick}
-      className={`flex-1 min-w-[200px] text-start p-3.5 rounded-xl border cursor-pointer transition-colors ${
+      className={`flex-1 min-w-[200px] text-start p-3.5 rounded-xl cursor-pointer transition-all duration-150 ${
         isActive
-          ? "bg-surface-elevated border-logo-primary/55 text-text"
-          : "bg-surface hover:bg-surface-elevated/70 border-line text-ink-2 hover:text-text"
+          ? "bg-surface-elevated ring-1 ring-inset ring-logo-primary/50 text-text"
+          : "bg-surface hover:bg-surface-elevated/80 text-ink-2 hover:text-text"
       }`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -159,7 +159,7 @@ export const VoiceTab: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex-1 min-h-0 rounded-xl bg-surface border border-line p-3 flex flex-col">
+        <div className="flex-1 min-h-0 rounded-xl bg-surface p-3 flex flex-col">
           <ModelsSettings
             onChangeLanguages={() => {
               setShowAllModels(false);
@@ -177,7 +177,7 @@ export const VoiceTab: React.FC = () => {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* 1. Spoken Languages */}
       <div ref={languagesRef}>
         <SettingsGroup title={t("settings.languages.title")}>
@@ -189,9 +189,9 @@ export const VoiceTab: React.FC = () => {
       </div>
 
       {/* 2. Speech Model (B+ only by default) + dedicated sub-view for all models */}
-      <section className="space-y-2">
-        <div className="px-1 space-y-0.5">
-          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.08em]">
+      <section className="space-y-3">
+        <div className="space-y-0.5 pb-2 border-b border-line">
+          <h2 className="text-[11px] font-medium text-ink-3 uppercase tracking-[0.09em]">
             {t("minimal.prefs.modelTitle")}
           </h2>
           <p className="text-xs text-ink-3">
@@ -220,7 +220,7 @@ export const VoiceTab: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="rounded-xl bg-surface border border-line px-4 py-3">
+            <div className="rounded-xl bg-surface px-4 py-3">
               <p className="text-xs text-ink-2">
                 {t("minimal.prefs.noBPlusModels")}
               </p>
@@ -228,7 +228,7 @@ export const VoiceTab: React.FC = () => {
           )}
 
           {activeOtherEntry && (
-            <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-surface border border-line text-xs">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-surface text-xs">
               <span className="text-ink-2 truncate">
                 {t("minimal.prefs.customModelActive", {
                   name: activeOtherEntry.name,
@@ -247,7 +247,7 @@ export const VoiceTab: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowAllModels(true)}
-            className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-surface border border-line hover:bg-surface-elevated/70 text-[13px] font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
+            className="w-full flex items-center justify-between px-4 py-3 rounded-xl bg-surface hover:bg-surface-elevated/80 text-[13px] font-medium text-ink-2 hover:text-text cursor-pointer transition-colors"
           >
             <span>{t("minimal.prefs.allModels")}</span>
             <span className="flex items-center gap-1.5 text-xs font-normal text-ink-3">

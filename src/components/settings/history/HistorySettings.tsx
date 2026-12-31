@@ -323,7 +323,7 @@ export const HistorySettings: React.FC = () => {
     content = (
       <>
         <AudioPlayerGroup>
-          <div className="divide-y divide-line">
+          <div className="space-y-2">
             {reads.map((read) => (
               <FileReadRow key={`read-${read.id}`} read={read} />
             ))}
@@ -351,7 +351,7 @@ export const HistorySettings: React.FC = () => {
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
       <div className="space-y-2">
-        <div className="px-4 flex items-center justify-between">
+        <div className="flex items-center justify-between pb-2 border-b border-line">
           <div>
             <h2 className="text-xs font-medium text-ink-3 uppercase tracking-wide">
               {t("settings.history.title")}
@@ -370,9 +370,7 @@ export const HistorySettings: React.FC = () => {
             />
           </div>
         </div>
-        <div className="bg-background border border-line rounded-lg overflow-visible">
-          {content}
-        </div>
+        <div className="overflow-visible">{content}</div>
       </div>
     </div>
   );

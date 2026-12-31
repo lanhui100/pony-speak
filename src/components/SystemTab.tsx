@@ -19,7 +19,7 @@ export const SystemTab: React.FC = () => {
   const { audioFeedbackEnabled } = useSettings();
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
       {/* 1. Floating Capsule Overlay & 6-Grid Dock Position */}
       <SettingsGroup title={t("settings.advanced.overlay.style.title")}>
         <ShowOverlay descriptionMode="tooltip" grouped={true} />
