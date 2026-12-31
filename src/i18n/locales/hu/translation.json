@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Modell",
+          "title": "Finomító modell",
           "descriptionCustom": "Add meg az egyéni végpontod által várt modellazonosítót.",
           "descriptionDefault": "Válassz a kiválasztott szolgáltató által kínált modellek közül.",
           "placeholderWithOptions": "Modell keresése vagy kiválasztása",
           "placeholderNoOptions": "Írd be a modell nevét",
           "refreshModels": "Modellek frissítése"
+        },
+        "decisionModel": {
+          "title": "Döntési modell",
+          "description": "Opcionális. Könnyűsúlyú modell szándékirányításhoz és szemantikai védelemhez ugyanazzal a szolgáltatóval és API-kulccsal. Hagyja üresen a kikapcsoláshoz.",
+          "placeholderWithOptions": "Modell keresése vagy választása (üres = kikapcsolva)",
+          "placeholderNoOptions": "pl. gemini-decision-2 (üres = kikapcsolva)"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

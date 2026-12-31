@@ -404,15 +404,20 @@ static ACTIVE_UTTERANCE_SESSIONS: Lazy<std::sync::Mutex<HashMap<u64, UtteranceSe
 static ACTIVE_BINDING_SESSIONS: Lazy<std::sync::Mutex<HashMap<String, u64>>> =
     Lazy::new(|| std::sync::Mutex::new(HashMap::new()));
 
-/// Remove a specific utterance session with an explicit trace outcome.
-pub(crate) fn remove_utterance_session_with_outcome(
+/// Remove a specific utterance session with an explicit trace outcome and optional
+/// audio pipeline telemetry (for cancellation/pause/commit-preview exit paths).
+fn remove_utterance_session_with_outcome_and_audio(
     session_id: u64,
     binding_id: Option<&str>,
     outcome: &str,
+    audio_metrics: Option<(&AppSettings, &crate::audio_toolkit::CaptureRmsStats)>,
 ) {
     if let Ok(mut guard) = ACTIVE_UTTERANCE_SESSIONS.lock() {
         if let Some(mut removed) = guard.remove(&session_id) {
             if let Some(trace) = removed.trace.take() {
+                if let Some((settings, stats)) = audio_metrics {
+                    record_audio_pipeline_for_capture(&trace, settings, stats);
+                }
                 trace.record_outcome(outcome, false, false);
                 trace.finish();
             }
@@ -427,6 +432,15 @@ pub(crate) fn remove_utterance_session_with_outcome(
     }
 }
 
+/// Remove a specific utterance session with an explicit trace outcome.
+pub(crate) fn remove_utterance_session_with_outcome(
+    session_id: u64,
+    binding_id: Option<&str>,
+    outcome: &str,
+) {
+    remove_utterance_session_with_outcome_and_audio(session_id, binding_id, outcome, None);
+}
+
 /// Remove a specific utterance session (e.g., on start error or cancel).
 pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>) {
     remove_utterance_session_with_outcome(session_id, binding_id, "cancelled");
@@ -435,13 +449,40 @@ pub(crate) fn remove_utterance_session(session_id: u64, binding_id: Option<&str>
 /// Clear only the currently active recording session context with a custom trace outcome.
 /// Leaves any other already-detached sessions untouched.
 pub(crate) fn clear_active_utterance_with_outcome(outcome: &str) {
-    let current = RECORDING_SESSION.load(Ordering::SeqCst);
-    if current != 0 {
-        remove_utterance_session_with_outcome(current, None, outcome);
+    clear_active_utterance_with_outcome_and_audio(outcome, None);
+}
+
+/// Return the current recording session ID.
+pub(crate) fn current_recording_session_id() -> u64 {
+    RECORDING_SESSION.load(Ordering::SeqCst)
+}
+
+/// Clear a specific utterance session context, attaching captured audio
+/// pipeline telemetry before finishing the trace when available.
+pub(crate) fn clear_utterance_session_with_outcome_and_audio(
+    session_id: u64,
+    outcome: &str,
+    audio_metrics: Option<(&AppSettings, &crate::audio_toolkit::CaptureRmsStats)>,
+) {
+    if session_id != 0 {
+        remove_utterance_session_with_outcome_and_audio(session_id, None, outcome, audio_metrics);
     }
     if let Ok(mut bguard) = ACTIVE_BINDING_SESSIONS.lock() {
-        bguard.retain(|_, &mut sid| sid != current);
+        bguard.retain(|_, &mut sid| sid != session_id);
     }
+}
+
+/// Clear the currently active recording session context, attaching captured audio
+/// pipeline telemetry before finishing the trace when available.
+pub(crate) fn clear_active_utterance_with_outcome_and_audio(
+    outcome: &str,
+    audio_metrics: Option<(&AppSettings, &crate::audio_toolkit::CaptureRmsStats)>,
+) {
+    clear_utterance_session_with_outcome_and_audio(
+        current_recording_session_id(),
+        outcome,
+        audio_metrics,
+    );
 }
 
 /// Clear only the currently active recording session context (called on cancellation).
@@ -3460,9 +3501,10 @@ impl ShortcutAction for CommitPreviewAction {
             reused_speculative
         );
 
-        // Advance session id so any in-flight cancelled pipeline knows it no
-        // longer owns the overlay or tray.
-        let commit_session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst) + 1;
+        // Capture the previous session id BEFORE advancing so we finish and
+        // clean up the actual active utterance trace rather than the new ID.
+        let prev_session = RECORDING_SESSION.fetch_add(1, Ordering::SeqCst);
+        let commit_session = prev_session + 1;
 
         if !keep_hands_free {
             shortcut::unregister_cancel_shortcut(app);
@@ -3471,14 +3513,19 @@ impl ShortcutAction for CommitPreviewAction {
         // Cancel recording and streaming/batch transcription FIRST so no
         // in-flight worker can emit trailing preview text after we clear it.
         let audio_manager = app.state::<Arc<AudioRecordingManager>>();
-        let recording_was_active = audio_manager.is_recording();
-        audio_manager.cancel_recording();
+        let captured_stats = audio_manager.cancel_recording();
+        let recording_was_active = captured_stats.is_some();
 
         let tm = app.state::<Arc<TranscriptionManager>>();
         tm.cancel_stream();
         tm.cancel_transcription();
 
-        clear_active_utterance_with_outcome("commit_preview");
+        let audio_settings = get_settings(app);
+        clear_utterance_session_with_outcome_and_audio(
+            prev_session,
+            "commit_preview",
+            captured_stats.as_ref().map(|s| (&audio_settings, s)),
+        );
         crate::hands_free::clear_semantic_turn_ended();
         crate::hands_free::clear_latest_preview_text();
         crate::managers::transcription::emit_stream_text_unconditional(app, "", "");

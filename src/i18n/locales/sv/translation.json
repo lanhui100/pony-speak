@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Modell",
+          "title": "Finjusteringsmodell",
           "descriptionCustom": "Ange den modellidentifierare som förväntas av din anpassade slutpunkt.",
           "descriptionDefault": "Välj en modell som exponeras av den valda leverantören.",
           "placeholderWithOptions": "Sök eller välj en modell",
           "placeholderNoOptions": "Ange ett modellnamn",
           "refreshModels": "Uppdatera modeller"
+        },
+        "decisionModel": {
+          "title": "Beslutsmodell",
+          "description": "Valfri. Lättviktsmodell för avsiktsdirigering och semantisk kontroll med samma leverantör och API-nyckel. Lämna tomt för att inaktivera.",
+          "placeholderWithOptions": "Sök eller välj en modell (tomt = inaktiverad)",
+          "placeholderNoOptions": "t.ex. gemini-decision-2 (tomt = inaktiverad)"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

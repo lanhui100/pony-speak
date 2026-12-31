@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "النموذج",
+          "title": "نموذج التنقيح",
           "descriptionCustom": "قدم معرف النموذج المتوقع من قبل نقطة النهاية المخصصة الخاصة بك.",
           "descriptionDefault": "اختر نموذجاً يعرضه المزود المختار.",
           "placeholderWithOptions": "ابحث عن نموذج أو اختره",
           "placeholderNoOptions": "اكتب اسم النموذج",
           "refreshModels": "تحديث النماذج"
+        },
+        "decisionModel": {
+          "title": "نموذج القرار",
+          "description": "اختياري. نموذج خفيف لتوجيه النية والضوابط الدلالية باستخدام نفس المزوّد ومفتاح API. اتركه فارغاً لتعطيله.",
+          "placeholderWithOptions": "اختر نموذجاً أو اكتب اسم نموذج (اتركه فارغاً للتعطيل)",
+          "placeholderNoOptions": "مثال: gemini-decision-2 (اتركه فارغاً للتعطيل)"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },

@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Մոդել",
+          "title": "Հղկման մոդել",
           "descriptionCustom": "Նշեք մոդելի նույնացուցիչը, որն ակնկալում է ձեր հատուկ վերջնակետը։",
           "descriptionDefault": "Ընտրեք մոդել, որը տրամադրում է ընտրված մատակարարը։",
           "placeholderWithOptions": "Որոնեք կամ ընտրեք մոդել",
           "placeholderNoOptions": "Մուտքագրեք մոդելի անունը",
           "refreshModels": "Թարմացնել մոդելները"
+        },
+        "decisionModel": {
+          "title": "Որոշման մոդել",
+          "description": "Ընտրովի։ Թեթև մոդել՝ մտադրության ուղղորդման և իմաստային վերահսկման համար՝ օգտագործելով նույն մատակարարն ու API բանալին։ Թողեք դատարկ՝ անջատելու համար։",
+          "placeholderWithOptions": "Որոնեք կամ ընտրեք մոդել (դատարկ՝ անջատելու համար)",
+          "placeholderNoOptions": "օր.՝ gemini-decision-2 (դատարկ՝ անջատելու համար)"
         }
       },
       "prompts": {
@@ -791,20 +797,6 @@
           "cancel": "Cancel",
           "delete": "Delete Model",
           "downloaded": "Downloaded"
-        },
-        "decision": {
-          "label": "Gemini Decision 2",
-          "description": "Use Gemini Decision 2 to decide when visual context is helpful for post-processing.",
-          "apiKey": {
-            "label": "API Key",
-            "description": "API key for Gemini Decision 2.",
-            "placeholder": "Enter API key"
-          },
-          "baseUrl": {
-            "label": "Base URL",
-            "description": "Optional endpoint URL override for Gemini Decision 2.",
-            "placeholder": "https://generativelanguage.googleapis.com/v1beta/decisions"
-          }
         }
       }
     },
