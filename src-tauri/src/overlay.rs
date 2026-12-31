@@ -85,8 +85,14 @@ const PREVIEW_MIN_HEIGHT: f64 = 38.0;
 const PREVIEW_MAX_HEIGHT: f64 = 156.0;
 const PREVIEW_GAP: f64 = 8.0;
 const PREVIEW_MONITOR_MARGIN: f64 = 8.0;
-#[cfg(target_os = "macos")]
-const PREVIEW_CORNER_RADIUS_MACOS: f64 = 12.0;
+/// Symmetric transparent outer padding (logical px on each side) for fixed
+/// preview stages (Windows & macOS) so CSS rounded corners and soft shadows
+/// never clip while morphing at 60fps.
+#[cfg(any(test, target_os = "macos"))]
+const PREVIEW_FIXED_STAGE_OUTER_PAD: f64 = 14.0;
+/// Delay before hiding the OS preview stage after notifying the frontend so
+/// its 140ms CSS exit fade completes without clipping.
+const PREVIEW_EXIT_FADE_MS: u64 = 160;
 
 const NOTICE_STATE: &str = "notice";
 const LIVE_NOTICE_STATE: &str = "live_notice";
@@ -289,6 +295,16 @@ static WINDOWS_PREVIEW_VISIBLE: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
 static LAST_WINDOWS_PREVIEW_STATE: Mutex<Option<(i32, i32, i32, i32, PreviewPlacementPayload)>> =
     Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+static MACOS_PREVIEW_VISIBLE: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static LAST_MACOS_PREVIEW_STATE: Mutex<Option<(i32, i32, i32, i32, PreviewPlacementPayload)>> =
+    Mutex::new(None);
+
+/// Generation counter bumped whenever the preview stage is shown so stale
+/// delayed hides from a previous fade-out never clobber a newly opened session.
+static PREVIEW_SHOW_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Exact rounded-capsule (stadium / circle) hit test against the visible
 /// Windows capsule bounds (physical pixels), with a tiny grab slack so users
@@ -524,7 +540,7 @@ fn compute_preview_placement(
     )
 }
 
-#[cfg(any(test, not(target_os = "windows")))]
+#[cfg(any(test, not(any(target_os = "windows", target_os = "macos"))))]
 fn compute_preview_position(
     capsule: CapsuleBounds,
     preview_width: f64,
@@ -540,6 +556,32 @@ fn compute_preview_position(
         is_custom_dragged,
     );
     (x, y)
+}
+
+/// Computes the fixed full-capacity transparent stage rect `(x, y, width, height)`
+/// (including `PREVIEW_FIXED_STAGE_OUTER_PAD` on all four sides) and resolved
+/// bubble alignment for macOS (and unit tests).
+#[cfg(any(test, target_os = "macos"))]
+fn compute_fixed_stage_preview_rect(
+    capsule: CapsuleBounds,
+    overlay_position: OverlayPosition,
+    is_custom_dragged: bool,
+) -> (f64, f64, f64, f64, PreviewPlacementPayload) {
+    let (px, py, placement) = compute_preview_placement(
+        capsule,
+        PREVIEW_MAX_WIDTH,
+        PREVIEW_MAX_HEIGHT,
+        overlay_position,
+        is_custom_dragged,
+    );
+    let pad = PREVIEW_FIXED_STAGE_OUTER_PAD;
+    (
+        px - pad,
+        py - pad,
+        PREVIEW_MAX_WIDTH + pad * 2.0,
+        PREVIEW_MAX_HEIGHT + pad * 2.0,
+        placement,
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -1281,6 +1323,62 @@ fn place_windows_preview(
     Ok(())
 }
 
+/// Positions the fixed full-capacity transparent click-through preview panel
+/// on macOS relative to the capsule, syncs resolved bubble alignment to the
+/// frontend, and deduplicates native `set_size`/`set_position` calls so CSS
+/// morphs the bubble smoothly at 60fps without per-token NSWindow resizing.
+#[cfg(target_os = "macos")]
+fn place_macos_preview(
+    app_handle: &AppHandle,
+    preview_window: &tauri::webview::WebviewWindow,
+    capsule: CapsuleBounds,
+) {
+    let overlay_position = settings::get_settings(app_handle).overlay_position;
+    let is_custom = CUSTOM_OVERLAY_ANCHOR.lock().ok().and_then(|g| *g).is_some();
+
+    let (stage_x, stage_y, stage_w, stage_h, placement) =
+        compute_fixed_stage_preview_rect(capsule, overlay_position, is_custom);
+
+    let next_state = (
+        stage_x.round() as i32,
+        stage_y.round() as i32,
+        stage_w.round() as i32,
+        stage_h.round() as i32,
+        placement,
+    );
+    let prev_state = LAST_MACOS_PREVIEW_STATE.lock().ok().and_then(|g| *g);
+    let already_shown = MACOS_PREVIEW_VISIBLE.load(Ordering::SeqCst);
+    if already_shown && prev_state == Some(next_state) {
+        return;
+    }
+
+    if prev_state.map(|(_, _, _, _, p)| p) != Some(placement) {
+        let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "overlay-preview-placement", placement);
+    }
+
+    let size_changed = prev_state
+        .map(|(_, _, w, h, _)| w != next_state.2 || h != next_state.3)
+        .unwrap_or(true);
+    if size_changed {
+        let _ = preview_window.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: stage_w,
+            height: stage_h,
+        }));
+    }
+    let _ = preview_window.set_position(tauri::Position::Logical(tauri::LogicalPosition {
+        x: stage_x,
+        y: stage_y,
+    }));
+    let _ = preview_window.set_ignore_cursor_events(true);
+    if !already_shown {
+        let _ = preview_window.show();
+    }
+    MACOS_PREVIEW_VISIBLE.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = LAST_MACOS_PREVIEW_STATE.lock() {
+        *guard = Some(next_state);
+    }
+}
+
 /// Immediately hides the detached preview window and clears its active layout.
 fn hide_preview_on_main(app_handle: &AppHandle) {
     if let Ok(mut layout) = PREVIEW_LAYOUT.lock() {
@@ -1290,6 +1388,13 @@ fn hide_preview_on_main(app_handle: &AppHandle) {
     {
         WINDOWS_PREVIEW_VISIBLE.store(false, Ordering::SeqCst);
         if let Ok(mut guard) = LAST_WINDOWS_PREVIEW_STATE.lock() {
+            *guard = None;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        MACOS_PREVIEW_VISIBLE.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = LAST_MACOS_PREVIEW_STATE.lock() {
             *guard = None;
         }
     }
@@ -1303,6 +1408,31 @@ fn hide_preview_on_main(app_handle: &AppHandle) {
             }
         }
     }
+}
+
+/// Schedules hiding the preview OS window after `PREVIEW_EXIT_FADE_MS` so the
+/// frontend CSS exit animation finishes cleanly. Stale hides are skipped if a
+/// new preview session starts in the meantime.
+fn schedule_preview_hide(app_handle: &AppHandle) {
+    let scheduled_at = PREVIEW_SHOW_GENERATION.load(Ordering::SeqCst);
+    let handle = app_handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(PREVIEW_EXIT_FADE_MS));
+        if PREVIEW_SHOW_GENERATION.load(Ordering::SeqCst) != scheduled_at
+            || OVERLAY_SESSION_LIVE.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if PREVIEW_SHOW_GENERATION.load(Ordering::SeqCst) != scheduled_at
+                || OVERLAY_SESSION_LIVE.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            hide_preview_on_main(&h);
+        });
+    });
 }
 
 /// Applies the latest preview bubble layout `(visible, width, height)` on the
@@ -1354,18 +1484,25 @@ fn apply_preview_layout_on_main(app_handle: &AppHandle, visible: bool, width: f6
         return;
     };
 
-    let was_visible = preview_window.is_visible().unwrap_or(false);
+    PREVIEW_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
 
     #[cfg(target_os = "windows")]
     {
-        let _ = (was_visible, clamped_w, clamped_h);
+        let _ = (clamped_w, clamped_h);
         if let Err(error) = place_windows_preview(app_handle, &preview_window, capsule) {
             log::error!("Failed to place preview overlay: {error}");
         }
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
+        let _ = (clamped_w, clamped_h);
+        place_macos_preview(app_handle, &preview_window, capsule);
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let was_visible = preview_window.is_visible().unwrap_or(false);
         let overlay_position = settings::get_settings(app_handle).overlay_position;
         let is_custom = CUSTOM_OVERLAY_ANCHOR.lock().ok().and_then(|g| *g).is_some();
         let (x, y) =
@@ -1413,7 +1550,28 @@ fn reposition_preview_if_visible(app_handle: &AppHandle) {
         });
         return;
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        if !layout.visible && !MACOS_PREVIEW_VISIBLE.load(Ordering::SeqCst) {
+            return;
+        }
+        let handle = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            if !OVERLAY_VISIBLE.load(Ordering::Relaxed)
+                || !OVERLAY_SESSION_LIVE.load(Ordering::SeqCst)
+            {
+                return;
+            }
+            if let (Some(preview_window), Some(capsule)) = (
+                handle.get_webview_window(PREVIEW_WINDOW_LABEL),
+                CURRENT_CAPSULE_BOUNDS.lock().ok().and_then(|g| *g),
+            ) {
+                place_macos_preview(&handle, &preview_window, capsule);
+            }
+        });
+        return;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if !layout.visible {
             return;
@@ -1778,13 +1936,12 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
             }))
             .level(PanelLevel::Status)
             .size(tauri::Size::Logical(tauri::LogicalSize {
-                width: PREVIEW_MAX_WIDTH,
-                height: PREVIEW_MAX_HEIGHT,
+                width: PREVIEW_MAX_WIDTH + PREVIEW_FIXED_STAGE_OUTER_PAD * 2.0,
+                height: PREVIEW_MAX_HEIGHT + PREVIEW_FIXED_STAGE_OUTER_PAD * 2.0,
             }))
-            .has_shadow(true)
+            .has_shadow(false)
             .transparent(true)
             .no_activate(true)
-            .corner_radius(PREVIEW_CORNER_RADIUS_MACOS)
             .style_mask(StyleMask::empty().borderless().nonactivating_panel())
             .with_window(|w| w.decorations(false).transparent(true).focusable(false))
             .collection_behavior(
@@ -1850,11 +2007,6 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             }
         }
 
-        // Always hide the detached preview window immediately when leaving live mode.
-        if !is_live_state(state) {
-            hide_preview_on_main(app_handle);
-        }
-
         let measured_wide = MEASURED_WIDE_CAPSULE_WIDTH.lock().ok().and_then(|g| *g);
         let (width, height) = capsule_dimensions(state, measured_wide);
 
@@ -1863,6 +2015,12 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
         // icon/pill without painting the old frame at the new coordinates.
         let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "show-overlay", state);
         let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "show-overlay", state);
+
+        // When leaving live mode, let the preview's 140ms CSS fade-out run
+        // before hiding the OS stage window.
+        if !is_live_state(state) {
+            schedule_preview_hide(app_handle);
+        }
 
         #[cfg(target_os = "linux")]
         let shown_with_layer_shell = if LAYER_SHELL_ACTIVE.load(Ordering::SeqCst) {
@@ -2223,9 +2381,8 @@ pub fn hide_recording_overlay(app_handle: &AppHandle) {
         if crate::hands_free::is_active() {
             OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
             OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
-            let h = app_handle.clone();
-            let _ = app_handle.run_on_main_thread(move || hide_preview_on_main(&h));
             let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "hide-overlay", ());
+            schedule_preview_hide(app_handle);
             return;
         }
         if let Some(audio_manager) =
@@ -2246,9 +2403,8 @@ pub fn force_hide_recording_overlay(app_handle: &AppHandle) {
     OVERLAY_SESSION_SHOWING.store(false, Ordering::SeqCst);
     OVERLAY_SESSION_LIVE.store(false, Ordering::SeqCst);
 
-    let handle_for_preview = app_handle.clone();
-    let _ = app_handle.run_on_main_thread(move || hide_preview_on_main(&handle_for_preview));
     let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "hide-overlay", ());
+    schedule_preview_hide(app_handle);
 
     if let Some(capsule_window) = app_handle.get_webview_window(CAPSULE_WINDOW_LABEL) {
         let scheduled_at = OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst);
@@ -2674,5 +2830,32 @@ mod tests {
         );
         let (_, win_y, _, _) = windows_pad_capsule_rect(x, y, w, h, scale * text_scale);
         assert!(win_y >= monitor_position.y);
+    }
+
+    #[test]
+    fn fixed_stage_preview_rect_adds_symmetric_outer_pad_and_anchors_below_top_capsule() {
+        let capsule = CapsuleBounds {
+            x: 896.0,
+            y: 52.0,
+            width: CAPSULE_PILL_WIDTH,
+            height: CAPSULE_PILL_HEIGHT,
+            content_scale: 1.0,
+            monitor_x: 0.0,
+            monitor_y: 0.0,
+            monitor_width: 1920.0,
+            monitor_height: 1080.0,
+            monitor_scale: 1.0,
+        };
+        let (x, y, w, h, placement) =
+            compute_fixed_stage_preview_rect(capsule, OverlayPosition::Top, false);
+        assert_eq!(w, PREVIEW_MAX_WIDTH + PREVIEW_FIXED_STAGE_OUTER_PAD * 2.0);
+        assert_eq!(h, PREVIEW_MAX_HEIGHT + PREVIEW_FIXED_STAGE_OUTER_PAD * 2.0);
+        assert_eq!(placement.vertical, PreviewVerticalPlacement::Below);
+        assert_eq!(placement.horizontal, PreviewHorizontalPlacement::Center);
+        let inner_top = y + PREVIEW_FIXED_STAGE_OUTER_PAD;
+        assert!((inner_top - (capsule.y + capsule.height + PREVIEW_GAP)).abs() < 0.01);
+        let stage_center = x + w / 2.0;
+        let capsule_center = capsule.x + capsule.width / 2.0;
+        assert!((stage_center - capsule_center).abs() < 0.01);
     }
 }

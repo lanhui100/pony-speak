@@ -40,6 +40,11 @@ document.documentElement.dataset.overlayRole = role;
 const platform = osType();
 document.documentElement.dataset.platform = platform;
 document.documentElement.dataset.nativeGlass = "false";
+// Windows and macOS both host `recording_preview` inside a fixed full-capacity
+// transparent click-through stage so CSS animates bubble size and entry/exit
+// smoothly at 60fps without per-token native window resizing.
+document.documentElement.dataset.previewStage =
+  platform === "windows" || platform === "macos" ? "fixed" : "tight";
 
 // The overlay floats over other apps, so a stray right-click must not open the
 // webview's default menu (Reload, Save as, Print, ...). Kept in dev for Inspect.

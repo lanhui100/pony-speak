@@ -27,6 +27,11 @@
   --ov-open-w: 480px;
   --ov-base-h: 26px;
   --ov-preview-max-h: 156px;
+
+  /* Approved smooth preview motion timings */
+  --s-preview-resize-ms: 320ms;
+  --s-preview-entry-ms: 140ms;
+  --s-preview-char-fade-ms: 240ms;
 }
 
 /* No color-mix() in old WebKit; see the fallback in theme.css. */
@@ -203,10 +208,11 @@
   flex-direction: column;
 }
 
-/* Windows detached preview stays at a fixed full-capacity transparent HWND
- * with 14px outer shadow padding; CSS sizes and anchors the bubble smoothly
- * at 60fps without resizing the native HWND per token. */
-:root[data-platform="windows"][data-native-glass="false"] .ov-preview-root {
+/* Windows & macOS detached preview stays at a fixed full-capacity transparent
+ * stage (480x156 + 14px outer shadow padding on all sides); CSS morphs the
+ * bubble width, height, and entry/exit smoothly at 60fps without resizing the
+ * native window per token. */
+:root[data-preview-stage="fixed"][data-native-glass="false"] .ov-preview-root {
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -214,30 +220,50 @@
   align-items: center;
   overflow: visible;
 }
-:root[data-platform="windows"][data-native-glass="false"] .ov-preview-root.top {
+:root[data-preview-stage="fixed"][data-native-glass="false"]
+  .ov-preview-root.top {
   justify-content: flex-start;
 }
-:root[data-platform="windows"][data-native-glass="false"]
+:root[data-preview-stage="fixed"][data-native-glass="false"]
   .ov-preview-root.align-left {
   align-items: flex-start;
 }
-:root[data-platform="windows"][data-native-glass="false"]
+:root[data-preview-stage="fixed"][data-native-glass="false"]
   .ov-preview-root.align-right {
   align-items: flex-end;
 }
-:root[data-platform="windows"][data-native-glass="false"] .spreview-surface {
-  width: fit-content;
+:root[data-preview-stage="fixed"][data-native-glass="false"] .spreview-surface {
   min-width: 72px;
   max-width: var(--ov-open-w);
-  height: auto;
+  min-height: 38px;
   max-height: var(--ov-preview-max-h);
+  opacity: 0;
+  transform: translateY(5px) scale(0.985);
+  transform-origin: center bottom;
+  transition:
+    width var(--s-preview-resize-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    height var(--s-preview-resize-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity var(--s-preview-entry-ms) ease,
+    transform var(--s-preview-entry-ms) cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: width, height, opacity, transform;
   box-shadow:
     inset 0 0 0 1px var(--s-preview-rim),
-    0 4px 12px rgba(0, 0, 0, 0.15),
-    0 1px 2px rgba(0, 0, 0, 0.12);
+    0 6px 18px rgba(0, 0, 0, 0.22),
+    0 1px 3px rgba(0, 0, 0, 0.16);
 }
-:root[data-platform="windows"][data-native-glass="false"] .stext-cap {
-  height: auto;
+:root[data-preview-stage="fixed"][data-native-glass="false"]
+  .ov-preview-root.top
+  .spreview-surface {
+  transform: translateY(-5px) scale(0.985);
+  transform-origin: center top;
+}
+:root[data-preview-stage="fixed"][data-native-glass="false"]
+  .spreview-surface.visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+:root[data-preview-stage="fixed"][data-native-glass="false"] .stext-cap {
+  height: 100%;
   max-height: var(--ov-preview-max-h);
 }
 
@@ -287,6 +313,7 @@
 }
 .stext-cap p {
   margin: auto 0 0;
+  word-break: break-word;
 }
 .ov-preview-root.top .stext-cap p {
   margin: 0;
@@ -298,10 +325,45 @@
   font-size: 12.5px;
   line-height: 1.4;
 }
+.stext-cap .committed {
+  color: var(--s-ink);
+  transition: color 180ms ease;
+}
 .stext-cap .tentative,
 .stext-cap .sloading {
   color: var(--s-muted);
+  transition: color 180ms ease;
 }
+
+/* Per-grapheme temporal gradient emergence (stable DOM keys, never restarted) */
+.stext-cap .g-char {
+  display: inline;
+}
+.stext-cap .g-char.emerge-ink {
+  display: inline-block;
+  white-space: pre;
+  animation: spreview-char-emerge var(--s-preview-char-fade-ms)
+    cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, filter, transform;
+}
+@keyframes spreview-char-emerge {
+  0% {
+    opacity: 0;
+    filter: blur(2.2px);
+    transform: translateY(2.2px);
+  }
+  55% {
+    opacity: 0.72;
+    filter: blur(0.5px);
+    transform: translateY(0.3px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
 .scaret {
   display: inline-block;
   width: 2px;
@@ -366,6 +428,22 @@
   .smic-icon.processing {
     animation: none;
     opacity: 0.82;
+  }
+  :root[data-preview-stage="fixed"][data-native-glass="false"]
+    .spreview-surface {
+    transition: opacity 100ms ease;
+    transform: none;
+  }
+  :root[data-preview-stage="fixed"][data-native-glass="false"]
+    .ov-preview-root.top
+    .spreview-surface {
+    transform: none;
+  }
+  .stext-cap .g-char.emerge-ink {
+    animation: none;
+    opacity: 1;
+    filter: none;
+    transform: none;
   }
 }
 
