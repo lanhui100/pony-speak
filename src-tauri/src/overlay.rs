@@ -17,10 +17,7 @@ use log::debug;
 use tauri::WebviewWindowBuilder;
 
 #[cfg(target_os = "macos")]
-use tauri::{
-    window::{Effect, EffectState, EffectsBuilder},
-    WebviewUrl,
-};
+use tauri::WebviewUrl;
 
 #[cfg(target_os = "macos")]
 use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelBuilder, PanelLevel, StyleMask};
@@ -585,54 +582,6 @@ unsafe fn disable_windows_dwm_border(hwnd: windows::Win32::Foundation::HWND) {
 
     let _ = set_windows_dwm_u32(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
     let _ = set_windows_dwm_u32(hwnd, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
-}
-
-#[cfg(target_os = "macos")]
-fn apply_macos_frosted_glass(window: &tauri::webview::WebviewWindow, radius: f64, is_dark: bool) {
-    let material = if is_dark {
-        Effect::Light
-    } else {
-        Effect::HudWindow
-    };
-    let _ = window.set_effects(
-        EffectsBuilder::new()
-            .effect(material)
-            .state(EffectState::Active)
-            .radius(radius)
-            .build(),
-    );
-}
-
-/// Re-applies adaptive native frosted-glass tint when the OS Light/Dark theme
-/// changes so both windows stay in lockstep with CSS `prefers-color-scheme`.
-pub fn refresh_overlay_theme(app_handle: &AppHandle) {
-    let handle = app_handle.clone();
-    let _ = app_handle.run_on_main_thread(move || {
-        #[cfg(target_os = "macos")]
-        {
-            let state = CURRENT_OVERLAY_STATE
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_default();
-            let radius = if state == DEACTIVATED_STATE {
-                CAPSULE_DEACT_SIZE / 2.0
-            } else {
-                CAPSULE_PILL_HEIGHT / 2.0
-            };
-            if let Some(capsule) = handle.get_webview_window(CAPSULE_WINDOW_LABEL) {
-                let is_dark = matches!(capsule.theme(), Ok(tauri::Theme::Dark));
-                apply_macos_frosted_glass(&capsule, radius, is_dark);
-                if let Some(preview) = handle.get_webview_window(PREVIEW_WINDOW_LABEL) {
-                    apply_macos_frosted_glass(&preview, PREVIEW_CORNER_RADIUS_MACOS, is_dark);
-                }
-            }
-        }
-
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = handle;
-        }
-    });
 }
 
 /// Configures the edge and offset of a GTK layer surface.
@@ -1427,11 +1376,6 @@ fn apply_preview_layout_on_main(app_handle: &AppHandle, visible: bool, width: f6
         }));
         let _ =
             preview_window.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
-        #[cfg(target_os = "macos")]
-        {
-            let is_dark = matches!(preview_window.theme(), Ok(tauri::Theme::Dark));
-            apply_macos_frosted_glass(&preview_window, PREVIEW_CORNER_RADIUS_MACOS, is_dark);
-        }
         let _ = preview_window.set_ignore_cursor_events(true);
         if !was_visible {
             let _ = preview_window.show();
@@ -1816,8 +1760,6 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
         {
             Ok(panel) => {
                 if let Some(window) = app_handle.get_webview_window(CAPSULE_WINDOW_LABEL) {
-                    let is_dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
-                    apply_macos_frosted_glass(&window, CAPSULE_PILL_HEIGHT / 2.0, is_dark);
                     let _ = window.set_ignore_cursor_events(false);
                 }
                 panel.hide();
@@ -1854,8 +1796,6 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
         {
             Ok(panel) => {
                 if let Some(window) = app_handle.get_webview_window(PREVIEW_WINDOW_LABEL) {
-                    let is_dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
-                    apply_macos_frosted_glass(&window, PREVIEW_CORNER_RADIUS_MACOS, is_dark);
                     let _ = window.set_ignore_cursor_events(true);
                 }
                 panel.hide();
@@ -1981,12 +1921,6 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
                         x: bounds.x,
                         y: bounds.y,
                     }));
-                #[cfg(target_os = "macos")]
-                {
-                    let radius = height / 2.0;
-                    let is_dark = matches!(capsule_window.theme(), Ok(tauri::Theme::Dark));
-                    apply_macos_frosted_glass(&capsule_window, radius, is_dark);
-                }
                 if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
                     *guard = Some(bounds);
                 }

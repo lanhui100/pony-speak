@@ -1291,7 +1291,6 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
                 log::info!("Theme changed to: {:?}", theme);
                 // Re-apply the current tray state with the new theme's icon set
                 utils::refresh_tray_icon(window.app_handle());
-                overlay::refresh_overlay_theme(window.app_handle());
             }
             _ => {}
         })
