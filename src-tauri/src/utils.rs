@@ -261,12 +261,17 @@ fn cancel_current_operation_inner(app: &AppHandle, outcome: &str, keep_hands_fre
     let audio_manager = app.state::<Arc<AudioRecordingManager>>();
     let recording_was_active = audio_manager.is_recording();
     audio_manager.cancel_recording();
+    let captured_stats = recording_was_active.then(|| audio_manager.last_rms_stats_with_device().0);
 
     let tm = app.state::<Arc<TranscriptionManager>>();
     tm.cancel_stream();
     tm.cancel_transcription();
 
-    crate::actions::clear_active_utterance_with_outcome(outcome);
+    let audio_settings = crate::settings::get_settings(app);
+    crate::actions::clear_active_utterance_with_outcome_and_audio(
+        outcome,
+        captured_stats.as_ref().map(|s| (&audio_settings, s)),
+    );
     crate::hands_free::clear_semantic_turn_ended();
     crate::hands_free::clear_latest_preview_text();
     crate::managers::transcription::emit_stream_text_unconditional(app, "", "");

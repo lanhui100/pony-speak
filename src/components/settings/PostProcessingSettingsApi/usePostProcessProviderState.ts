@@ -28,6 +28,11 @@ type PostProcessProviderState = {
   handleModelChange: (value: string) => void;
   modelOptions: ModelOption[];
   isModelUpdating: boolean;
+  decisionModel: string;
+  decisionModelOptions: ModelOption[];
+  isDecisionModelUpdating: boolean;
+  handleDecisionModelSelect: (value: string) => void;
+  handleDecisionModelCreate: (value: string) => void;
   isFetchingModels: boolean;
   handleProviderSelect: (providerId: string) => void;
   handleModelSelect: (value: string) => void;
@@ -41,6 +46,7 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
   const {
     settings,
     isUpdating,
+    updateSetting,
     setPostProcessProvider,
     updatePostProcessBaseUrl,
     updatePostProcessApiFormat,
@@ -73,6 +79,7 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
   const apiFormat = selectedProvider?.api_format ?? "openai";
   const apiKey = settings?.post_process_api_keys?.[selectedProviderId] ?? "";
   const model = settings?.post_process_models?.[selectedProviderId] ?? "";
+  const decisionModel = settings?.decision_model ?? "";
 
   const providerOptions = useMemo<DropdownOption[]>(() => {
     return providers.map((provider) => ({
@@ -181,6 +188,26 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
     [selectedProviderId, updatePostProcessModel],
   );
 
+  const handleDecisionModelSelect = useCallback(
+    (value: string) => {
+      const trimmed = value.trim();
+      const next = trimmed || null;
+      if (next !== (decisionModel.trim() || null)) {
+        void updateSetting("decision_model", next);
+      }
+    },
+    [decisionModel, updateSetting],
+  );
+
+  const handleDecisionModelCreate = useCallback(
+    (value: string) => {
+      const trimmed = value.trim();
+      if (!trimmed) return;
+      void updateSetting("decision_model", trimmed);
+    },
+    [updateSetting],
+  );
+
   const handleRefreshModels = useCallback(() => {
     if (isAppleProvider) return;
     void fetchPostProcessModels(selectedProviderId);
@@ -210,6 +237,26 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
     return options;
   }, [availableModelsRaw, model]);
 
+  const decisionModelOptions = useMemo<ModelOption[]>(() => {
+    const seen = new Set<string>();
+    const options: ModelOption[] = [];
+
+    const upsert = (value: string | null | undefined) => {
+      const trimmed = value?.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      options.push({ value: trimmed, label: trimmed });
+    };
+
+    for (const candidate of availableModelsRaw) {
+      upsert(candidate);
+    }
+
+    upsert(decisionModel);
+
+    return options;
+  }, [availableModelsRaw, decisionModel]);
+
   const isBaseUrlUpdating = isUpdating(
     `post_process_base_url:${selectedProviderId}`,
   );
@@ -222,6 +269,7 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
   const isModelUpdating = isUpdating(
     `post_process_model:${selectedProviderId}`,
   );
+  const isDecisionModelUpdating = isUpdating("decision_model");
   const isFetchingModels = isUpdating(
     `post_process_models_fetch:${selectedProviderId}`,
   );
@@ -250,6 +298,11 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
     handleModelChange,
     modelOptions,
     isModelUpdating,
+    decisionModel,
+    decisionModelOptions,
+    isDecisionModelUpdating,
+    handleDecisionModelSelect,
+    handleDecisionModelCreate,
     isFetchingModels,
     handleProviderSelect,
     handleModelSelect,

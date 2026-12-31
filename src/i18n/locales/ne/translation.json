@@ -738,6 +738,12 @@
           "placeholderWithOptions": "मोडेल खोज्नुहोस् वा चयन गर्नुहोस्",
           "placeholderNoOptions": "मोडेलको नाम टाइप गर्नुहोस्",
           "refreshModels": "मोडेलहरू रिफ्रेस गर्नुहोस्"
+        },
+        "decisionModel": {
+          "title": "Decision Model",
+          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
+          "placeholderWithOptions": "Select or type a decision model (optional)",
+          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
         }
       },
       "prompts": {

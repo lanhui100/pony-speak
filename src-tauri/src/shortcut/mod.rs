@@ -1342,7 +1342,9 @@ pub fn change_decision_base_url_setting(app: AppHandle, url: Option<String>) -> 
 #[specta::specta]
 pub fn change_decision_model_setting(app: AppHandle, model: Option<String>) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
-    settings.decision_model = normalize_optional_setting(model);
+    let normalized = normalize_optional_setting(model);
+    settings.decision_enabled = normalized.is_some();
+    settings.decision_model = normalized;
     settings::write_settings(&app, settings);
     Ok(())
 }

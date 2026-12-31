@@ -738,6 +738,12 @@
           "placeholderWithOptions": "Որոնեք կամ ընտրեք մոդել",
           "placeholderNoOptions": "Մուտքագրեք մոդելի անունը",
           "refreshModels": "Թարմացնել մոդելները"
+        },
+        "decisionModel": {
+          "title": "Decision Model",
+          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
+          "placeholderWithOptions": "Select or type a decision model (optional)",
+          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
         }
       },
       "prompts": {

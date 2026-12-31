@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "Modelo",
+          "title": "Modelo de pulido",
           "descriptionCustom": "Proporciona el identificador del modelo esperado por tu endpoint personalizado.",
           "descriptionDefault": "Elige un modelo expuesto por el proveedor seleccionado.",
           "placeholderWithOptions": "Buscar o seleccionar un modelo",
           "placeholderNoOptions": "Escribe un nombre de modelo",
           "refreshModels": "Actualizar modelos"
+        },
+        "decisionModel": {
+          "title": "Decision Model",
+          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
+          "placeholderWithOptions": "Select or type a decision model (optional)",
+          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
         }
       },
       "prompts": {

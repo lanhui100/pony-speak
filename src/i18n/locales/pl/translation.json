@@ -738,6 +738,12 @@
           "placeholderWithOptions": "Wyszukaj lub wybierz model",
           "placeholderNoOptions": "Wpisz nazwę modelu",
           "refreshModels": "Odśwież modele"
+        },
+        "decisionModel": {
+          "title": "Decision Model",
+          "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",
+          "placeholderWithOptions": "Select or type a decision model (optional)",
+          "placeholderNoOptions": "Optional, e.g. gemini-decision-2"
         }
       },
       "prompts": {

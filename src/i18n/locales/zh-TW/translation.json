@@ -732,12 +732,18 @@
           "placeholder": "sk-..."
         },
         "model": {
-          "title": "模型",
+          "title": "潤色模型",
           "descriptionCustom": "輸入自訂端點所需的模型 ID",
           "descriptionDefault": "從所選供應商的可用模型中選擇",
           "placeholderWithOptions": "搜尋或選擇模型",
           "placeholderNoOptions": "輸入模型名稱",
           "refreshModels": "重新整理模型"
+        },
+        "decisionModel": {
+          "title": "決策模型",
+          "description": "可選，共用同一提供商的決策模型（如 gemini-decision-2），用於路由判斷與語意護欄；留空即停用。",
+          "placeholderWithOptions": "選擇或輸入決策模型（可選）",
+          "placeholderNoOptions": "可選，例如 gemini-decision-2"
         }
       },
       "prompts": {

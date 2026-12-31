@@ -8,6 +8,7 @@ type ModelSelectProps = {
   disabled?: boolean;
   placeholder?: string;
   isLoading?: boolean;
+  isClearable?: boolean;
   onSelect: (value: string) => void;
   onCreate: (value: string) => void;
   onBlur: () => void;
@@ -21,6 +22,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = React.memo(
     disabled,
     placeholder,
     isLoading,
+    isClearable,
     onSelect,
     onCreate,
     onBlur,
@@ -45,6 +47,7 @@ export const ModelSelect: React.FC<ModelSelectProps> = React.memo(
         placeholder={placeholder}
         disabled={disabled}
         isLoading={isLoading}
+        isClearable={isClearable}
         isCreatable
         formatCreateLabel={(input) => `Use "${input}"`}
       />
