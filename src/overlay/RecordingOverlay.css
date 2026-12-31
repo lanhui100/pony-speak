@@ -262,7 +262,9 @@
   opacity: 1;
   transform: translateY(0) scale(1);
 }
-:root[data-preview-stage="fixed"][data-native-glass="false"] .stext-cap {
+:root[data-preview-stage="fixed"][data-native-glass="false"]
+  .spreview-surface
+  > .stext-cap {
   height: 100%;
   max-height: var(--ov-preview-max-h);
 }
