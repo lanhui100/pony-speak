@@ -436,7 +436,8 @@ const CapsuleOverlay: React.FC = () => {
         ? "align-right"
         : "";
   const badgeToRender = activeWideBadge ?? lastWideBadge;
-  const badgeLevel = badgeToRender?.kind === "notice" ? badgeToRender.level : undefined;
+  const badgeLevel =
+    badgeToRender?.kind === "notice" ? badgeToRender.level : undefined;
   const noticeClass =
     shownNotice || (badgeToRender?.kind === "notice" && badgeLevel)
       ? `${shownNotice ? "cnotice " : ""}level-${shownNotice?.level ?? badgeLevel}`
@@ -455,7 +456,9 @@ const CapsuleOverlay: React.FC = () => {
   if (!isDeactivated && !showingWideBadge) {
     lastActiveWaveModeRef.current = activeWaveMode;
   }
-  const waveMode = isDeactivated ? lastActiveWaveModeRef.current : activeWaveMode;
+  const waveMode = isDeactivated
+    ? lastActiveWaveModeRef.current
+    : activeWaveMode;
   const cardStyle = isWideCapsuleState(state)
     ? ({ width: `${wideWidth}px` } as React.CSSProperties)
     : undefined;
