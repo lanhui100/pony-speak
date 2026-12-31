@@ -4,6 +4,10 @@ name: "Main Branch Build"
 # manual release is triggered. Artifacts are kept for 30 days so any commit on
 # main has a downloadable, testable build.
 #
+# Skips only when EVERY file changed in the push is strictly a version-bump file
+# (or the tip commit explicitly carries `[skip main-build]`), so multi-commit
+# pushes or non-version commits are never silently skipped.
+#
 # 目前仅构建 Windows x64（未签名）。macOS / Linux / Windows ARM64 矩阵项已注释保留，
 # 需要时取消注释即可恢复。
 
@@ -19,7 +23,57 @@ permissions:
   contents: read
 
 jobs:
+  check-skip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should-build: ${{ steps.diff.outputs.should-build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Check whether push is version-bump-only
+        id: diff
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$HEAD_MSG" | grep -qF '[skip main-build]'; then
+            echo "Explicit [skip main-build] marker found; skipping."
+            echo "should-build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "No previous SHA available; running build (fail-safe)."
+            echo "should-build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only "$BEFORE_SHA" "$AFTER_SHA")"; then
+            echo "git diff failed; running build (fail-safe)."
+            echo "should-build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$changed" ]; then
+            echo "No changed files; running build (fail-safe)."
+            echo "should-build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          non_version="$(printf '%s\n' "$changed" | grep -Ev '^(package\.json|src-tauri/Cargo\.lock|src-tauri/Cargo\.toml|src-tauri/crates/pony-speak-core/Cargo\.toml|src-tauri/tauri\.conf\.json)$' || true)"
+          if [ -z "$non_version" ]; then
+            echo "Push only modifies version-bump files; skipping duplicate Windows build."
+            echo "should-build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Push contains non-version changes; running Windows build:"
+            printf '%s\n' "$non_version"
+            echo "should-build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check-skip
+    if: needs.check-skip.outputs.should-build == 'true'
     permissions:
       contents: read
     strategy:

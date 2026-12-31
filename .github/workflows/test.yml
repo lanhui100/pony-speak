@@ -45,12 +45,12 @@ jobs:
         run: |
           printf 'PR does not touch Rust/build scope (%s); skipping heavy Rust suite. Full suite always runs on push: main.\n' "$SCOPE_REASON"
 
-      # Fail-fast: check rustfmt BEFORE apt-get and rust-cache restoration (~15s feedback).
-      - name: Install Rust toolchain (rustfmt + clippy)
+      # Fail-fast: check rustfmt BEFORE apt-get and cache restoration (~15s feedback).
+      - name: Install Rust toolchain (rustfmt)
         if: steps.scope.outputs.rust == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt
 
       - name: Check Rust formatting (fail-fast)
         if: steps.scope.outputs.rust == 'true'
@@ -67,8 +67,25 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev libssl-dev libgtk-layer-shell-dev \
             libvulkan-dev glslc spirv-headers
 
+      # Mutually exclusive caching to avoid double-caching in GHA quota and keep
+      # untrusted PR builds out of the shared trusted sccache namespace.
+      - name: Setup sccache (trusted push/dispatch)
+        if: steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Enable sccache for Rust compilation (trusted push/dispatch)
+        if: steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
+        run: |
+          {
+            echo "SCCACHE_GHA_ENABLED=true"
+            echo "SCCACHE_SKIP_CACHE_CHECK=1"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "RUSTC_WRAPPER=sccache"
+            echo "CARGO_INCREMENTAL=0"
+          } >> "$GITHUB_ENV"
+
       - uses: swatinem/rust-cache@v2
-        if: steps.scope.outputs.rust == 'true'
+        if: steps.scope.outputs.rust == 'true' && github.event_name == 'pull_request'
         with:
           workspaces: "./src-tauri -> target"
 
@@ -88,8 +105,11 @@ jobs:
         working-directory: src-tauri
         run: cargo nextest run --no-fail-fast
 
+      # Full feature-matrix verification runs on push: main / workflow_dispatch so
+      # PRs avoid compiling a second divergent dependency graph serially (still
+      # required before any tagged release via release.yml).
       - name: Run Rust unit & integration tests (nextest, --no-default-features MIT build)
-        if: steps.scope.outputs.rust == 'true'
+        if: steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
         working-directory: src-tauri
         run: cargo nextest run --no-fail-fast --no-default-features
 
@@ -98,13 +118,75 @@ jobs:
         working-directory: src-tauri
         run: cargo test --doc
 
-      # Advisory Clippy gate: reports warnings on every Rust PR/main push without
-      # blocking until existing warnings (if any) are verified clean on CI.
+      - name: Print sccache stats (trusted push/dispatch)
+        if: always() && steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
+        run: sccache --show-stats || true
+
+  # Advisory Clippy runs in parallel so it never delays the required `rust-tests` check.
+  rust-clippy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Determine CI scope
+        id: scope
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-scope.mjs --github-output
+
+      - name: Skip notice (non-Rust PR)
+        if: steps.scope.outputs.rust != 'true'
+        run: echo "PR does not touch Rust/build scope; skipping advisory clippy."
+
+      - name: Install Rust toolchain (clippy)
+        if: steps.scope.outputs.rust == 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install system dependencies
+        if: steps.scope.outputs.rust == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libasound2-dev libssl-dev libgtk-layer-shell-dev \
+            libvulkan-dev glslc spirv-headers
+
+      - name: Setup sccache (trusted push/dispatch)
+        if: steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Enable sccache for Rust compilation (trusted push/dispatch)
+        if: steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
+        run: |
+          {
+            echo "SCCACHE_GHA_ENABLED=true"
+            echo "SCCACHE_SKIP_CACHE_CHECK=1"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+            echo "RUSTC_WRAPPER=sccache"
+            echo "CARGO_INCREMENTAL=0"
+          } >> "$GITHUB_ENV"
+
+      - uses: swatinem/rust-cache@v2
+        if: steps.scope.outputs.rust == 'true' && github.event_name == 'pull_request'
+        with:
+          workspaces: "./src-tauri -> target"
+          key: rust-clippy-v1
+
+      # Step-level continue-on-error so infra/setup failures still surface visibly.
       - name: Run Clippy (advisory)
         if: steps.scope.outputs.rust == 'true'
         continue-on-error: true
         working-directory: src-tauri
         run: cargo clippy --all-targets -- -D warnings
+
+      - name: Print sccache stats (trusted push/dispatch)
+        if: always() && steps.scope.outputs.rust == 'true' && github.event_name != 'pull_request'
+        run: sccache --show-stats || true
 
   rust-windows-check:
     runs-on: windows-latest
@@ -153,13 +235,48 @@ jobs:
           version: 1.4.309.0
           cache: true
 
+      - name: Resolve vcpkg SPIRV-Headers paths (Windows x64)
+        id: vcpkg-paths
+        if: steps.scope.outputs.windows_check == 'true'
+        shell: pwsh
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          $prefix = "$root/installed/x64-windows" -replace '\\','/'
+          $vcpkgRev = if (Test-Path "$root/.git") {
+            (git -C $root rev-parse --short HEAD 2>$null)
+          } else {
+            $env:ImageVersion
+          }
+          if (-not $vcpkgRev) { $vcpkgRev = "default" }
+          Add-Content $env:GITHUB_OUTPUT "prefix=$prefix"
+          Add-Content $env:GITHUB_OUTPUT "cache-path=$root\installed\x64-windows"
+          Add-Content $env:GITHUB_OUTPUT "status-path=$root\installed\vcpkg"
+          Add-Content $env:GITHUB_OUTPUT "vcpkg-rev=$vcpkgRev"
+
+      - name: Cache vcpkg SPIRV-Headers (Windows x64)
+        id: vcpkg-cache
+        if: steps.scope.outputs.windows_check == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.vcpkg-paths.outputs.cache-path }}
+            ${{ steps.vcpkg-paths.outputs.status-path }}
+          key: vcpkg-spirv-headers-x64-windows-1.4.309.0-${{ steps.vcpkg-paths.outputs.vcpkg-rev }}-v1
+
       - name: Install SPIRV-Headers for transcribe-cpp Vulkan build (Windows x64)
         if: steps.scope.outputs.windows_check == 'true'
         shell: pwsh
         run: |
-          vcpkg install spirv-headers:x64-windows
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
-          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          $prefix = "${{ steps.vcpkg-paths.outputs.prefix }}"
+          $cacheHit = "${{ steps.vcpkg-cache.outputs.cache-hit }}"
+          $configFile = "$prefix/share/spirv-headers/SPIRV-HeadersConfig.cmake"
+          $headerFile = "$prefix/include/spirv-headers/spirv.hpp"
+          if ($cacheHit -eq "true" -and (Test-Path $configFile) -and (Test-Path $headerFile)) {
+            Write-Host "Using cached SPIRV-Headers at $prefix"
+          } else {
+            vcpkg install spirv-headers:x64-windows
+            if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          }
           $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
           Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
 
@@ -170,4 +287,13 @@ jobs:
           mkdir -p dist
           cd src-tauri
           cargo check --tests
+
+      # Full --no-default-features check runs on push: main / workflow_dispatch so
+      # PRs avoid compiling a second divergent feature graph sequentially.
+      - name: Check Windows Rust targets (--no-default-features)
+        if: steps.scope.outputs.windows_check == 'true' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cd src-tauri
           cargo check --tests --no-default-features
