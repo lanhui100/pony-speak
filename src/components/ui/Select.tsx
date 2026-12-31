@@ -50,9 +50,7 @@ const selectStyles: StylesConfig<SelectOption, false> = {
     minHeight: 36,
     borderRadius: 12,
     border: "none",
-    boxShadow: state.isFocused
-      ? "0 0 0 1px rgba(255, 255, 255, 0.2)"
-      : "inset 0 1px 1px rgba(0, 0, 0, 0.35)",
+    boxShadow: state.isFocused ? "0 0 0 1px rgba(255, 255, 255, 0.2)" : "none",
     backgroundColor: state.isFocused ? focusBackground : baseBackground,
     fontSize: "13px",
     lineHeight: "1.25",

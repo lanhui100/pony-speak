@@ -34,14 +34,12 @@ const role: OverlayRole =
     : "capsule";
 document.documentElement.dataset.overlayRole = role;
 
-// macOS supplies native `NSVisualEffectView` for both the pill/circle capsule
-// and the preview bubble. On Windows and Linux, both overlay windows render
-// crisp CSS rounded surfaces with unclipped ambient shadows over transparent
-// WebView2/WebKit HWNDs (avoiding DWM Acrylic shape clipping and resize lag).
+// Both overlay windows render unified solid matte carbon-black CSS surfaces
+// across all platforms (no native frosted-glass vibrancy layer) so edges stay
+// crisp and clean over white or light desktop backgrounds.
 const platform = osType();
 document.documentElement.dataset.platform = platform;
-document.documentElement.dataset.nativeGlass =
-  platform === "macos" ? "true" : "false";
+document.documentElement.dataset.nativeGlass = "false";
 
 // The overlay floats over other apps, so a stray right-click must not open the
 // webview's default menu (Reload, Save as, Print, ...). Kept in dev for Inspect.
