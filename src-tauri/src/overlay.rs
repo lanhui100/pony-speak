@@ -67,7 +67,7 @@ pub const PREVIEW_WINDOW_LABEL: &str = "recording_preview";
 // (see `windows_text_scale_factor`), which WebView2 applies as a document zoom.
 const CAPSULE_PILL_WIDTH: f64 = 128.0;
 const CAPSULE_PILL_HEIGHT: f64 = 26.0;
-const CAPSULE_DEACT_SIZE: f64 = 34.0;
+const CAPSULE_DEACT_SIZE: f64 = CAPSULE_PILL_HEIGHT;
 const CAPSULE_NOTICE_DEFAULT_WIDTH: f64 = 196.0;
 const CAPSULE_NOTICE_MIN_WIDTH: f64 = 128.0;
 const CAPSULE_NOTICE_MAX_WIDTH: f64 = 252.0;
@@ -90,6 +90,10 @@ const PREVIEW_MONITOR_MARGIN: f64 = 8.0;
 /// never clip while morphing at 60fps.
 #[cfg(any(test, target_os = "macos"))]
 const PREVIEW_FIXED_STAGE_OUTER_PAD: f64 = 14.0;
+/// Delay before tightening the OS capsule window after notifying the frontend
+/// of a narrowing transition (`pill -> deactivated`, `notice -> pill/deactivated`)
+/// so the 240ms CSS width morph completes with zero clipping or jump.
+const CAPSULE_SHRINK_SETTLE_MS: u64 = 260;
 /// Delay before hiding the OS preview stage after notifying the frontend so
 /// its 140ms CSS exit fade completes without clipping.
 const PREVIEW_EXIT_FADE_MS: u64 = 160;
@@ -142,6 +146,42 @@ fn capsule_dimensions(state: &str, measured_wide_width: Option<f64>) -> (f64, f6
     }
 }
 
+/// Returns true when the visible capsule window is narrowing at equal height
+/// (e.g. `128x26` pill -> `26x26` deactivated circle) so we should keep the
+/// wider OS window open while CSS morphs, then tighten after `CAPSULE_SHRINK_SETTLE_MS`.
+fn should_defer_capsule_shrink(
+    already_visible: bool,
+    current_window_size: Option<(f64, f64)>,
+    target_width: f64,
+    target_height: f64,
+) -> bool {
+    if !already_visible {
+        return false;
+    }
+    match current_window_size {
+        Some((cur_w, cur_h)) => target_width + 0.5 < cur_w && (target_height - cur_h).abs() < 0.5,
+        None => false,
+    }
+}
+
+/// Horizontal alignment of the CSS capsule inside its OS window so shrinking
+/// and expanding keep the anchored edge (or custom drag center) rock-steady.
+fn capsule_horizontal_alignment(
+    overlay_position: OverlayPosition,
+    is_custom: bool,
+) -> PreviewHorizontalPlacement {
+    if is_custom {
+        return PreviewHorizontalPlacement::Center;
+    }
+    match overlay_position {
+        OverlayPosition::TopLeft | OverlayPosition::BottomLeft => PreviewHorizontalPlacement::Left,
+        OverlayPosition::TopRight | OverlayPosition::BottomRight => {
+            PreviewHorizontalPlacement::Right
+        }
+        OverlayPosition::Top | OverlayPosition::Bottom => PreviewHorizontalPlacement::Center,
+    }
+}
+
 static LAST_MIC_LEVEL_EMIT: AtomicU64 = AtomicU64::new(0);
 const EMIT_THROTTLE_MS: u64 = 33; // ~30 FPS
 
@@ -183,7 +223,7 @@ struct CapsuleBounds {
 struct CustomCapsuleAnchor {
     /// Horizontal center of the user-dragged capsule (physical px on Windows, logical pt elsewhere).
     center_x: f64,
-    /// Vertical center of the user-dragged capsule so `34x34 <-> 112x26`
+    /// Vertical center of the user-dragged capsule so `26x26 <-> 128x26`
     /// morphs symmetrically in place around the dragged spot.
     center_y: f64,
 }
@@ -248,6 +288,46 @@ static CURRENT_OVERLAY_STATE: Mutex<String> = Mutex::new(String::new());
 
 /// Latest frontend-measured logical width for wide notice / focus_copied pills.
 static MEASURED_WIDE_CAPSULE_WIDTH: Mutex<Option<f64>> = Mutex::new(None);
+
+/// Current logical `(width, height)` of the OS capsule window (excluding outer
+/// shadow padding), used to coordinate smooth deferred shrinking.
+static CURRENT_CAPSULE_WINDOW_SIZE: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+
+/// Last emitted capsule horizontal alignment (`left` / `center` / `right`).
+static LAST_CAPSULE_ALIGNMENT: Mutex<Option<PreviewHorizontalPlacement>> = Mutex::new(None);
+
+/// True while a deferred capsule shrink tighten timer is in flight (the OS
+/// window is still wider than the visible CSS capsule).
+static CAPSULE_SHRINK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+fn emit_capsule_alignment(app_handle: &AppHandle, force: bool) {
+    let overlay_position = settings::get_settings(app_handle).overlay_position;
+    let is_custom = CUSTOM_OVERLAY_ANCHOR.lock().ok().and_then(|g| *g).is_some();
+    let alignment = capsule_horizontal_alignment(overlay_position, is_custom);
+    let prev = LAST_CAPSULE_ALIGNMENT.lock().ok().and_then(|g| *g);
+    if force || prev != Some(alignment) {
+        if let Ok(mut guard) = LAST_CAPSULE_ALIGNMENT.lock() {
+            *guard = Some(alignment);
+        }
+        let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "overlay-capsule-alignment", alignment);
+    }
+}
+
+/// Computes the visible horizontal center of a capsule inside a wider OS window
+/// during a deferred shrink so mid-morph dragging never jumps horizontally.
+fn visible_center_during_shrink(
+    win_x: f64,
+    win_w: f64,
+    pad: f64,
+    target_w: f64,
+    alignment: PreviewHorizontalPlacement,
+) -> f64 {
+    match alignment {
+        PreviewHorizontalPlacement::Left => win_x + pad + target_w / 2.0,
+        PreviewHorizontalPlacement::Right => win_x + win_w - pad - target_w / 2.0,
+        PreviewHorizontalPlacement::Center => win_x + win_w / 2.0,
+    }
+}
 
 /// True while backend code is programmatically resizing/moving the capsule.
 static PROGRAMMATIC_OVERLAY_MOVE: AtomicBool = AtomicBool::new(false);
@@ -878,14 +958,54 @@ pub fn handle_overlay_moved(window: &tauri::Window, pos: PhysicalPosition<i32>) 
         )
     };
 
-    let anchor = custom_anchor_from_bounds(gx, gy, gw, gh);
+    let was_shrinking = CAPSULE_SHRINK_IN_FLIGHT.swap(false, Ordering::SeqCst);
+    let prev_alignment = LAST_CAPSULE_ALIGNMENT
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or(PreviewHorizontalPlacement::Center);
+
+    let anchor = if was_shrinking {
+        let current_state = CURRENT_OVERLAY_STATE
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let measured_wide = MEASURED_WIDE_CAPSULE_WIDTH.lock().ok().and_then(|g| *g);
+        let (target_w, _) = capsule_dimensions(&current_state, measured_wide);
+        #[cfg(target_os = "windows")]
+        let pad = (WINDOWS_CAPSULE_OUTER_PAD * content_scale).round();
+        #[cfg(not(target_os = "windows"))]
+        let pad = 0.0;
+        let scaled_target_w = target_w * content_scale;
+        CustomCapsuleAnchor {
+            center_x: visible_center_during_shrink(gx, gw, pad, scaled_target_w, prev_alignment),
+            center_y: gy + gh / 2.0,
+        }
+    } else {
+        custom_anchor_from_bounds(gx, gy, gw, gh)
+    };
+
     #[cfg(target_os = "windows")]
     LAST_USER_DRAG_MS.store(now_millis(), Ordering::Relaxed);
     if let Ok(mut guard) = CUSTOM_OVERLAY_ANCHOR.lock() {
         *guard = Some(anchor);
     }
+    emit_capsule_alignment(app_handle, false);
     if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
         *last_pos = None;
+    }
+
+    if was_shrinking {
+        // Cancel the pre-drag tighten timer and schedule a fresh tighten around
+        // the newly dragged anchor once dragging settles.
+        let generation = OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        let current_state = CURRENT_OVERLAY_STATE
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        let measured_wide = MEASURED_WIDE_CAPSULE_WIDTH.lock().ok().and_then(|g| *g);
+        let (tw, th) = capsule_dimensions(&current_state, measured_wide);
+        schedule_capsule_tighten(app_handle, generation, tw, th);
     }
 
     if let Some(monitor) = get_monitor_for_point(app_handle, anchor.center_x, anchor.center_y) {
@@ -1149,17 +1269,14 @@ fn windows_overlay_bounds(
     (x, y, width, height)
 }
 
-/// Moves, sizes, and disables DWM borders on the transparent Windows capsule
-/// HWND in one native `SetWindowPos` call.
+/// Computes the target visible `CapsuleBounds` on Windows for a given logical
+/// capsule size without touching the HWND.
 #[cfg(target_os = "windows")]
-fn place_windows_capsule(
+fn compute_windows_capsule_bounds(
     app_handle: &AppHandle,
-    capsule_window: &tauri::webview::WebviewWindow,
     logical_width: f64,
     logical_height: f64,
-) -> Result<CapsuleBounds, String> {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-
+) -> Result<(CapsuleBounds, f64), String> {
     let overlay_position = settings::get_settings(app_handle).overlay_position;
     let custom_anchor = CUSTOM_OVERLAY_ANCHOR.lock().ok().and_then(|g| *g);
     let monitor = if let Some(anchor) = custom_anchor {
@@ -1198,11 +1315,48 @@ fn place_windows_capsule(
             overlay_position,
         )
     };
+
+    Ok((
+        CapsuleBounds {
+            x: x as f64,
+            y: y as f64,
+            width: width as f64,
+            height: height as f64,
+            content_scale,
+            monitor_x: mon_pos.x as f64,
+            monitor_y: mon_pos.y as f64,
+            monitor_width: mon_size.width as f64,
+            monitor_height: mon_size.height as f64,
+            monitor_scale,
+        },
+        text_scale,
+    ))
+}
+
+/// Moves, sizes, and disables DWM borders on the transparent Windows capsule
+/// HWND in one native `SetWindowPos` call.
+#[cfg(target_os = "windows")]
+fn place_windows_capsule(
+    app_handle: &AppHandle,
+    capsule_window: &tauri::webview::WebviewWindow,
+    logical_width: f64,
+    logical_height: f64,
+) -> Result<CapsuleBounds, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+
+    let (bounds, text_scale) =
+        compute_windows_capsule_bounds(app_handle, logical_width, logical_height)?;
     let hwnd = capsule_window
         .hwnd()
         .map_err(|error| format!("failed to get capsule window handle: {error}"))?;
 
-    let (win_x, win_y, win_w, win_h) = windows_pad_capsule_rect(x, y, width, height, content_scale);
+    let (win_x, win_y, win_w, win_h) = windows_pad_capsule_rect(
+        bounds.x as i32,
+        bounds.y as i32,
+        bounds.width as i32,
+        bounds.height as i32,
+        bounds.content_scale,
+    );
     let _move_guard = ProgrammaticMoveGuard::new();
     if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
         *last_pos = Some((win_x, win_y));
@@ -1221,32 +1375,131 @@ fn place_windows_capsule(
         disable_windows_dwm_border(hwnd);
     }
 
-    let bounds = CapsuleBounds {
-        x: x as f64,
-        y: y as f64,
-        width: width as f64,
-        height: height as f64,
-        content_scale,
-        monitor_x: mon_pos.x as f64,
-        monitor_y: mon_pos.y as f64,
-        monitor_width: mon_size.width as f64,
-        monitor_height: mon_size.height as f64,
-        monitor_scale,
-    };
     if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
         *guard = Some(bounds);
+    }
+    if let Ok(mut guard) = CURRENT_CAPSULE_WINDOW_SIZE.lock() {
+        *guard = Some((logical_width, logical_height));
     }
 
     log::debug!(
         "windows capsule bounds: x={} y={} width={} height={} scale={} text_scale={}",
-        x,
-        y,
-        width,
-        height,
-        monitor_scale,
+        bounds.x as i32,
+        bounds.y as i32,
+        bounds.width as i32,
+        bounds.height as i32,
+        bounds.monitor_scale,
         text_scale
     );
     Ok(bounds)
+}
+
+/// Computes and stores the target visible `CapsuleBounds` on Windows without
+/// resizing the HWND yet (used during deferred shrink morphs so cursor hit
+/// testing and preview anchoring update immediately while CSS finishes shrinking).
+#[cfg(target_os = "windows")]
+fn update_windows_capsule_bounds_only(
+    app_handle: &AppHandle,
+    logical_width: f64,
+    logical_height: f64,
+) -> Option<CapsuleBounds> {
+    let (bounds, _) =
+        compute_windows_capsule_bounds(app_handle, logical_width, logical_height).ok()?;
+    if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
+        *guard = Some(bounds);
+    }
+    Some(bounds)
+}
+
+/// Sizes and positions the tight-fit capsule window on macOS and non-layer-shell
+/// Linux, recording visible bounds and logical window size.
+#[cfg(not(target_os = "windows"))]
+fn place_non_windows_capsule(
+    app_handle: &AppHandle,
+    capsule_window: &tauri::webview::WebviewWindow,
+    width: f64,
+    height: f64,
+) -> Option<CapsuleBounds> {
+    let bounds = calculate_capsule_position(app_handle, width, height)?;
+
+    let _move_guard = ProgrammaticMoveGuard::new();
+    let scale = capsule_window.scale_factor().unwrap_or(1.0);
+    if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
+        *last_pos = Some((
+            (bounds.x * scale).round() as i32,
+            (bounds.y * scale).round() as i32,
+        ));
+    }
+    let _ = capsule_window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
+    let _ = capsule_window.set_position(tauri::Position::Logical(tauri::LogicalPosition {
+        x: bounds.x,
+        y: bounds.y,
+    }));
+    if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
+        *guard = Some(bounds);
+    }
+    if let Ok(mut guard) = CURRENT_CAPSULE_WINDOW_SIZE.lock() {
+        *guard = Some((width, height));
+    }
+    Some(bounds)
+}
+
+/// Schedules tightening the OS capsule window after `CAPSULE_SHRINK_SETTLE_MS`
+/// once the 240ms CSS width morph has finished, guarded by `generation`.
+fn schedule_capsule_tighten(app_handle: &AppHandle, generation: u64, width: f64, height: f64) {
+    CAPSULE_SHRINK_IN_FLIGHT.store(true, Ordering::SeqCst);
+    let handle = app_handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(CAPSULE_SHRINK_SETTLE_MS));
+        if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) != generation
+            || !OVERLAY_VISIBLE.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let h = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if OVERLAY_SHOW_GENERATION.load(Ordering::SeqCst) != generation
+                || !OVERLAY_VISIBLE.load(Ordering::Relaxed)
+            {
+                return;
+            }
+            CAPSULE_SHRINK_IN_FLIGHT.store(false, Ordering::SeqCst);
+            let Some(win) = h.get_webview_window(CAPSULE_WINDOW_LABEL) else {
+                return;
+            };
+            #[cfg(target_os = "linux")]
+            if LAYER_SHELL_ACTIVE.load(Ordering::SeqCst) {
+                let pos = settings::get_settings(&h).overlay_position;
+                if let Ok(gtk_window) = win.gtk_window() {
+                    configure_layer_shell_surface(&gtk_window, pos, width, height, 0.0);
+                }
+                if let Ok(mut guard) = CURRENT_CAPSULE_WINDOW_SIZE.lock() {
+                    *guard = Some((width, height));
+                }
+                return;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if let Err(error) = place_windows_capsule(&h, &win, width, height) {
+                    log::error!("Failed to tighten recording capsule: {error}");
+                } else {
+                    let click_through = should_windows_capsule_click_through(&h);
+                    set_windows_capsule_click_through(&win, click_through);
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = place_non_windows_capsule(&h, &win, width, height);
+            }
+            let current_state = CURRENT_OVERLAY_STATE
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if is_live_state(&current_state) {
+                reposition_preview_if_visible(&h);
+            }
+        });
+    });
 }
 
 /// Positions the fixed-size transparent click-through preview HWND relative to
@@ -1649,6 +1902,9 @@ fn resize_wide_capsule_if_active(app_handle: &AppHandle, width: f64) {
         if let Ok(gtk_window) = capsule_window.gtk_window() {
             configure_layer_shell_surface(&gtk_window, position, width, height, 0.0);
         }
+        if let Ok(mut guard) = CURRENT_CAPSULE_WINDOW_SIZE.lock() {
+            *guard = Some((width, height));
+        }
         return;
     }
 
@@ -1663,24 +1919,7 @@ fn resize_wide_capsule_if_active(app_handle: &AppHandle, width: f64) {
 
     #[cfg(not(target_os = "windows"))]
     {
-        if let Some(bounds) = calculate_capsule_position(app_handle, width, height) {
-            let _move_guard = ProgrammaticMoveGuard::new();
-            let scale = capsule_window.scale_factor().unwrap_or(1.0);
-            if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
-                *last_pos = Some((
-                    (bounds.x * scale).round() as i32,
-                    (bounds.y * scale).round() as i32,
-                ));
-            }
-            let _ =
-                capsule_window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
-            let _ = capsule_window.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-                x: bounds.x,
-                y: bounds.y,
-            }));
-            if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
-                *guard = Some(bounds);
-            }
+        if place_non_windows_capsule(app_handle, &capsule_window, width, height).is_some() {
             reposition_preview_if_visible(app_handle);
         }
     }
@@ -1903,7 +2142,7 @@ pub fn create_recording_overlay(app_handle: &AppHandle) {
                 width: CAPSULE_PILL_WIDTH,
                 height: CAPSULE_PILL_HEIGHT,
             }))
-            .has_shadow(true)
+            .has_shadow(false)
             .transparent(true)
             .no_activate(true)
             .corner_radius(CAPSULE_PILL_HEIGHT / 2.0)
@@ -1982,11 +2221,9 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
     let overlay_position = settings::get_settings(app_handle).overlay_position;
 
     if let Some(capsule_window) = app_handle.get_webview_window(CAPSULE_WINDOW_LABEL) {
-        // Invalidate any delayed hide still in flight from a previous session.
-        OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
-
         // Idempotent guard: if we are already visible in `deactivated` state,
-        // skip redundant resize/re-emit so toggling/pausing never double-bounces.
+        // skip redundant resize/re-emit (and preserve any in-flight tighten
+        // timer) so toggling/pausing never double-bounces or stalls tightening.
         let already_visible =
             OVERLAY_VISIBLE.load(Ordering::Relaxed) && capsule_window.is_visible().unwrap_or(false);
         let prev_state = CURRENT_OVERLAY_STATE
@@ -1997,6 +2234,9 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             hide_preview_on_main(app_handle);
             return;
         }
+
+        // Invalidate any delayed hide or shrink tighten still in flight.
+        let generation = OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
 
         if let Ok(mut guard) = CURRENT_OVERLAY_STATE.lock() {
             *guard = state.to_string();
@@ -2009,17 +2249,78 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
 
         let measured_wide = MEASURED_WIDE_CAPSULE_WIDTH.lock().ok().and_then(|g| *g);
         let (width, height) = capsule_dimensions(state, measured_wide);
+        let prev_window_size = CURRENT_CAPSULE_WINDOW_SIZE.lock().ok().and_then(|g| *g);
+        let defer_shrink =
+            should_defer_capsule_shrink(already_visible, prev_window_size, width, height);
 
-        // Emit state transition to the frontend FIRST (before moving/resizing
-        // the native window) so React switches synchronously out of the old
-        // icon/pill without painting the old frame at the new coordinates.
-        let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "show-overlay", state);
-        let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "show-overlay", state);
+        emit_capsule_alignment(app_handle, !already_visible);
 
         // When leaving live mode, let the preview's 140ms CSS fade-out run
         // before hiding the OS stage window.
         if !is_live_state(state) {
             schedule_preview_hide(app_handle);
+        }
+
+        if defer_shrink {
+            // Emit state transition FIRST and keep the wider OS window open so
+            // CSS morphs smoothly at 60fps without clipping, then tighten the OS
+            // window cleanly after `CAPSULE_SHRINK_SETTLE_MS`.
+            let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "show-overlay", state);
+            let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "show-overlay", state);
+
+            #[cfg(target_os = "windows")]
+            {
+                WINDOWS_OVERLAY_MODE.store(
+                    if state == DEACTIVATED_STATE {
+                        WINDOWS_OVERLAY_MODE_DEACTIVATED
+                    } else if is_wide_capsule_state(state) {
+                        WINDOWS_OVERLAY_MODE_WIDE
+                    } else {
+                        WINDOWS_OVERLAY_MODE_COMPACT
+                    },
+                    Ordering::Relaxed,
+                );
+                let target_bounds = update_windows_capsule_bounds_only(app_handle, width, height);
+                let click_through = should_windows_capsule_click_through(app_handle);
+                set_windows_capsule_click_through(&capsule_window, click_through);
+                if is_live_state(state) {
+                    if let (Some(preview_window), Some(capsule_bounds)) = (
+                        app_handle.get_webview_window(PREVIEW_WINDOW_LABEL),
+                        target_bounds,
+                    ) {
+                        if let Err(error) =
+                            place_windows_preview(app_handle, &preview_window, capsule_bounds)
+                        {
+                            log::error!("Failed to show preview overlay: {error}");
+                        }
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                if let Some(bounds) = calculate_capsule_position(app_handle, width, height) {
+                    if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
+                        *guard = Some(bounds);
+                    }
+                }
+            }
+            if is_live_state(state) {
+                reposition_preview_if_visible(app_handle);
+            }
+
+            schedule_capsule_tighten(app_handle, generation, width, height);
+            return;
+        }
+
+        CAPSULE_SHRINK_IN_FLIGHT.store(false, Ordering::SeqCst);
+
+        // On initial show, emit before resizing/showing so React mounts the
+        // target state before the window maps. When already visible and
+        // expanding (e.g. `26x26 -> 128x26`), resize the OS window FIRST so the
+        // wider canvas is ready before CSS starts animating outward.
+        if !already_visible {
+            let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "show-overlay", state);
+            let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "show-overlay", state);
         }
 
         #[cfg(target_os = "linux")]
@@ -2030,9 +2331,15 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
                 }
                 Err(error) => log::error!("Failed to access GTK capsule window: {error}"),
             }
+            if let Ok(mut guard) = CURRENT_CAPSULE_WINDOW_SIZE.lock() {
+                *guard = Some((width, height));
+            }
             let _ = capsule_window.set_ignore_cursor_events(false);
             if !already_visible {
                 let _ = capsule_window.show();
+            } else {
+                let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "show-overlay", state);
+                let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "show-overlay", state);
             }
             OVERLAY_VISIBLE.store(true, Ordering::Relaxed);
             true
@@ -2043,11 +2350,6 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
         let shown_with_layer_shell = false;
 
         if !shown_with_layer_shell {
-            let _move_guard = ProgrammaticMoveGuard::new();
-            let size_started = std::time::Instant::now();
-            #[cfg(not(target_os = "windows"))]
-            let _ =
-                capsule_window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
             #[cfg(target_os = "windows")]
             WINDOWS_OVERLAY_MODE.store(
                 if state == DEACTIVATED_STATE {
@@ -2059,32 +2361,13 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
                 },
                 Ordering::Relaxed,
             );
-            let size_elapsed = size_started.elapsed();
 
             let pos_started = std::time::Instant::now();
             #[cfg(not(target_os = "windows"))]
-            let set_pos_elapsed = if let Some(bounds) =
-                calculate_capsule_position(app_handle, width, height)
-            {
+            let set_pos_elapsed = {
                 let set_pos_started = std::time::Instant::now();
-                let scale = capsule_window.scale_factor().unwrap_or(1.0);
-                if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
-                    *last_pos = Some((
-                        (bounds.x * scale).round() as i32,
-                        (bounds.y * scale).round() as i32,
-                    ));
-                }
-                let _ =
-                    capsule_window.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-                        x: bounds.x,
-                        y: bounds.y,
-                    }));
-                if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
-                    *guard = Some(bounds);
-                }
+                let _ = place_non_windows_capsule(app_handle, &capsule_window, width, height);
                 set_pos_started.elapsed()
-            } else {
-                std::time::Duration::ZERO
             };
             #[cfg(target_os = "windows")]
             let set_pos_elapsed = {
@@ -2097,6 +2380,11 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
                 set_pos_started.elapsed()
             };
             let pos_calc_elapsed = pos_started.elapsed() - set_pos_elapsed;
+
+            if already_visible {
+                let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "show-overlay", state);
+                let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "show-overlay", state);
+            }
 
             let show_started = std::time::Instant::now();
             if !already_visible {
@@ -2144,9 +2432,8 @@ fn show_overlay_state_on_main(app_handle: &AppHandle, state: &str) {
             }
 
             log::debug!(
-                "overlay '{}': set_size={:?} pos_calc={:?} set_pos={:?} show={:?}",
+                "overlay '{}': pos_calc={:?} place={:?} show={:?}",
                 state,
-                size_elapsed,
                 pos_calc_elapsed,
                 set_pos_elapsed,
                 show_elapsed
@@ -2278,8 +2565,11 @@ pub fn update_overlay_position(app_handle: &AppHandle) {
 
 fn update_overlay_position_on_main(app_handle: &AppHandle) {
     reset_custom_overlay_position();
+    OVERLAY_SHOW_GENERATION.fetch_add(1, Ordering::SeqCst);
+    CAPSULE_SHRINK_IN_FLIGHT.store(false, Ordering::SeqCst);
     if let Some(capsule_window) = app_handle.get_webview_window(CAPSULE_WINDOW_LABEL) {
         let position = settings::get_settings(app_handle).overlay_position;
+        emit_capsule_alignment(app_handle, true);
         let _ = app_handle.emit_to(CAPSULE_WINDOW_LABEL, "overlay-position-changed", position);
         let _ = app_handle.emit_to(PREVIEW_WINDOW_LABEL, "overlay-position-changed", position);
 
@@ -2336,24 +2626,7 @@ fn update_overlay_position_on_main(app_handle: &AppHandle) {
 
         #[cfg(not(target_os = "windows"))]
         {
-            if let Some(bounds) = calculate_capsule_position(app_handle, width, height) {
-                let _move_guard = ProgrammaticMoveGuard::new();
-                let scale = capsule_window.scale_factor().unwrap_or(1.0);
-                if let Ok(mut last_pos) = LAST_PROGRAMMATIC_POS.lock() {
-                    *last_pos = Some((
-                        (bounds.x * scale).round() as i32,
-                        (bounds.y * scale).round() as i32,
-                    ));
-                }
-                let _ =
-                    capsule_window.set_position(tauri::Position::Logical(tauri::LogicalPosition {
-                        x: bounds.x,
-                        y: bounds.y,
-                    }));
-                if let Ok(mut guard) = CURRENT_CAPSULE_BOUNDS.lock() {
-                    *guard = Some(bounds);
-                }
-            }
+            let _ = place_non_windows_capsule(app_handle, &capsule_window, width, height);
         }
 
         reposition_preview_if_visible(app_handle);
@@ -2420,6 +2693,10 @@ pub fn force_hide_recording_overlay(app_handle: &AppHandle) {
             if let Ok(mut guard) = CURRENT_OVERLAY_STATE.lock() {
                 guard.clear();
             }
+            if let Ok(mut guard) = CURRENT_CAPSULE_WINDOW_SIZE.lock() {
+                *guard = None;
+            }
+            CAPSULE_SHRINK_IN_FLIGHT.store(false, Ordering::SeqCst);
             let _ = window_clone.hide();
         });
     }
@@ -2500,21 +2777,172 @@ mod tests {
     }
 
     #[test]
+    fn deactivated_capsule_matches_pill_height() {
+        let (deact_w, deact_h) = capsule_dimensions(DEACTIVATED_STATE, None);
+        let (_, pill_h) = capsule_dimensions("recording", None);
+        assert_eq!(deact_w, deact_h);
+        assert_eq!(deact_h, pill_h);
+        assert_eq!(deact_h, CAPSULE_PILL_HEIGHT);
+    }
+
+    #[test]
     fn custom_anchor_morphs_symmetrically_between_deactivated_circle_and_pill() {
-        // User drags the 34x34 deactivated circle to (1200, 800).
-        let anchor = custom_anchor_from_bounds(1200.0, 800.0, 34.0, 34.0);
-        assert_eq!(anchor.center_x, 1217.0);
-        assert_eq!(anchor.center_y, 817.0);
+        // User drags the 26x26 deactivated circle to (1200, 800).
+        let anchor =
+            custom_anchor_from_bounds(1200.0, 800.0, CAPSULE_DEACT_SIZE, CAPSULE_DEACT_SIZE);
+        assert_eq!(anchor.center_x, 1213.0);
+        assert_eq!(anchor.center_y, 813.0);
 
-        // Expanding to 112x26 pill keeps the exact center (1217, 817) — zero jump!
-        let (px, py) = bounds_from_custom_anchor(anchor, 112.0, 26.0, 0.0, 0.0, 1920.0, 1080.0);
-        assert_eq!((px, py), (1161.0, 804.0));
-        assert_eq!(px + 112.0 / 2.0, anchor.center_x);
-        assert_eq!(py + 26.0 / 2.0, anchor.center_y);
+        // Expanding to 128x26 pill keeps exact center AND exact top y (800.0) — equal height, zero jump!
+        let (px, py) = bounds_from_custom_anchor(
+            anchor,
+            CAPSULE_PILL_WIDTH,
+            CAPSULE_PILL_HEIGHT,
+            0.0,
+            0.0,
+            1920.0,
+            1080.0,
+        );
+        assert_eq!((px, py), (1149.0, 800.0));
+        assert_eq!(px + CAPSULE_PILL_WIDTH / 2.0, anchor.center_x);
+        assert_eq!(py + CAPSULE_PILL_HEIGHT / 2.0, anchor.center_y);
 
-        // Shrinking back to 34x34 returns to the exact original coordinates.
-        let (dx, dy) = bounds_from_custom_anchor(anchor, 34.0, 34.0, 0.0, 0.0, 1920.0, 1080.0);
+        // Shrinking back to 26x26 returns to the exact original coordinates with zero vertical shift.
+        let (dx, dy) = bounds_from_custom_anchor(
+            anchor,
+            CAPSULE_DEACT_SIZE,
+            CAPSULE_DEACT_SIZE,
+            0.0,
+            0.0,
+            1920.0,
+            1080.0,
+        );
         assert_eq!((dx, dy), (1200.0, 800.0));
+    }
+
+    #[test]
+    fn defer_capsule_shrink_only_when_visible_and_narrowing_at_equal_height() {
+        assert!(should_defer_capsule_shrink(
+            true,
+            Some((CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT)),
+            CAPSULE_DEACT_SIZE,
+            CAPSULE_DEACT_SIZE,
+        ));
+        assert!(!should_defer_capsule_shrink(
+            false,
+            Some((CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT)),
+            CAPSULE_DEACT_SIZE,
+            CAPSULE_DEACT_SIZE,
+        ));
+        assert!(!should_defer_capsule_shrink(
+            true,
+            None,
+            CAPSULE_DEACT_SIZE,
+            CAPSULE_DEACT_SIZE,
+        ));
+        assert!(!should_defer_capsule_shrink(
+            true,
+            Some((CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT + 4.0)),
+            CAPSULE_DEACT_SIZE,
+            CAPSULE_DEACT_SIZE,
+        ));
+        assert!(!should_defer_capsule_shrink(
+            true,
+            Some((CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT)),
+            CAPSULE_PILL_WIDTH - 0.5,
+            CAPSULE_PILL_HEIGHT,
+        ));
+        assert!(!should_defer_capsule_shrink(
+            true,
+            Some((CAPSULE_DEACT_SIZE, CAPSULE_DEACT_SIZE)),
+            CAPSULE_PILL_WIDTH,
+            CAPSULE_PILL_HEIGHT,
+        ));
+        assert!(!should_defer_capsule_shrink(
+            true,
+            Some((CAPSULE_PILL_WIDTH, CAPSULE_PILL_HEIGHT)),
+            CAPSULE_PILL_WIDTH,
+            CAPSULE_PILL_HEIGHT,
+        ));
+    }
+
+    #[test]
+    fn capsule_alignment_follows_dock_and_centers_on_custom_anchor() {
+        assert_eq!(
+            capsule_horizontal_alignment(OverlayPosition::TopLeft, false),
+            PreviewHorizontalPlacement::Left
+        );
+        assert_eq!(
+            capsule_horizontal_alignment(OverlayPosition::BottomLeft, false),
+            PreviewHorizontalPlacement::Left
+        );
+        assert_eq!(
+            capsule_horizontal_alignment(OverlayPosition::TopRight, false),
+            PreviewHorizontalPlacement::Right
+        );
+        assert_eq!(
+            capsule_horizontal_alignment(OverlayPosition::BottomRight, false),
+            PreviewHorizontalPlacement::Right
+        );
+        assert_eq!(
+            capsule_horizontal_alignment(OverlayPosition::Top, false),
+            PreviewHorizontalPlacement::Center
+        );
+        assert_eq!(
+            capsule_horizontal_alignment(OverlayPosition::Bottom, false),
+            PreviewHorizontalPlacement::Center
+        );
+        for pos in [
+            OverlayPosition::TopLeft,
+            OverlayPosition::Top,
+            OverlayPosition::TopRight,
+            OverlayPosition::BottomLeft,
+            OverlayPosition::Bottom,
+            OverlayPosition::BottomRight,
+        ] {
+            assert_eq!(
+                capsule_horizontal_alignment(pos, true),
+                PreviewHorizontalPlacement::Center
+            );
+        }
+    }
+
+    #[test]
+    fn visible_center_during_shrink_preserves_anchored_circle_center() {
+        // 128px window at x=30 (pad=0), shrinking to 26px circle.
+        assert_eq!(
+            visible_center_during_shrink(30.0, 128.0, 0.0, 26.0, PreviewHorizontalPlacement::Left),
+            43.0
+        );
+        assert_eq!(
+            visible_center_during_shrink(30.0, 128.0, 0.0, 26.0, PreviewHorizontalPlacement::Right),
+            145.0
+        );
+        assert_eq!(
+            visible_center_during_shrink(
+                30.0,
+                128.0,
+                0.0,
+                26.0,
+                PreviewHorizontalPlacement::Center
+            ),
+            94.0
+        );
+        // Windows 14px pad: win_x=16, win_w=156 -> left visible edge is 30, right is 158.
+        assert_eq!(
+            visible_center_during_shrink(16.0, 156.0, 14.0, 26.0, PreviewHorizontalPlacement::Left),
+            43.0
+        );
+        assert_eq!(
+            visible_center_during_shrink(
+                16.0,
+                156.0,
+                14.0,
+                26.0,
+                PreviewHorizontalPlacement::Right
+            ),
+            145.0
+        );
     }
 
     #[test]

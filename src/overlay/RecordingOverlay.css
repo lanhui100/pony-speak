@@ -25,10 +25,12 @@
   --s-faint: #84848e;
 
   --ov-open-w: 480px;
+  --ov-pill-w: 128px;
   --ov-base-h: 26px;
   --ov-preview-max-h: 156px;
 
-  /* Approved smooth preview motion timings */
+  /* Approved smooth capsule & preview motion timings */
+  --s-capsule-morph-ms: 240ms;
   --s-preview-resize-ms: 320ms;
   --s-preview-entry-ms: 140ms;
   --s-preview-char-fade-ms: 240ms;
@@ -41,7 +43,7 @@
   }
 }
 
-/* ---- Capsule window root (tight-fit 100% x 100%, zero outer shadow clip) ---- */
+/* ---- Capsule window root ---- */
 .ov-capsule-root {
   position: fixed;
   inset: 0;
@@ -55,6 +57,12 @@
   user-select: none;
   overflow: hidden;
 }
+.ov-capsule-root.align-left {
+  justify-content: flex-start;
+}
+.ov-capsule-root.align-right {
+  justify-content: flex-end;
+}
 
 .ov-fade {
   opacity: 0;
@@ -64,10 +72,14 @@
   opacity: 1;
 }
 
-/* Frosted-glass capsule pill (fills tight-fit native rounded window) */
+/* Unified capsule pill that morphs smoothly at equal height (26px) between
+ * active waveform pill (128x26), deactivated circular mic (26x26), and wide
+ * notice / clipboard badges without unmounting or vertical jumping. */
 .scard {
-  width: 100%;
-  height: 100%;
+  position: relative;
+  width: var(--ov-pill-w);
+  height: var(--ov-base-h);
+  flex: none;
   border-radius: 9999px;
   overflow: hidden;
   display: flex;
@@ -78,58 +90,27 @@
   pointer-events: auto;
   cursor: grab;
   box-sizing: border-box;
+  transition: width var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1);
 }
 .scard:active {
   cursor: grabbing;
 }
-
-/* Hands-Free Deactivated circular microphone capsule (fills 34x34 tight-fit window) */
-.sdeact-indicator {
-  width: 100%;
-  height: 100%;
-  border-radius: 9999px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--s-surface);
-  box-shadow: inset 0 0 0 1px var(--s-rim);
-  color: var(--s-deact-ink);
-  pointer-events: auto;
-  cursor: grab;
-  box-sizing: border-box;
-}
-.sdeact-indicator:active {
-  cursor: grabbing;
-}
-.sdeact-icon {
-  width: 16px;
-  height: 16px;
-  display: block;
+.scard.cdeactivated {
+  width: var(--ov-base-h);
 }
 
 /* Windows capsule renders inside a transparent WebView2 HWND with 14px outer
- * breathing room on all sides so circular/stadium arcs and ambient shadow are
- * 100% unclipped and cleanly anti-aliased at every DPI scale. */
-:root[data-platform="windows"][data-native-glass="false"] .ov-capsule-root {
+ * breathing room on all sides (paired with OS click-through hit-testing) so
+ * circular/stadium arcs and ambient shadow are 100% unclipped at every DPI. */
+:root[data-capsule-stage="padded"][data-native-glass="false"] .ov-capsule-root {
   padding: 14px;
   overflow: visible;
   pointer-events: none;
 }
-:root[data-platform="windows"][data-native-glass="false"] .scard {
-  height: var(--ov-base-h);
-  flex: none;
+:root[data-capsule-stage="padded"][data-native-glass="false"] .scard {
   box-shadow:
     inset 0 0 0 1px var(--s-rim),
-    0 4px 12px rgba(0, 0, 0, 0.15),
-    0 1px 2px rgba(0, 0, 0, 0.12);
-}
-:root[data-platform="windows"][data-native-glass="false"] .sdeact-indicator {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  box-shadow:
-    inset 0 0 0 1px var(--s-rim),
-    0 4px 12px rgba(0, 0, 0, 0.15),
+    0 3px 10px rgba(0, 0, 0, 0.15),
     0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
@@ -152,12 +133,21 @@
   --notice: var(--color-warning);
 }
 .sbase.snotice {
+  position: absolute;
+  inset: 0;
   display: grid;
   grid-template-columns: auto minmax(0, max-content);
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 0 12px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms cubic-bezier(0.4, 0, 1, 1);
+}
+.sbase.snotice.visible {
+  opacity: 1;
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1) 40ms;
 }
 .nglyph {
   display: block;
@@ -393,15 +383,62 @@
   gap: 7px;
 }
 
-/* Status-colored microphone icon on the left end of the active capsule */
+/* Morphable mic + collapsible waveform row: keeps MicIcon centered in 26x26
+ * when collapsed and smoothly expands into [MicIcon 13px] + [7px] + [70px wave] */
+.sbase.smorph {
+  padding: 0;
+  gap: 0;
+  opacity: 1;
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1) 45ms;
+}
+.sbase.smorph.hidden {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 90ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.swave-slot {
+  width: 70px;
+  margin-left: 7px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  opacity: 1;
+  transform: scaleX(1);
+  transform-origin: left center;
+  transition:
+    width var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 170ms cubic-bezier(0.22, 1, 0.36, 1) 55ms,
+    transform var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1);
+}
+.swave-slot.collapsed {
+  width: 0;
+  margin-left: 0;
+  opacity: 0;
+  transform: scaleX(0.65);
+  pointer-events: none;
+  transition:
+    width var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 115ms cubic-bezier(0.4, 0, 1, 1),
+    transform var(--s-capsule-morph-ms) cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Status-colored microphone icon shared between active pill and deactivated circle */
 .smic-icon {
   width: 13px;
   height: 13px;
   flex: none;
   display: block;
   transition:
-    color 140ms ease,
-    opacity 140ms ease;
+    color 200ms ease,
+    opacity 200ms ease;
+}
+.smic-icon.deactivated {
+  color: var(--s-deact-ink);
+  opacity: 1;
 }
 .smic-icon.ready {
   color: var(--s-mic-ready);
@@ -426,6 +463,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .scard {
+    transition: none;
+  }
+  .swave-slot,
+  .swave-slot.collapsed {
+    transition: opacity 100ms ease;
+    transform: none;
+  }
+  .sbase.smorph,
+  .sbase.smorph.hidden,
+  .sbase.snotice,
+  .sbase.snotice.visible {
+    transition: opacity 100ms ease;
+  }
   .smic-icon.arming,
   .smic-icon.processing {
     animation: none;

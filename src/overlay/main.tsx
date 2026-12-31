@@ -40,6 +40,11 @@ document.documentElement.dataset.overlayRole = role;
 const platform = osType();
 document.documentElement.dataset.platform = platform;
 document.documentElement.dataset.nativeGlass = "false";
+// Windows hosts `recording_overlay` with 14px transparent outer padding paired
+// with OS click-through hit-testing (`WS_EX_TRANSPARENT`); macOS & Linux keep
+// tight-fit capsule windows so there is never an invisible click-blocking halo.
+document.documentElement.dataset.capsuleStage =
+  platform === "windows" ? "padded" : "tight";
 // Windows and macOS both host `recording_preview` inside a fixed full-capacity
 // transparent click-through stage so CSS animates bubble size and entry/exit
 // smoothly at 60fps without per-token native window resizing.

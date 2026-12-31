@@ -65,8 +65,17 @@ const WAVE_TICK_MS = 45;
 const SLOW_MODEL_LOAD_MS = 2000;
 const OVERLAY_FADE_MS = 220;
 const NOTICE_PILL_CHROME = 44;
+const NOTICE_PILL_DEFAULT_W = 196;
 const NOTICE_PILL_MIN_W = 128;
 const NOTICE_PILL_MAX_W = 252;
+
+type CapsuleAlignment = "left" | "center" | "right";
+
+const alignmentFromDock = (pos: OverlayPosition): CapsuleAlignment => {
+  if (pos === "top_left" || pos === "bottom_left") return "left";
+  if (pos === "top_right" || pos === "bottom_right") return "right";
+  return "center";
+};
 const PREVIEW_MIN_W = 72;
 const PREVIEW_MAX_W = 480;
 const PREVIEW_MIN_H = 38;
@@ -145,8 +154,19 @@ const CapsuleOverlay: React.FC = () => {
   const [levels, setLevels] = useState<number[]>(Array(WAVE_BARS).fill(0));
   const [phase, setPhase] = useState<StreamPhase>("listening");
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [alignment, setAlignment] = useState<CapsuleAlignment>("center");
+  const [wideWidth, setWideWidth] = useState<number>(NOTICE_PILL_DEFAULT_W);
+  const [lastWideBadge, setLastWideBadge] = useState<{
+    kind: "copied" | "notice";
+    label: string;
+    level?: Notice["level"];
+  } | null>(null);
   const noticeProbeRef = useRef<HTMLSpanElement>(null);
   const lastReportedWidthRef = useRef<number | null>(null);
+  const hasAlignmentEventRef = useRef(false);
+  const lastActiveWaveModeRef = useRef<"ready" | "arming" | "processing">(
+    "arming",
+  );
   const fadeTimerRef = useRef<ReturnType<typeof setTimeout>>();
 
   const pendingEnergyRef = useRef<number>(0);
@@ -158,9 +178,22 @@ const CapsuleOverlay: React.FC = () => {
     let mounted = true;
     const unlisteners: Array<() => void> = [];
 
-    // Reconcile language once on mount so `show-overlay` never awaits IPC
-    // before switching React state (eliminating DWM frame-lag jumps).
+    // Reconcile language and dock alignment once on mount so `show-overlay`
+    // never awaits IPC before switching React state (eliminating DWM frame-lag jumps).
     void syncLanguageFromSettings();
+    void commands
+      .getAppSettings()
+      .then((res) => {
+        if (
+          mounted &&
+          !hasAlignmentEventRef.current &&
+          res.status === "ok" &&
+          res.data.overlay_position
+        ) {
+          setAlignment(alignmentFromDock(res.data.overlay_position));
+        }
+      })
+      .catch(() => {});
 
     const setupEventListeners = async () => {
       const register = (unlisten: () => void) => {
@@ -170,6 +203,20 @@ const CapsuleOverlay: React.FC = () => {
           unlisteners.push(unlisten);
         }
       };
+
+      register(
+        await listen<OverlayPosition>("overlay-position-changed", (event) => {
+          hasAlignmentEventRef.current = true;
+          setAlignment(alignmentFromDock(event.payload));
+        }),
+      );
+
+      register(
+        await listen<CapsuleAlignment>("overlay-capsule-alignment", (event) => {
+          hasAlignmentEventRef.current = true;
+          setAlignment(event.payload);
+        }),
+      );
 
       register(
         await listen<Notice>("overlay-notice", (event) => {
@@ -184,6 +231,9 @@ const CapsuleOverlay: React.FC = () => {
           clearTimeout(fadeTimerRef.current);
           if (!isNoticeState(overlayState)) {
             setNotice(null);
+          }
+          if (!isWideCapsuleState(overlayState)) {
+            setWideWidth(NOTICE_PILL_DEFAULT_W);
           }
           if (
             overlayState === "recording" ||
@@ -213,9 +263,11 @@ const CapsuleOverlay: React.FC = () => {
           setCaptureReady(false);
           pendingEnergyRef.current = 0;
           lastReportedWidthRef.current = null;
+          setWideWidth(NOTICE_PILL_DEFAULT_W);
           clearTimeout(fadeTimerRef.current);
           fadeTimerRef.current = setTimeout(() => {
             setNotice(null);
+            setLastWideBadge(null);
           }, OVERLAY_FADE_MS);
         }),
       );
@@ -283,6 +335,7 @@ const CapsuleOverlay: React.FC = () => {
   useLayoutEffect(() => {
     if (!isVisible || !isWideCapsuleState(state)) {
       lastReportedWidthRef.current = null;
+      setWideWidth(NOTICE_PILL_DEFAULT_W);
       return;
     }
     const probe = noticeProbeRef.current;
@@ -294,11 +347,44 @@ const CapsuleOverlay: React.FC = () => {
         Math.ceil(probe.getBoundingClientRect().width) + NOTICE_PILL_CHROME,
       ),
     );
+    setWideWidth(measured);
     if (lastReportedWidthRef.current !== measured) {
       lastReportedWidthRef.current = measured;
       void emit("overlay-capsule-width", { width: measured });
     }
   }, [probeLabel, isVisible, state]);
+
+  const isDeactivated = state === "deactivated";
+  const isFocusCopied = state === "focus_copied";
+  const showingWideBadge = isFocusCopied || !!shownNotice;
+  const activeWideBadgeKind: "copied" | "notice" | null = isFocusCopied
+    ? "copied"
+    : shownNotice
+      ? "notice"
+      : null;
+  const activeWideBadgeLabel = isFocusCopied
+    ? focusCopiedLabel
+    : shownNotice
+      ? noticeTitle
+      : "";
+  const activeWideBadgeLevel = shownNotice?.level;
+  const activeWideBadge = activeWideBadgeKind
+    ? {
+        kind: activeWideBadgeKind,
+        label: activeWideBadgeLabel,
+        level: activeWideBadgeLevel,
+      }
+    : null;
+
+  useEffect(() => {
+    if (activeWideBadgeKind) {
+      setLastWideBadge({
+        kind: activeWideBadgeKind,
+        label: activeWideBadgeLabel,
+        level: activeWideBadgeLevel,
+      });
+    }
+  }, [activeWideBadgeKind, activeWideBadgeLabel, activeWideBadgeLevel]);
 
   if (!isVisible && !shownNotice) return null;
 
@@ -306,7 +392,10 @@ const CapsuleOverlay: React.FC = () => {
     <div className={`swave ${mode}`} dir="ltr">
       {levels.map((v, i) => {
         const clampedV = Math.max(0, Math.min(1, v));
-        const activation = Math.min(1, Math.max(0, (clampedV - 0.035) / 0.32));
+        const activation =
+          mode === "ready"
+            ? Math.min(1, Math.max(0, (clampedV - 0.035) / 0.32))
+            : 0;
         const height =
           mode === "ready"
             ? Math.max(
@@ -340,87 +429,100 @@ const CapsuleOverlay: React.FC = () => {
     void getCurrentWindow().startDragging();
   };
 
-  if (state === "deactivated") {
-    return (
-      <div
-        dir="ltr"
-        className={`ov-capsule-root ov-fade ${isVisible ? "show" : ""}`}
-      >
-        <div
-          className="sdeact-indicator"
-          onMouseDown={handleDragStart}
-          aria-hidden="true"
-        >
-          <MicIcon className="sdeact-icon" />
-        </div>
-      </div>
-    );
-  }
-
-  if (state === "focus_copied") {
-    return (
-      <div
-        dir="ltr"
-        className={`ov-capsule-root ov-fade ${isVisible ? "show" : ""}`}
-      >
-        <span ref={noticeProbeRef} className="nlabel nprobe" aria-hidden="true">
-          {focusCopiedLabel}
-        </span>
-        <div className="scard ccopied" onMouseDown={handleDragStart}>
-          <div className="sbase snotice" dir={direction}>
-            <svg
-              className="cglyph"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
-            </svg>
-            <span className="nlabel">{focusCopiedLabel}</span>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const noticeClass = shownNotice ? `cnotice level-${shownNotice.level}` : "";
+  const alignClass =
+    alignment === "left"
+      ? "align-left"
+      : alignment === "right"
+        ? "align-right"
+        : "";
+  const badgeToRender = activeWideBadge ?? lastWideBadge;
+  const badgeLevel =
+    badgeToRender?.kind === "notice" ? badgeToRender.level : undefined;
+  const noticeClass =
+    shownNotice || (badgeToRender?.kind === "notice" && badgeLevel)
+      ? `${shownNotice ? "cnotice " : ""}level-${shownNotice?.level ?? badgeLevel}`
+      : "";
   const working =
-    !shownNotice &&
+    !isDeactivated &&
+    !showingWideBadge &&
     (state === "transcribing" ||
       state === "processing" ||
       (state === "streaming" && phase === "working"));
+  const activeWaveMode: "ready" | "arming" | "processing" = working
+    ? "processing"
+    : captureReady
+      ? "ready"
+      : "arming";
+  if (!isDeactivated && !showingWideBadge) {
+    lastActiveWaveModeRef.current = activeWaveMode;
+  }
+  const waveMode = isDeactivated
+    ? lastActiveWaveModeRef.current
+    : activeWaveMode;
+  const cardStyle = isWideCapsuleState(state)
+    ? ({ width: `${wideWidth}px` } as React.CSSProperties)
+    : undefined;
 
   return (
     <div
       dir="ltr"
-      className={`ov-capsule-root ov-fade ${isVisible ? "show" : ""}`}
+      className={`ov-capsule-root ov-fade ${isVisible ? "show" : ""} ${alignClass}`}
     >
-      {shownNotice && (
+      {isWideCapsuleState(state) && (
         <span ref={noticeProbeRef} className="nlabel nprobe" aria-hidden="true">
-          {noticeTitle}
+          {probeLabel}
         </span>
       )}
       <div
-        className={`scard ${working ? "cworking" : ""} ${noticeClass}`}
+        className={`scard ${isDeactivated ? "cdeactivated" : ""} ${isFocusCopied ? "ccopied" : ""} ${working ? "cworking" : ""} ${noticeClass}`}
+        style={cardStyle}
         onMouseDown={handleDragStart}
       >
-        {shownNotice ? (
-          <div className="sbase snotice" dir={direction}>
-            <NoticeBadgeIcon className="nglyph" />
-            <span className="nlabel">{noticeTitle}</span>
+        <div
+          className={`sbase smorph ${isDeactivated ? "deactivated" : ""} ${showingWideBadge ? "hidden" : ""}`}
+          aria-hidden={showingWideBadge}
+        >
+          <MicIcon
+            className={`smic-icon ${
+              isDeactivated
+                ? "deactivated"
+                : working
+                  ? "processing"
+                  : captureReady
+                    ? "ready"
+                    : "arming"
+            }`}
+          />
+          <div
+            className={`swave-slot ${isDeactivated || showingWideBadge ? "collapsed" : ""}`}
+            aria-hidden={isDeactivated || showingWideBadge}
+          >
+            {renderWaveform(waveMode)}
           </div>
-        ) : (
-          <div className="sbase">
-            <MicIcon
-              className={`smic-icon ${working ? "processing" : captureReady ? "ready" : "arming"}`}
-            />
-            {renderWaveform(
-              working ? "processing" : captureReady ? "ready" : "arming",
+        </div>
+        {badgeToRender && (
+          <div
+            className={`sbase snotice ${showingWideBadge ? "visible" : ""}`}
+            dir={direction}
+            aria-hidden={!showingWideBadge}
+          >
+            {badgeToRender.kind === "copied" ? (
+              <svg
+                className="cglyph"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <polyline points="3.5 8.5 6.5 11.5 12.5 4.5" />
+              </svg>
+            ) : (
+              <NoticeBadgeIcon className="nglyph" />
             )}
+            <span className="nlabel">{badgeToRender.label}</span>
           </div>
         )}
       </div>
