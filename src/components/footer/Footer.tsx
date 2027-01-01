@@ -4,14 +4,14 @@ import ModelSelector from "../model-selector";
 import UpdateChecker from "../update-checker";
 import NoticeChip from "./NoticeChip";
 import TranscriptionStatus from "./TranscriptionStatus";
-import { useUpdateStore } from "../../stores/updateStore";
+import { useAppVersion } from "../../hooks/useAppVersion";
 
 interface FooterProps {
   onShowHistory: () => void;
 }
 
 const Footer: React.FC<FooterProps> = ({ onShowHistory }) => {
-  const version = useUpdateStore((s) => s.currentVersion);
+  const version = useAppVersion();
 
   return (
     <footer className="w-full bg-[#121216]/85 backdrop-blur-xl py-2.5">

@@ -13,7 +13,7 @@ import PonySpeakWordmark from "./icons/PonySpeakWordmark";
 import ModelSelector from "./model-selector";
 import UpdateChecker from "./update-checker";
 import TranscriptionStatus from "./footer/TranscriptionStatus";
-import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
+import { useAppVersion } from "../hooks/useAppVersion";
 
 export type MainTab =
   | "dictate"
@@ -35,15 +35,13 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
   debugEnabled,
 }) => {
   const { t } = useTranslation();
-  const hasUpdate = useUpdateStore(selectHasUpdate);
-  const version = useUpdateStore((s) => s.currentVersion);
+  const version = useAppVersion();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const items: {
     id: MainTab;
     label: string;
     icon: LucideIcon;
-    badge?: boolean;
   }[] = [
     { id: "dictate", label: t("minimal.tabs.dictate"), icon: Mic },
     { id: "history", label: t("sidebar.history"), icon: History },
@@ -53,7 +51,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
       id: "system",
       label: t("minimal.tabs.system"),
       icon: SlidersHorizontal,
-      badge: hasUpdate,
     },
     ...(debugEnabled
       ? [
@@ -140,12 +137,6 @@ export const AppSidebar: React.FC<AppSidebarProps> = ({
                 className={isActive ? "text-text" : "text-ink-3"}
               />
               <span className="truncate">{item.label}</span>
-              {item.badge && (
-                <span
-                  aria-hidden="true"
-                  className="ms-auto w-1.5 h-1.5 rounded-full bg-logo-primary shrink-0"
-                />
-              )}
             </button>
           );
         })}

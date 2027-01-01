@@ -9,7 +9,8 @@ import { OutputDeviceSelector } from "./settings/OutputDeviceSelector";
 import { VolumeSlider } from "./settings/VolumeSlider";
 import { AutostartToggle } from "./settings/AutostartToggle";
 import { AppLanguageSelector } from "./settings/AppLanguageSelector";
-import { SoftwareUpdateCard } from "./settings/about/SoftwareUpdateCard";
+import { UpdateChecksToggle } from "./settings/UpdateChecksToggle";
+import { ShowWhatsNewOnUpdate } from "./settings/ShowWhatsNewOnUpdate";
 import { ErrorLogsCard } from "./settings/about/ErrorLogsCard";
 
 export const SystemTab: React.FC = () => {
@@ -39,12 +40,11 @@ export const SystemTab: React.FC = () => {
       <SettingsGroup title={t("settings.advanced.groups.app")}>
         <AutostartToggle descriptionMode="tooltip" grouped={true} />
         <AppLanguageSelector descriptionMode="tooltip" grouped={true} />
+        <UpdateChecksToggle descriptionMode="tooltip" grouped={true} />
+        <ShowWhatsNewOnUpdate descriptionMode="tooltip" grouped={true} />
       </SettingsGroup>
 
-      {/* 4. Updates */}
-      <SoftwareUpdateCard />
-
-      {/* 5. Diagnostics & Error Logs */}
+      {/* 4. Diagnostics & Error Logs */}
       <ErrorLogsCard />
     </div>
   );

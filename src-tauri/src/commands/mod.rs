@@ -4,7 +4,6 @@ pub mod history;
 pub mod models;
 pub mod ocr;
 pub mod transcription;
-pub mod update;
 pub mod voiceprint;
 
 use crate::settings::{

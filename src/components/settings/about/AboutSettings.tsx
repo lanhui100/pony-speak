@@ -7,17 +7,18 @@ import { Button } from "../../ui/Button";
 import { AppDataDirectory } from "../AppDataDirectory";
 import { AppLanguageSelector } from "../AppLanguageSelector";
 import { LogDirectory } from "../debug";
-import { SoftwareUpdateCard } from "./SoftwareUpdateCard";
+import { UpdateChecksToggle } from "../UpdateChecksToggle";
+import { ShowWhatsNewOnUpdate } from "../ShowWhatsNewOnUpdate";
 
 export const AboutSettings: React.FC = () => {
   const { t } = useTranslation();
 
   return (
     <div className="max-w-3xl w-full mx-auto space-y-6">
-      <SoftwareUpdateCard />
-
       <SettingsGroup title={t("settings.about.title")}>
         <AppLanguageSelector descriptionMode="tooltip" grouped={true} />
+        <UpdateChecksToggle descriptionMode="tooltip" grouped={true} />
+        <ShowWhatsNewOnUpdate descriptionMode="tooltip" grouped={true} />
 
         <SettingContainer
           title={t("settings.about.sourceCode.title")}

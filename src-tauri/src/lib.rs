@@ -824,7 +824,6 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
             commands::cancel_operation,
             commands::is_portable,
             commands::is_update_checks_locked,
-            commands::update::fetch_latest_release_manifest,
             commands::get_app_dir_path,
             commands::get_app_settings,
             commands::get_default_settings,
