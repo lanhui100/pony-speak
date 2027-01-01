@@ -121,6 +121,7 @@ pub enum PolishIntentProfile {
     EditSelection,
     DictationChat,
     DictationFormal,
+    AiPrompt,
     PassthroughLight,
 }
 
@@ -133,6 +134,7 @@ impl PolishIntentProfile {
             Self::EditSelection => "edit_selection",
             Self::DictationChat => "dictation_chat",
             Self::DictationFormal => "dictation_formal",
+            Self::AiPrompt => "ai_prompt",
             Self::PassthroughLight => "passthrough_light",
         }
     }
@@ -198,6 +200,11 @@ fn profile_specific_rules(profile: PolishIntentProfile) -> &'static str {
             "Intent profile (dictation formal):\n\
 - 在完成错别字/同音字修复、去除重复口吃和语气词后，若原句已通顺达意，不要无故重排语序或替换同义词。\n\
 - Only refine genuinely colloquial phrasing into clean, structured prose suitable for emails, documents, or formal reports while faithfully preserving every factual point and nuance."
+        }
+        PolishIntentProfile::AiPrompt => {
+            "Intent profile (ai prompt):\n\
+- 在完成错别字/同音字修复、去除重复口吃和语气词后，忠实保留用户的原始需求、约束条件与技术术语，不要擅自替用户改写或发散需求。\n\
+- Preserve every requirement, constraint, technical term, and logical step the speaker gives to an AI assistant, removing spoken fillers, stutters, and retracted false starts without rewriting the speaker's intent or inventing unstated requirements."
         }
         PolishIntentProfile::PassthroughLight => {
             "Intent profile (passthrough light):\n\
@@ -1060,5 +1067,15 @@ mod tests {
             &[],
         );
         assert!(edit.contains("保持简洁直接，不扩写多余修饰语"));
+
+        let ai_prompt = build_intent_profile_system_prompt(
+            PolishIntentProfile::AiPrompt,
+            AsrModelTier::CompactMonolingual,
+            &[],
+            &[],
+        );
+        assert_eq!(PolishIntentProfile::AiPrompt.as_str(), "ai_prompt");
+        assert!(ai_prompt.contains("Intent profile (ai prompt):"));
+        assert!(ai_prompt.contains("without rewriting the speaker's intent"));
     }
 }
