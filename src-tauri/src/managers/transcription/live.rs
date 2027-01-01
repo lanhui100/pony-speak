@@ -48,6 +48,7 @@ impl<'a> LiveSession<'a> {
         model_id: &str,
         parent_cx: Option<Context>,
     ) -> Option<Self> {
+        crate::actions::clear_interim_preview_history();
         if mode == LiveDecode::None {
             return None;
         }

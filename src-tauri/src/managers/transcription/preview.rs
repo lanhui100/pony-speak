@@ -25,7 +25,7 @@ use crate::observability::span::{
 };
 use crate::observability::{PreviewMetrics, PreviewSpan};
 use crate::settings::{get_settings, AppSettings};
-use crate::turn_detection::should_insert_paragraph_break;
+use crate::turn_detection::{should_insert_paragraph_break, TurnHysteresis};
 use transcribe_cpp::Transcript;
 
 const SAMPLE_RATE: usize = 16_000;
@@ -375,6 +375,15 @@ impl AdaptivePreviewScheduler {
         }
     }
 
+    fn current_silence_ms(&self, now: Instant) -> i64 {
+        let elapsed = self
+            .silence_started_at
+            .or(self.last_speech_at)
+            .map(|anchor| now.saturating_duration_since(anchor))
+            .unwrap_or(MICRO_PAUSE_DURATION);
+        elapsed.max(MICRO_PAUSE_DURATION).as_millis() as i64
+    }
+
     #[cfg(test)]
     fn has_emitted_first(&self) -> bool {
         self.has_emitted_first
@@ -502,6 +511,7 @@ pub(super) struct ChunkedPreviewDecode<'a> {
     settings: AppSettings,
     parent_cx: Option<Context>,
     scheduler: AdaptivePreviewScheduler,
+    turn_hysteresis: TurnHysteresis,
     /// Audio belonging to the currently active (uncommitted) segment.
     active_audio: Vec<f32>,
     /// Total samples received across the whole recording.
@@ -542,6 +552,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
     ) -> Self {
         let settings = pending.settings.clone();
         tm.stream_active.store(true, Ordering::Release);
+        crate::actions::clear_interim_preview_history();
         info!("Adaptive chunked preview started (model '{}')", model_id);
         Self {
             tm,
@@ -551,6 +562,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
             settings,
             parent_cx,
             scheduler: AdaptivePreviewScheduler::new(Instant::now()),
+            turn_hysteresis: TurnHysteresis::default(),
             active_audio: Vec::new(),
             total_samples: 0,
             committed_transcripts: Vec::new(),
@@ -760,6 +772,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 }
                 self.last_active_hypothesis.clear();
                 self.scheduler.reset_segment();
+                self.turn_hysteresis.reset_segment();
                 self.emit_overlay(&self.committed_draft_prefix, "");
             }
             Err(EngineError::Cancelled) => {
@@ -791,7 +804,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
     /// pause-commit threshold, lock it into `committed_transcripts` (zero extra
     /// inference via cache hit) and reset `active_audio` so subsequent speech
     /// decodes in a fresh bounded window.
-    fn maybe_commit_semantic_turn(&mut self) {
+    fn maybe_commit_semantic_turn(&mut self, silence_ms: i64) {
         if self.cancelled.is_some()
             || self.fallback_to_batch
             || self.active_audio.len() < MIN_TURN_CHECK_SAMPLES
@@ -800,7 +813,6 @@ impl<'a> ChunkedPreviewDecode<'a> {
         }
         let mut turn_ended = false;
         if let Some(turn_path) = self.tm.model_manager.turn_detector_path() {
-            let silence_ms = MICRO_PAUSE_DURATION.as_millis() as i64;
             match self.tm.turn_detector.detect(
                 &turn_path,
                 &self.active_audio,
@@ -814,7 +826,11 @@ impl<'a> ChunkedPreviewDecode<'a> {
                         decision.prob,
                         decision.elapsed.as_millis()
                     );
-                    turn_ended = decision.ended;
+                    turn_ended = self.turn_hysteresis.accept(
+                        decision,
+                        silence_ms,
+                        &self.last_active_hypothesis,
+                    );
                     if turn_ended {
                         crate::hands_free::mark_semantic_turn_ended();
                     }
@@ -847,6 +863,10 @@ impl<'a> ChunkedPreviewDecode<'a> {
         let run_options = self.setup.resolve(self.tm, &audio).run_options.clone();
 
         let started = Instant::now();
+        // Capture real pause silence duration at trigger time (BEFORE
+        // `run_batch` and `mark_refreshed`) so slow-model inference latency
+        // never inflates the silence duration passed to turn hysteresis.
+        let pause_silence_ms = self.scheduler.current_silence_ms(started);
         let mut span = PreviewSpan::start(self.parent_cx.as_ref());
         match self
             .tm
@@ -898,12 +918,13 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 // Preserve `last_active_hypothesis` when a transient preview returns
                 // empty so the next non-empty tick doesn't reset LCP to 0 and flicker.
                 if produced_text {
+                    crate::actions::record_interim_preview_hypothesis(&hypothesis);
                     self.last_active_hypothesis = hypothesis;
                     let full_committed =
                         join_preview_parts(&self.committed_draft_prefix, &seg_committed);
                     self.emit_overlay(&full_committed, &seg_tentative);
                     if trigger.is_pause() {
-                        self.maybe_commit_semantic_turn();
+                        self.maybe_commit_semantic_turn(pause_silence_ms);
                     }
                 }
             }
@@ -1300,5 +1321,48 @@ mod tests {
         let completed = speech_onset + Duration::from_millis(850);
         assert_eq!(sched.idle_wait_ms(), Some(60_000));
         assert_eq!(sched.speech_ttfp_ms(completed), 850);
+    }
+
+    #[test]
+    fn current_silence_ms_excludes_inference_latency_and_measures_real_silence() {
+        let t0 = Instant::now();
+        let mut sched = AdaptivePreviewScheduler::new(t0);
+        let speech = vec![0.1_f32; 1_600];
+        let silence = vec![0.0_f32; 1_600];
+        let seg_samples = SAMPLE_RATE;
+
+        // Prime initial preview so subsequent silence triggers MicroPause.
+        assert_eq!(
+            sched.observe_frame(&speech, seg_samples, t0 + Duration::from_millis(600)),
+            Some(PreviewTrigger::First)
+        );
+        sched.mark_refreshed(
+            t0 + Duration::from_millis(700),
+            Duration::from_millis(100),
+            1.0,
+            true,
+        );
+
+        // Speak again, then enter a short 360ms micro-pause.
+        let t_speech = t0 + Duration::from_millis(1200);
+        sched.observe_frame(&speech, seg_samples, t_speech);
+        let t_silence_start = t_speech + Duration::from_millis(100);
+        sched.observe_frame(&silence, seg_samples, t_silence_start);
+
+        let t_trigger_started = t_silence_start + Duration::from_millis(360);
+        let trigger = sched.observe_frame(&silence, seg_samples, t_trigger_started);
+        assert_eq!(trigger, Some(PreviewTrigger::MicroPause));
+        // Sampling at `started` (before inference) stays < 900ms even if a slow
+        // model takes 1200ms to finish `run_batch`.
+        let silence_at_start = sched.current_silence_ms(t_trigger_started);
+        assert_eq!(silence_at_start, 360);
+        assert!(silence_at_start < 900);
+        let completed_at = t_trigger_started + Duration::from_millis(1200);
+        assert!(sched.current_silence_ms(completed_at) >= 900);
+
+        // If real silence genuinely lasts >= 1000ms before trigger time,
+        // `current_silence_ms` reports >= 900ms.
+        let t_long_pause = t_silence_start + Duration::from_millis(1000);
+        assert!(sched.current_silence_ms(t_long_pause) >= 900);
     }
 }
