@@ -1009,25 +1009,6 @@
           "description": "Високопроизводително изпълнение на автоматичния модел за разпознаване на реч Whisper на OpenAI",
           "details": "Pony Speak използва ggml за бързо локално реч-към-текст. Благодарности на Georgi Gerganov и сътрудниците за отличната работа."
         }
-      },
-      "update": {
-        "title": "Software Update",
-        "lastChecked": "Last checked: {{date}}",
-        "newVersionBadge": "v{{version}} available",
-        "viewReleaseNotes": "Release notes",
-        "checkNow": "Check for updates",
-        "checking": "Checking…",
-        "installNow": "Install update",
-        "updating": "Updating…",
-        "restartNow": "Restart now",
-        "errors": {
-          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
-          "timeout": "Update check timed out. Please check your network and try again.",
-          "malformed": "Update service returned an unrecognized response.",
-          "network": "Unable to reach the update server. Please check your network.",
-          "signedFailed": "Signed update check or installation failed. Please try again later.",
-          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
-        }
       }
     },
     "voiceprint": {
@@ -1122,6 +1103,7 @@
     "downloading": "Изтегля се... {{progress}}%",
     "installing": "Инсталиране...",
     "preparing": "Подготовка...",
+    "restartNow": "Restart now",
     "checkForUpdates": "Проверка за актуализации",
     "portableUpdateTitle": "Необходима е ръчна актуализация",
     "portableUpdateMessage": "Преносимите инсталации не могат да бъдат актуализирани автоматично. Изтеглете инсталатора за вашата система от бутона по-долу, стартирайте го и инсталирайте в същата папка — папката Data/ (настройки, модели, записи) остава на мястото си.",

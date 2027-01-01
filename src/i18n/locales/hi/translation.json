@@ -1009,25 +1009,6 @@
           "description": "डिवाइस पर ही मशीन लर्निंग इन्फ़रेंस के लिए हाई-परफ़ॉर्मेंस टेंसर लाइब्रेरी",
           "details": "Pony Speak का लोकल स्पीच-टू-टेक्स्ट transcribe.cpp और ggml पर आधारित है. Georgi Gerganov और योगदान देने वालों के शानदार काम के लिए धन्यवाद."
         }
-      },
-      "update": {
-        "title": "Software Update",
-        "lastChecked": "Last checked: {{date}}",
-        "newVersionBadge": "v{{version}} available",
-        "viewReleaseNotes": "Release notes",
-        "checkNow": "Check for updates",
-        "checking": "Checking…",
-        "installNow": "Install update",
-        "updating": "Updating…",
-        "restartNow": "Restart now",
-        "errors": {
-          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
-          "timeout": "Update check timed out. Please check your network and try again.",
-          "malformed": "Update service returned an unrecognized response.",
-          "network": "Unable to reach the update server. Please check your network.",
-          "signedFailed": "Signed update check or installation failed. Please try again later.",
-          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
-        }
       }
     },
     "voiceprint": {
@@ -1122,6 +1103,7 @@
     "downloading": "डाउनलोड हो रहा है... {{progress}}%",
     "installing": "इंस्टॉल हो रहा है...",
     "preparing": "तैयारी हो रही है...",
+    "restartNow": "Restart now",
     "checkForUpdates": "अपडेट जांचें",
     "portableUpdateTitle": "मैन्युअल अपडेट ज़रूरी है",
     "portableUpdateMessage": "पोर्टेबल इंस्टॉल अपने आप अपडेट नहीं हो सकते. नीचे से अपने सिस्टम के लिए इंस्टॉलर डाउनलोड करें, उसे चलाएँ और उसी फ़ोल्डर में इंस्टॉल करें — आपका Data/ फ़ोल्डर (सेटिंग, मॉडल, रिकॉर्डिंग) जहाँ है वहीं बना रहता है.",

@@ -1009,25 +1009,6 @@
           "description": "Högpresterande inferens av OpenAI:s Whisper-modell för automatisk taligenkänning",
           "details": "Pony Speak använder ggml för snabb, lokal tal-till-text-behandling. Tack till det fantastiska arbete som utförts av Georgi Gerganov med medarbetare."
         }
-      },
-      "update": {
-        "title": "Software Update",
-        "lastChecked": "Last checked: {{date}}",
-        "newVersionBadge": "v{{version}} available",
-        "viewReleaseNotes": "Release notes",
-        "checkNow": "Check for updates",
-        "checking": "Checking…",
-        "installNow": "Install update",
-        "updating": "Updating…",
-        "restartNow": "Restart now",
-        "errors": {
-          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
-          "timeout": "Update check timed out. Please check your network and try again.",
-          "malformed": "Update service returned an unrecognized response.",
-          "network": "Unable to reach the update server. Please check your network.",
-          "signedFailed": "Signed update check or installation failed. Please try again later.",
-          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
-        }
       }
     },
     "voiceprint": {
@@ -1122,6 +1103,7 @@
     "downloading": "Laddar ner... {{progress}}%",
     "installing": "Installerar...",
     "preparing": "Förbereder...",
+    "restartNow": "Restart now",
     "checkForUpdates": "Sök efter uppdateringar",
     "portableUpdateTitle": "Manuell uppdatering krävs",
     "portableUpdateMessage": "Portabla installationer kan inte uppdateras automatiskt. Ladda ner installeraren för ditt system nedan, kör den och installera i samma mapp — din Data/-mapp (inställningar, modeller, inspelningar) behålls.",

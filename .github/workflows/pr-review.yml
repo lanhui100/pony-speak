@@ -1,0 +1,687 @@
+name: PR Review & Auto-Merge
+
+# 两段式触发（均仅执行受信默认分支 main 的 workflow 定义，PR 无法篡改审核或伪造自动合并）：
+# 1. pull_request_target：轻量段（0 token），新提交推送时 fail-closed 撤销陈旧 auto-merge；
+# 2. workflow_run（监听三大必需 CI：code quality / test / Playwright 成功）：
+#    - 仅当三大必需检查（code-quality / rust-tests / playwright）在同一 head SHA 上全部绿灯且 PR 非草稿时触发；
+#    - 复用受信主干 scripts/ci-scope.mjs 判定纯文案跳过；
+#    - 需要审查时从 lanhui100/pony-agent Releases 下载并校验 sha256 的 pony Linux x86_64 二进制，
+#      在受信主干工作区只读执行 Pony Agent Review（PR diff 范围为 pr.base.sha...pr.head.sha）；
+#    - 审核通过（或纯文案正当跳过）全部放行合并（锁定 head SHA 执行 Squash 自动/直接合并并删除源分支）。
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["code quality", "test", "Playwright"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "手动触发/重审指定 PR 编号（需三大必需检查全绿）"
+        required: true
+        type: string
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'pull_request_target'
+        && format('pr-{0}', github.event.pull_request.number)
+        || (github.event_name == 'workflow_dispatch'
+            && format('dispatch-{0}', github.event.inputs.pr_number)
+            || format('sha-{0}', github.event.workflow_run.head_sha))
+    }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_run' }}
+
+# 顶层只给最小只读权限；写权限按 job 最小化授予。
+permissions:
+  contents: read
+
+jobs:
+  revoke-auto-merge:
+    name: Revoke Stale Auto-Merge
+    if: >-
+      github.event_name == 'pull_request_target'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Disable stale auto-merge before re-review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          set -euo pipefail
+          # 新提交推上来先撤销旧 auto-merge，避免「上次 PASS 已武装、本次审核失败仍被合并」。
+          if ! auto_enabled="$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')"; then
+            echo "::error::查询 PR autoMergeRequest 状态失败（fail-closed：拒绝在不确定状态下继续放行）。"
+            exit 1
+          fi
+          if [ "$auto_enabled" = "false" ]; then
+            echo "PR 未启用 auto-merge，无需撤销。"
+            exit 0
+          fi
+          if [ "$auto_enabled" != "true" ]; then
+            echo "::error::查询 PR autoMergeRequest 返回意外值 '${auto_enabled}'（fail-closed）。"
+            exit 1
+          fi
+          delays=(2 4)
+          for attempt in 1 2 3; do
+            if gh pr merge "$PR_URL" --disable-auto; then
+              echo "已撤销既有 auto-merge（第 ${attempt}/3 次尝试）。"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              delay="${delays[$((attempt - 1))]}"
+              echo "::warning::第 ${attempt}/3 次撤销 auto-merge 失败，${delay}s 后重试..."
+              sleep "$delay"
+            fi
+          done
+          echo "::error::连续 3 次撤销既有 auto-merge 均失败（fail-closed）。"
+          exit 1
+
+  resolve-review-target:
+    name: Resolve Review Target & Scope (Post-CI)
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'workflow_run'
+          && github.event.workflow_run.event == 'pull_request'
+          && github.event.workflow_run.conclusion == 'success'
+          && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      issues: read
+    outputs:
+      should_run: ${{ steps.resolve.outputs.should_run }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      pr_url: ${{ steps.resolve.outputs.pr_url }}
+      base_sha: ${{ steps.resolve.outputs.base_sha }}
+      head_sha: ${{ steps.resolve.outputs.head_sha }}
+      needs_review: ${{ steps.scope.outputs.needs_review }}
+    steps:
+      - name: Verify PR is open, non-draft, same-repo, and all required CI checks are green
+        id: resolve
+        env:
+          DISPATCH_PR_NUMBER: ${{ github.event.inputs.pr_number }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const repoFullName = `${context.repo.owner}/${context.repo.repo}`;
+            const isDispatch = context.eventName === "workflow_dispatch";
+            let pr = null;
+            let expectedSha = "";
+
+            if (isDispatch) {
+              const prNum = Number(String(process.env.DISPATCH_PR_NUMBER || "").trim());
+              if (!Number.isInteger(prNum) || prNum <= 0) {
+                core.setFailed(`Invalid pr_number input: ${process.env.DISPATCH_PR_NUMBER}`);
+                return;
+              }
+              const { data } = await github.rest.pulls.get({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: prNum,
+              });
+              pr = data;
+              expectedSha = pr.head?.sha || "";
+            } else {
+              const wf = context.payload.workflow_run;
+              expectedSha = wf.head_sha;
+              const headOwner = wf.head_repository?.owner?.login;
+              const headBranch = wf.head_branch;
+              const linked = Array.isArray(wf.pull_requests) ? wf.pull_requests : [];
+              for (const candidate of linked) {
+                if (!candidate?.number) continue;
+                const { data } = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: candidate.number,
+                });
+                if (data.state === "open") {
+                  pr = data;
+                  break;
+                }
+              }
+              if (!pr && headOwner && headBranch) {
+                const { data: list } = await github.rest.pulls.list({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: "open",
+                  head: `${headOwner}:${headBranch}`,
+                  per_page: 5,
+                });
+                if (list.length > 0) {
+                  pr = list[0];
+                }
+              }
+            }
+
+            if (!pr || pr.state !== "open") {
+              core.info("No matching open PR found; skipping Pony Agent Review.");
+              core.setOutput("should_run", "false");
+              return;
+            }
+            if (pr.draft) {
+              core.info(`PR #${pr.number} is a draft; skipping Pony Agent Review until ready_for_review.`);
+              core.setOutput("should_run", "false");
+              return;
+            }
+            if (pr.head?.repo?.full_name !== repoFullName) {
+              core.info(`PR #${pr.number} is from external repo ${pr.head?.repo?.full_name}; skipping.`);
+              core.setOutput("should_run", "false");
+              return;
+            }
+            if (!expectedSha || pr.head?.sha !== expectedSha) {
+              core.info(`PR #${pr.number} head moved (${pr.head?.sha} != ${expectedSha}); skipping stale CI run.`);
+              core.setOutput("should_run", "false");
+              return;
+            }
+
+            // 核验三大必需检查在当前 head SHA 上全部 completed 且 success，避免任一检查未完或失败时提前审核。
+            const requiredChecks = ["code-quality", "rust-tests", "playwright"];
+            const extraBlockingChecks = ["rust-clippy", "rust-windows-check"];
+            const checkRuns = await github.paginate(github.rest.checks.listForRef, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: expectedSha,
+              per_page: 100,
+            });
+            const latestByName = new Map();
+            for (const run of checkRuns) {
+              const prev = latestByName.get(run.name);
+              if (!prev || run.id > prev.id) {
+                latestByName.set(run.name, run);
+              }
+            }
+            for (const checkName of requiredChecks) {
+              const run = latestByName.get(checkName);
+              if (!run) {
+                core.info(`Required check '${checkName}' not yet present on ${expectedSha.slice(0, 8)}; waiting.`);
+                core.setOutput("should_run", "false");
+                return;
+              }
+              if (run.status !== "completed" || run.conclusion !== "success") {
+                core.info(
+                  `Required check '${checkName}' is status=${run.status}, conclusion=${run.conclusion}; skipping.`,
+                );
+                core.setOutput("should_run", "false");
+                return;
+              }
+            }
+            for (const checkName of extraBlockingChecks) {
+              const run = latestByName.get(checkName);
+              if (!run) continue;
+              const okConclusions = new Set(["success", "skipped", "neutral"]);
+              if (run.status !== "completed" || !okConclusions.has(run.conclusion)) {
+                core.info(
+                  `Companion CI check '${checkName}' is status=${run.status}, conclusion=${run.conclusion}; waiting/skipping.`,
+                );
+                core.setOutput("should_run", "false");
+                return;
+              }
+            }
+
+            // 三个必需 workflow 均会触发 workflow_run；若已针对同一 head SHA 完成过受信审核，直接跳过防重复。
+            if (!isDispatch) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                per_page: 100,
+              });
+              const tagRe = /^<!--\s*pony-review-json\r?\n([^\r\n]+)\r?\n-->$/gm;
+              for (let i = comments.length - 1; i >= 0; i -= 1) {
+                const c = comments[i];
+                if (c.user?.login !== "github-actions[bot]" || c.user?.type !== "Bot") continue;
+                const body = typeof c.body === "string" ? c.body : "";
+                const matches = [...body.matchAll(tagRe)];
+                if (matches.length === 0) continue;
+                try {
+                  const parsed = JSON.parse(matches[matches.length - 1][1].trim());
+                  if (
+                    parsed?.schema === "pony.pr.review.v1" &&
+                    typeof parsed.reviewed_head === "string" &&
+                    parsed.reviewed_head.toLowerCase() === expectedSha.toLowerCase()
+                  ) {
+                    core.info(
+                      `PR #${pr.number} head ${expectedSha.slice(0, 8)} already has a trusted Pony Agent Review; skipping duplicate run.`,
+                    );
+                    core.setOutput("should_run", "false");
+                    return;
+                  }
+                } catch {
+                  // ignore malformed comment
+                }
+                break;
+              }
+            }
+
+            core.info(
+              `PR #${pr.number} (${expectedSha.slice(0, 8)}) passed all required CI checks and is ready for review.`,
+            );
+            core.setOutput("should_run", "true");
+            core.setOutput("pr_number", String(pr.number));
+            core.setOutput("pr_url", pr.html_url);
+            core.setOutput("base_sha", pr.base.sha);
+            core.setOutput("head_sha", pr.head.sha);
+
+      - name: Checkout PR head (isolated subdirectory, no persisted credentials)
+        if: steps.resolve.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.head_sha }}
+          path: pr-head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout trusted main (isolated rules & scripts)
+        if: steps.resolve.outputs.should_run == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-base
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Assert workspace root has no PR files
+        if: steps.resolve.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::工作区根目录不得存在 PR 检出文件或 .cargo 配置。"
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.resolve.outputs.should_run == 'true'
+        with:
+          node-version: 22
+      - name: 变更面判定（复用受信主干 ci-scope，纯文案 PR 跳过 LLM 审查）
+        id: scope
+        if: steps.resolve.outputs.should_run == 'true'
+        env:
+          TRUSTED_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+          PR_HEAD_SHA: ${{ steps.resolve.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
+          PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
+          if ! actual_trusted="$(git -C "$TRUSTED_WS" rev-parse HEAD)" || [ "$actual_trusted" != "$TRUSTED_SHA" ]; then
+            echo "::error::trusted-base 目录 HEAD (${actual_trusted:-<empty>}) 与预期 TRUSTED_SHA (${TRUSTED_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-review-scope"
+          mkdir -p "$TRUSTED_DIR"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:scripts/ci-scope.mjs" 2>/dev/null; then
+            echo "::warning::受信主干无 scripts/ci-scope.mjs，按 fail-closed 照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/ci-scope.mjs" > "$TRUSTED_DIR/ci-scope.mjs"
+          SCOPE_OUT="$RUNNER_TEMP/review-scope.out"
+          : > "$SCOPE_OUT"
+          (cd "$PR_HEAD_WS" && GITHUB_OUTPUT="$SCOPE_OUT" node "$TRUSTED_DIR/ci-scope.mjs" \
+            --event pull_request \
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA" \
+            --github-output)
+          cat "$SCOPE_OUT" >> "$GITHUB_OUTPUT"
+          if ! grep -q '^needs_review=' "$SCOPE_OUT"; then
+            echo "::warning::受信主干版 ci-scope 未输出 needs_review，按 fail-closed 照常审查"
+            echo "needs_review=true" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "### Review Scope (Post-CI)"
+            echo ""
+            echo "\`\`\`"
+            cat "$SCOPE_OUT"
+            echo "\`\`\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pony-review:
+    name: Pony Agent Review
+    needs: resolve-review-target
+    # 仅在三大必需 CI 全绿、非草稿且非纯文案 PR 时运行；纯文案 PR 跳过审查直接放行合并。
+    if: >-
+      !cancelled()
+      && needs.resolve-review-target.result == 'success'
+      && needs.resolve-review-target.outputs.should_run == 'true'
+      && needs.resolve-review-target.outputs.needs_review != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      merge_decision: ${{ steps.review.outputs.merge_decision }}
+      reviewed_head: ${{ steps.review.outputs.reviewed_head }}
+    steps:
+      - name: Check gateway secrets availability (fail-closed)
+        id: secrets_check
+        env:
+          GW_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
+          GW_KEY: ${{ secrets.PONYLLM_API_KEY }}
+        run: |
+          set -euo pipefail
+          GW_URL_TRIMMED="$(printf '%s' "${GW_URL:-}" | tr -d '[:space:]')"
+          GW_KEY_TRIMMED="$(printf '%s' "${GW_KEY:-}" | tr -d '[:space:]')"
+          missing=()
+          if [ -z "$GW_URL_TRIMMED" ]; then
+            missing+=("PONYLLM_GATEWAY_URL")
+          fi
+          if [ -z "$GW_KEY_TRIMMED" ]; then
+            missing+=("PONYLLM_API_KEY")
+          fi
+          if [ "${#missing[@]}" -eq 0 ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Missing required repository secret(s): ${missing[*]}. Blocking merge (fail-closed) instead of skipping Pony Agent Review."
+            exit 1
+          fi
+      - name: Resolve latest pony CLI release manifest
+        id: pony_manifest
+        if: steps.secrets_check.outputs.configured == 'true'
+        env:
+          PONY_CLI_REPO: ${{ vars.PONY_CLI_RELEASE_REPO || 'lanhui100/pony-agent' }}
+        run: |
+          set -euo pipefail
+          manifest_url="https://github.com/${PONY_CLI_REPO}/releases/latest/download/pony-cli-latest.json"
+          manifest_file="$RUNNER_TEMP/pony-cli-latest.json"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$manifest_file" "$manifest_url"
+          node - "$manifest_file" <<'EOF'
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+            const linux = data?.platforms?.["linux-x86_64"];
+            if (!data?.version || !linux?.asset || !linux?.sha256) {
+              throw new Error("pony-cli-latest.json 缺少 linux-x86_64 资产或 sha256 字段");
+            }
+            if (!/^[a-f0-9]{64}$/i.test(linux.sha256)) {
+              throw new Error(`非法 sha256: ${linux.sha256}`);
+            }
+            if (!/^[A-Za-z0-9._-]+$/.test(linux.asset)) {
+              throw new Error(`非法 asset 文件名: ${linux.asset}`);
+            }
+            fs.appendFileSync(
+              process.env.GITHUB_OUTPUT,
+              `version=${data.version}\nasset=${linux.asset}\nsha256=${linux.sha256.toLowerCase()}\n`,
+            );
+          EOF
+      - name: Restore cached pony binary
+        id: pony_cache
+        if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/pony-bin
+          key: pony-cli-linux-x86_64-${{ steps.pony_manifest.outputs.version }}-${{ steps.pony_manifest.outputs.sha256 }}
+      - name: Download & verify pony binary (cache miss only)
+        if: steps.secrets_check.outputs.configured == 'true' && steps.pony_cache.outputs.cache-hit != 'true'
+        env:
+          PONY_CLI_REPO: ${{ vars.PONY_CLI_RELEASE_REPO || 'lanhui100/pony-agent' }}
+          PONY_ASSET: ${{ steps.pony_manifest.outputs.asset }}
+          PONY_SHA256: ${{ steps.pony_manifest.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pony-bin"
+          bin_path="$RUNNER_TEMP/pony-bin/pony"
+          asset_url="https://github.com/${PONY_CLI_REPO}/releases/latest/download/${PONY_ASSET}"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$bin_path" "$asset_url"
+          printf '%s  %s\n' "$PONY_SHA256" "$bin_path" | sha256sum -c -
+          chmod +x "$bin_path"
+      - name: Verify pony binary is runnable
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          chmod +x "$RUNNER_TEMP/pony-bin/pony"
+          "$RUNNER_TEMP/pony-bin/pony" --version
+      - name: Checkout PR head (isolated subdirectory, no persisted credentials)
+        if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve-review-target.outputs.head_sha }}
+          path: pr-head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Checkout trusted main (isolated review workspace)
+        if: steps.secrets_check.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-base
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert workspace root has no PR files
+        if: steps.secrets_check.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          if [ -e "$GITHUB_WORKSPACE/.cargo/config.toml" ] || [ -e "$GITHUB_WORKSPACE/.cargo" ]; then
+            echo "::error::工作区根目录不得存在 PR 检出文件或 .cargo 配置。"
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.secrets_check.outputs.configured == 'true'
+        with:
+          node-version: 22
+      - name: Fetch prior trusted review comment (same PR only)
+        if: steps.secrets_check.outputs.configured == 'true'
+        env:
+          PR_NUMBER: ${{ needs.resolve-review-target.outputs.pr_number }}
+          PRIOR_COMMENTS_FILE: ${{ runner.temp }}/pr-prior-comments.json
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const prNumber = Number(process.env.PR_NUMBER);
+            const outFile = process.env.PRIOR_COMMENTS_FILE;
+            if (!Number.isFinite(prNumber) || !outFile) {
+              core.info("Missing PR number or output path; skipping prior review lookup.");
+              return;
+            }
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                per_page: 100,
+              });
+              const trusted = comments
+                .filter((c) => c.user?.login === "github-actions[bot]" && c.user?.type === "Bot")
+                .map((c) => ({
+                  id: c.id,
+                  created_at: c.created_at,
+                  user: { login: c.user.login, type: c.user.type },
+                  body: typeof c.body === "string" ? c.body : "",
+                }));
+              fs.writeFileSync(outFile, JSON.stringify(trusted), "utf8");
+              core.info(`Fetched ${trusted.length} trusted bot comment(s) on PR #${prNumber} for incremental review lookup.`);
+            } catch (err) {
+              core.warning(`Failed to fetch prior PR comments (falling back to full review): ${err.message}`);
+            }
+      - name: Run Pony Agent Review (ponyllm / deepseek-free)
+        id: review
+        if: steps.secrets_check.outputs.configured == 'true'
+        continue-on-error: true
+        env:
+          TRUSTED_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ needs.resolve-review-target.outputs.base_sha }}
+          PR_HEAD_SHA: ${{ needs.resolve-review-target.outputs.head_sha }}
+          PONYLLM_GATEWAY_URL: ${{ secrets.PONYLLM_GATEWAY_URL }}
+          PONYLLM_API_KEY: ${{ secrets.PONYLLM_API_KEY }}
+          PONY_REVIEW_USE_GATEWAY: "1"
+          PONY_REVIEW_MODEL: ${{ vars.PONY_REVIEW_MODEL || 'deepseek-free' }}
+        run: |
+          set -euo pipefail
+          TRUSTED_WS="$GITHUB_WORKSPACE/trusted-base"
+          PR_HEAD_WS="$GITHUB_WORKSPACE/pr-head"
+          if ! actual_trusted="$(git -C "$TRUSTED_WS" rev-parse HEAD)" || [ "$actual_trusted" != "$TRUSTED_SHA" ]; then
+            echo "::error::trusted-base 目录 HEAD (${actual_trusted:-<empty>}) 与预期 TRUSTED_SHA (${TRUSTED_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
+          if ! actual_head="$(git -C "$PR_HEAD_WS" rev-parse HEAD)" || [ "$actual_head" != "$PR_HEAD_SHA" ]; then
+            echo "::error::pr-head 目录 HEAD (${actual_head:-<empty>}) 与预期 PR_HEAD_SHA (${PR_HEAD_SHA}) 不一致（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" fetch --no-tags "$PR_HEAD_WS" HEAD; then
+            echo "::error::无法从隔离目录 pr-head 导入 PR head 对象 ${PR_HEAD_SHA} 到 trusted-base（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::导入后 trusted-base 仍缺少 PR head 提交对象 ${PR_HEAD_SHA}（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            if git -C "$PR_HEAD_WS" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+              git -C "$PR_HEAD_WS" update-ref refs/pony-import/pr-base "$PR_BASE_SHA"
+              git -C "$TRUSTED_WS" fetch --no-tags "$PR_HEAD_WS" refs/pony-import/pr-base
+            fi
+          fi
+          if ! git -C "$TRUSTED_WS" cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::trusted-base 对象库缺少 PR base 提交对象 ${PR_BASE_SHA}（fail-closed）。"
+            exit 1
+          fi
+          if ! git -C "$TRUSTED_WS" merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA" >/dev/null 2>&1; then
+            echo "::error::trusted-base 对象库无法计算 ${PR_BASE_SHA} 与 ${PR_HEAD_SHA} 的 merge-base（fail-closed）。"
+            exit 1
+          fi
+          TRUSTED_DIR="$RUNNER_TEMP/trusted-pr-review"
+          mkdir -p "$TRUSTED_DIR"
+          if ! git -C "$TRUSTED_WS" cat-file -e "${TRUSTED_SHA}:scripts/pr-review.mjs" 2>/dev/null; then
+            echo "::error::受信主干提交缺少 scripts/pr-review.mjs（fail-closed：禁止回退 PR 工作区脚本）。"
+            exit 1
+          fi
+          git -C "$TRUSTED_WS" show "${TRUSTED_SHA}:scripts/pr-review.mjs" > "$TRUSTED_DIR/pr-review.mjs"
+          PRIOR_REVIEW_ARGS=()
+          if [ -s "$RUNNER_TEMP/pr-prior-comments.json" ]; then
+            PRIOR_REVIEW_ARGS=(--prior-review "$RUNNER_TEMP/pr-prior-comments.json")
+          fi
+          set +e
+          node "$TRUSTED_DIR/pr-review.mjs" \
+            --base "$PR_BASE_SHA" \
+            --head "$PR_HEAD_SHA" \
+            --workspace "$TRUSTED_WS" \
+            --pony-bin "$RUNNER_TEMP/pony-bin/pony" \
+            --timeout 30m \
+            "${PRIOR_REVIEW_ARGS[@]}" \
+            --github-output "$GITHUB_OUTPUT" \
+            --out-json "$RUNNER_TEMP/pr-review-result.json" \
+            --out-markdown "$RUNNER_TEMP/pr-review-comment.md"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
+      - name: Post PR review summary comment
+        if: always() && steps.secrets_check.outputs.configured == 'true'
+        env:
+          COMMENT_FILE: ${{ runner.temp }}/pr-review-comment.md
+          PR_NUMBER: ${{ needs.resolve-review-target.outputs.pr_number }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const file = process.env.COMMENT_FILE;
+            const prNumber = Number(process.env.PR_NUMBER);
+            if (!file || !fs.existsSync(file) || !Number.isFinite(prNumber)) {
+              core.info("No PR review comment markdown generated; skipping comment.");
+              return;
+            }
+            const body = fs.readFileSync(file, "utf8");
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body,
+            });
+      - name: Enforce Fail-Closed verdict
+        if: steps.secrets_check.outputs.configured == 'true' && steps.review.outputs.exit_code != '0'
+        env:
+          EXIT_CODE: ${{ steps.review.outputs.exit_code }}
+        run: |
+          echo "Pony Agent Review blocked merge (exit_code=${EXIT_CODE})"
+          exit 1
+
+  auto-merge:
+    name: Auto-Merge (Squash)
+    needs: [resolve-review-target, pony-review]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 只消费受信审核结果；本 job 不检出、不执行任何 PR 代码。
+    # 审核通过全部放行合并（无红线路径拦截），通过形态：
+    #   a) 审查通过（pony-review == 'success' && merge_decision == 'auto_merge'）；
+    #   b) 纯文案变更正当跳过审查（pony-review == 'skipped' && needs_review == 'false'）。
+    if: >-
+      !cancelled()
+      && needs.resolve-review-target.result == 'success'
+      && needs.resolve-review-target.outputs.should_run == 'true'
+      && ((needs.pony-review.result == 'success' && needs.pony-review.outputs.merge_decision == 'auto_merge')
+          || (needs.pony-review.result == 'skipped'
+              && needs.resolve-review-target.outputs.needs_review == 'false'))
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge PR (Squash, auto-merge or direct merge when clean)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ needs.resolve-review-target.outputs.pr_url }}
+          REVIEW_RESULT: ${{ needs.pony-review.result }}
+          REVIEWED_SHA: ${{ needs.pony-review.outputs.reviewed_head }}
+          NEEDS_REVIEW: ${{ needs.resolve-review-target.outputs.needs_review }}
+          EVENT_HEAD_SHA: ${{ needs.resolve-review-target.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          if ! is_draft="$(gh pr view "$PR_URL" --json isDraft --jq '.isDraft')"; then
+            echo "::error::查询 PR isDraft 状态失败（fail-closed）。"
+            exit 1
+          fi
+          if [ "$is_draft" = "true" ]; then
+            echo "PR 当前处于 Draft 状态，跳过合并；转为 Ready for review 后将重新审核并放行。"
+            exit 0
+          fi
+          if [ "$is_draft" != "false" ]; then
+            echo "::error::查询 PR isDraft 返回意外值 '${is_draft}'（fail-closed）。"
+            exit 1
+          fi
+          if [ "$REVIEW_RESULT" = "success" ]; then
+            TARGET_SHA="$REVIEWED_SHA"
+            if [ -z "$TARGET_SHA" ]; then
+              echo "::error::缺少受信审核产出的 reviewed_head SHA（fail-closed）。"
+              exit 1
+            fi
+          elif [ "$REVIEW_RESULT" = "skipped" ] && [ "$NEEDS_REVIEW" = "false" ]; then
+            TARGET_SHA="$EVENT_HEAD_SHA"
+            if [ -z "$TARGET_SHA" ]; then
+              echo "::error::纯文案跳过路径缺少事件 head SHA（fail-closed）。"
+              exit 1
+            fi
+          else
+            echo "::error::非法的审核状态组合（review=${REVIEW_RESULT}, needs_review=${NEEDS_REVIEW}，fail-closed）。"
+            exit 1
+          fi
+          if ! current_sha="$(gh pr view "$PR_URL" --json headRefOid --jq '.headRefOid')"; then
+            echo "::error::查询 PR 当前 headRefOid 失败（fail-closed）。"
+            exit 1
+          fi
+          if [ "$current_sha" != "$TARGET_SHA" ]; then
+            echo "::error::PR 当前 head (${current_sha}) 与目标锁定提交 (${TARGET_SHA}) 不一致，拒绝合并（fail-closed）。"
+            exit 1
+          fi
+          # 优先尝试启用 GitHub auto-merge；若 PR 已全部满足必需检查处于 clean status，
+          # enablePullRequestAutoMerge 会拒绝，此时直接执行锁定 head SHA 的 Squash 合并。
+          merge_err="$RUNNER_TEMP/auto-merge.stderr"
+          if gh pr merge "$PR_URL" --squash --auto --delete-branch --match-head-commit "$TARGET_SHA" 2>"$merge_err"; then
+            echo "已启用自动 Squash 合并（锁定 ${TARGET_SHA}）。"
+            exit 0
+          fi
+          cat "$merge_err" >&2
+          if grep -qiE 'clean status|already' "$merge_err"; then
+            echo "PR 已处于可直接合并状态，执行锁定 head SHA 的直接 Squash 合并..."
+            gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$TARGET_SHA"
+            echo "已完成 Squash 合并（锁定 ${TARGET_SHA}）。"
+            exit 0
+          fi
+          echo "::error::启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge 与分支合并权限。"
+          exit 1

@@ -7,7 +7,8 @@
 
 ## 0. 结论摘要
 
-- 分层固定为 **L0 本地快速门 → L1 PR 快速门 → L2 主干验证 → L3 发布门 → L4 定期回归（本轮仅规划，未落地）**。
+- 分层固定为 **L0 本地快速门 → L1 PR 快速门 → L1.5 Pony Agent Review 自动审核放行 → L2 主干验证 → L3 发布门 → L4 定期回归（本轮仅规划，未落地）**。
+- **Pony Agent Review & Auto-Merge（`.github/workflows/pr-review.yml`）**：采用与 `pony-agent` 同源的两段式受信主干架构——`pull_request_target` 负责在新提交推送时 fail-closed 撤销陈旧 auto-merge；`workflow_run`（监听 `code quality`、`test`、`Playwright`）在三大必需检查同一 `head_sha` 全绿且 PR 非草稿时触发（亦支持 `workflow_dispatch` 指定 `pr_number` 手动重审），复用受信主干 `scripts/ci-scope.mjs` 跳过纯文案 PR，其余 PR 下载校验 `lanhui100/pony-agent` Releases 发布的 `pony` Linux x86_64 二进制并执行只读无头审查（`scripts/pr-review.mjs` + `.agents/skills/pr-review/SKILL.md`）。**本仓不设红线路径拦截：审核 `pass: true`（或纯文案正当跳过）一律判定 `auto_merge` 全部放行 Squash 合并并删除源分支。**
 - `main` 分支保护的必需检查固定为：**`code-quality`、`rust-tests`、`playwright`**；禁止 force push 与删除分支。三个必需 workflow **不做 `paths` 过滤**，每个 PR 与每次 `push: main` 都必然产生同名 check-run（避免 `Expected` 卡死，并供 release preflight 按同 commit 核验）。
 - 版本同步单一真值：`scripts/check-version-sync.mjs` 校验四处版本（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 的 `[package].version`、`src-tauri/Cargo.lock` 根包 `pony-speak`），支持 `--tag vX.Y.Z`；本地/PR 走 `bun run check:versions`，发布 preflight 直接调用该脚本。
 - 发布链固定为 **preflight → create-release → build（Windows x64）→ publish-release（校验后原子公开）→ 发布后核验**；preflight 含目标版本必须严格晚于现有 `releases/latest` 的降级门；任何前置断言失败都在消耗 Windows 构建资源或公开 release 之前失败。

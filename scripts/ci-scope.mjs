@@ -4,10 +4,13 @@
  *
  * Guarantees:
  * - Non-PR events (`push` to main, `workflow_dispatch`, `schedule`, etc.) ALWAYS
- *   return full scope (`frontend=true`, `rust=true`, `playwright=true`, `windows_check=true`).
+ *   return full scope (`frontend=true`, `rust=true`, `playwright=true`, `windows_check=true`, `needs_review=true`).
  * - On `pull_request`, classifies `git diff --name-only -z --no-renames <base>...<head>`.
+ * - `needs_review` determines whether Pony Agent Review (LLM code review) is required:
+ *   only pure prose documentation changes (excluding agent-loaded governance files such as
+ *   AGENTS.md / CLAUDE.md and `.agents/skills/**`) or empty diffs may skip LLM review.
  * - Any git failure, missing SHA, or unexpected error fails CLOSED to full scope
- *   so required checks can never silently skip real regressions.
+ *   so required checks and PR review can never silently skip real regressions.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -19,6 +22,7 @@ const FULL_SCOPE = Object.freeze({
   rust: true,
   playwright: true,
   windows_check: true,
+  needs_review: true,
 });
 
 const RUST_PATTERNS = [
@@ -65,9 +69,48 @@ const FRONTEND_PATTERNS = [
   /^src-tauri\/src\/catalog\//,
 ];
 
+// Agent-loaded governance contracts must always be reviewed regardless of directory/extension.
+const REVIEW_ALWAYS_BASENAMES = new Set([
+  "agents.md",
+  "claude.md",
+  "agents.local.md",
+  "claude.local.md",
+]);
+
+const REVIEW_SKIP_EXTENSIONS = [".md", ".markdown", ".txt", ".jsonl"];
+
+function normalizePath(file) {
+  return file.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
 function matchesAny(file, patterns) {
-  const normalized = file.replace(/\\/g, "/").replace(/^\.\//, "");
+  const normalized = normalizePath(file);
   return patterns.some((re) => re.test(normalized));
+}
+
+function isReviewSkippableFile(file) {
+  const normalized = normalizePath(file);
+  const low = normalized.toLowerCase();
+  const base = low.slice(low.lastIndexOf("/") + 1);
+  if (REVIEW_ALWAYS_BASENAMES.has(base)) return false;
+  if (
+    matchesAny(normalized, RUST_PATTERNS) ||
+    matchesAny(normalized, PLAYWRIGHT_PATTERNS) ||
+    matchesAny(normalized, FRONTEND_PATTERNS)
+  ) {
+    return false;
+  }
+  if (
+    normalized.startsWith(".github/") ||
+    normalized.startsWith(".agents/skills/") ||
+    normalized.startsWith(".githooks/")
+  ) {
+    return false;
+  }
+  const prose = REVIEW_SKIP_EXTENSIONS.some((ext) => low.endsWith(ext));
+  if (normalized.startsWith("docs/")) return prose;
+  if (!normalized.includes("/") && low.endsWith(".md")) return true;
+  return false;
 }
 
 export function classifyChangedFiles(files) {
@@ -78,11 +121,14 @@ export function classifyChangedFiles(files) {
   const rust = clean.some((f) => matchesAny(f, RUST_PATTERNS));
   const playwright = clean.some((f) => matchesAny(f, PLAYWRIGHT_PATTERNS));
   const frontend = clean.some((f) => matchesAny(f, FRONTEND_PATTERNS));
+  const needs_review =
+    clean.length > 0 && clean.some((f) => !isReviewSkippableFile(f));
   return {
     frontend,
     rust,
     playwright,
     windows_check: rust,
+    needs_review,
     reason: clean.length === 0 ? "empty-diff" : "pr-diff",
     changed_count: clean.length,
   };
@@ -164,6 +210,7 @@ if (
       `rust=${scope.rust}`,
       `playwright=${scope.playwright}`,
       `windows_check=${scope.windows_check}`,
+      `needs_review=${scope.needs_review}`,
       `reason=${safeReason}`,
     ];
     appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`, "utf8");
