@@ -9,7 +9,7 @@ thiserror = "2"
 
 [package]
 name = "pony-speak"
-version = "0.13.18"
+version = "0.13.19"
 description = "Pony Speak"
 authors = ["Pony Speak contributors"]
 edition = "2021"
