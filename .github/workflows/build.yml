@@ -120,8 +120,12 @@ jobs:
           {
             echo "SCCACHE_GHA_ENABLED=true"
             echo "SCCACHE_SKIP_CACHE_CHECK=1"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
             echo "RUSTC_WRAPPER=sccache"
             echo "CARGO_INCREMENTAL=0"
+            echo "CMAKE_C_COMPILER_LAUNCHER=sccache"
+            echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)"
           } >> "$GITHUB_ENV"
 
       - name: Rust cache
@@ -216,6 +220,15 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
             bun-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache Tauri bundler tools (Windows)
+        # Cache WiX 3.14 & NSIS 3.11 binaries downloaded by tauri-bundler so release
+        # builds do not re-fetch them on every run.
+        if: ${{ runner.os == 'Windows' && (!inputs.no-cache || inputs.use-sccache) }}
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/tauri
+          key: tauri-tools-${{ runner.os }}-${{ runner.arch }}-v1
 
       - name: install frontend dependencies
         if: ${{ !(contains(inputs.platform, 'windows') && contains(inputs.target, 'aarch64')) }}
@@ -366,13 +379,52 @@ jobs:
       # SPIRV-Headers is header-only, so the triplet is immaterial;
       # SPIRV-HeadersConfig.cmake is a CONFIG package, so plain CMAKE_PREFIX_PATH
       # resolves it with no vcpkg toolchain.
-      - name: Install SPIRV-Headers for transcribe-cpp Vulkan build (Windows x64)
+      - name: Resolve vcpkg SPIRV-Headers paths (Windows x64)
+        id: vcpkg-paths
         if: contains(inputs.platform, 'windows') && !contains(inputs.target, 'aarch64')
         shell: pwsh
         run: |
-          vcpkg install spirv-headers:x64-windows
-          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
-          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $root) { throw "VCPKG_INSTALLATION_ROOT is not set on this Windows runner" }
+          $prefix = "$root/installed/x64-windows" -replace '\\','/'
+          $vcpkgRev = if (Test-Path "$root/.git") {
+            (git -C $root rev-parse --short HEAD 2>$null)
+          } else {
+            $env:ImageVersion
+          }
+          if (-not $vcpkgRev) { $vcpkgRev = "default" }
+          Add-Content $env:GITHUB_OUTPUT "prefix=$prefix"
+          Add-Content $env:GITHUB_OUTPUT "cache-path=$root\installed\x64-windows"
+          Add-Content $env:GITHUB_OUTPUT "status-path=$root\installed\vcpkg"
+          Add-Content $env:GITHUB_OUTPUT "vcpkg-rev=$vcpkgRev"
+
+      - name: Cache vcpkg SPIRV-Headers (Windows x64)
+        id: vcpkg-cache
+        if: contains(inputs.platform, 'windows') && !contains(inputs.target, 'aarch64') && (!inputs.no-cache || inputs.use-sccache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.vcpkg-paths.outputs.cache-path }}
+            ${{ steps.vcpkg-paths.outputs.status-path }}
+          key: vcpkg-spirv-headers-x64-windows-1.4.309.0-${{ steps.vcpkg-paths.outputs.vcpkg-rev }}-v1
+
+      - name: Install SPIRV-Headers for transcribe-cpp Vulkan build (Windows x64)
+        if: contains(inputs.platform, 'windows') && !contains(inputs.target, 'aarch64')
+        shell: pwsh
+        env:
+          VCPKG_PREFIX: ${{ steps.vcpkg-paths.outputs.prefix }}
+          VCPKG_CACHE_HIT: ${{ steps.vcpkg-cache.outputs.cache-hit }}
+        run: |
+          $prefix = $env:VCPKG_PREFIX
+          $cacheHit = $env:VCPKG_CACHE_HIT
+          $configFile = "$prefix/share/spirv-headers/SPIRV-HeadersConfig.cmake"
+          $headerFile = "$prefix/include/spirv-headers/spirv.hpp"
+          if ($cacheHit -eq "true" -and (Test-Path $configFile) -and (Test-Path $headerFile)) {
+            Write-Host "Using cached SPIRV-Headers at $prefix"
+          } else {
+            vcpkg install spirv-headers:x64-windows
+            if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          }
           $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
           Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
           Write-Host "CMAKE_PREFIX_PATH=$combined"

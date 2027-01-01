@@ -620,12 +620,14 @@ jobs:
           || (needs.pony-review.result == 'skipped'
               && needs.resolve-review-target.outputs.needs_review == 'false'))
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
       - name: Merge PR (Squash, auto-merge or direct merge when clean)
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || github.token }}
+          HAS_CUSTOM_MERGE_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN != '' }}
           PR_URL: ${{ needs.resolve-review-target.outputs.pr_url }}
           REVIEW_RESULT: ${{ needs.pony-review.result }}
           REVIEWED_SHA: ${{ needs.pony-review.outputs.reviewed_head }}
@@ -681,6 +683,17 @@ jobs:
             echo "PR 已处于可直接合并状态，执行锁定 head SHA 的直接 Squash 合并..."
             gh pr merge "$PR_URL" --squash --delete-branch --match-head-commit "$TARGET_SHA"
             echo "已完成 Squash 合并（锁定 ${TARGET_SHA}）。"
+            # 当使用默认 GITHUB_TOKEN 合并时，GitHub 不会自动触发 main 的 on: push 工作流，
+            # 导致后续发版 wait-required-checks 空等且 main-build 无法预热 sccache。
+            # 这里做 best-effort 补触发，单个失败仅告警，绝不掩盖已完成的合并。
+            if [ "${HAS_CUSTOM_MERGE_TOKEN:-false}" != "true" ]; then
+              echo "使用默认 GITHUB_TOKEN 合并，补触发 main 必需检查与主干构建..."
+              for wf in code-quality.yml test.yml playwright.yml main-build.yml; do
+                if ! gh workflow run "$wf" -R "$GITHUB_REPOSITORY" --ref main; then
+                  echo "::warning::补触发 ${wf} (--ref main) 失败，不影响已完成的 PR 合并。"
+                fi
+              done
+            fi
             exit 0
           fi
           echo "::error::启用自动合并失败；请确认仓库 Settings 已开启 Allow auto-merge 与分支合并权限。"

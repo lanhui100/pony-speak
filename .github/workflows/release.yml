@@ -186,6 +186,7 @@ jobs:
     needs: preflight
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: read
       checks: read
     timeout-minutes: 55
@@ -204,9 +205,18 @@ jobs:
             exit 1
           fi
           required_checks=(code-quality rust-tests playwright)
+          declare -A check_workflow=(
+            ["code-quality"]="code-quality.yml"
+            ["rust-tests"]="test.yml"
+            ["playwright"]="playwright.yml"
+          )
+          declare -A dispatched=()
+          poll_count=0
+          non_tip_logged=0
           echo "verifying required checks on $sha for $PONY_RELEASE_TAG: ${required_checks[*]}"
           deadline=$(( $(date +%s) + MAX_WAIT_SECONDS ))
           while true; do
+            poll_count=$((poll_count + 1))
             runs_tsv="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100" --paginate \
               --jq '.check_runs[] | select(.head_sha == "'"${sha}"'") | [.name, (.id | tostring), .status, (.conclusion // "")] | @tsv')"
             # 同名 check-run 可能有多条（例如重跑），按 id 取最新一条。
@@ -221,11 +231,13 @@ jobs:
             ')"
             pending=0
             failed=0
+            missing_checks=()
             for check in "${required_checks[@]}"; do
               row="$(awk -F '\t' -v name="$check" '$1 == name { print; exit }' <<< "$latest")"
               if [ -z "$row" ]; then
                 echo "  - $check: not reported yet"
                 pending=$((pending + 1))
+                missing_checks+=("$check")
                 continue
               fi
               status="$(printf '%s' "$row" | cut -f3)"
@@ -249,6 +261,37 @@ jobs:
             if [ "$pending" -eq 0 ]; then
               echo "all required checks passed on $sha"
               break
+            fi
+            # 若第 2 轮轮询仍有必需检查未上报（典型原因：PR 由 GITHUB_TOKEN 自动合并，
+            # GitHub 不会自动触发 on: push），仅在 TARGET_SHA 仍等于 main 当前 HEAD 时
+            # 按缺失项幂等补触发一次 workflow_dispatch（重放旧 tag 时不误触 main）。
+            if [ "$poll_count" -ge 2 ] && [ "${#missing_checks[@]}" -gt 0 ]; then
+              need_dispatch=()
+              for check in "${missing_checks[@]}"; do
+                if [ -z "${dispatched[$check]:-}" ]; then
+                  need_dispatch+=("$check")
+                fi
+              done
+              if [ "${#need_dispatch[@]}" -gt 0 ]; then
+                main_head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha' 2>/dev/null || true)"
+                if [ -z "$main_head" ]; then
+                  echo "::warning::failed to resolve main HEAD via GitHub API; will retry on next poll"
+                elif [ "$main_head" = "$sha" ]; then
+                  for check in "${need_dispatch[@]}"; do
+                    wf="${check_workflow[$check]}"
+                    echo "auto-dispatching missing required check '${check}' via ${wf} (-R ${GITHUB_REPOSITORY} --ref main) for ${sha}..."
+                    if gh workflow run "$wf" -R "$GITHUB_REPOSITORY" --ref main; then
+                      dispatched["$check"]=1
+                    else
+                      echo "::warning::failed to auto-dispatch ${wf} (--ref main); marking attempted to avoid retry storms"
+                      dispatched["$check"]=1
+                    fi
+                  done
+                elif [ "$non_tip_logged" -eq 0 ]; then
+                  echo "TARGET_SHA (${sha}) is not current main HEAD (${main_head}); skipping auto-dispatch for historical tag replay."
+                  non_tip_logged=1
+                fi
+              fi
             fi
             now="$(date +%s)"
             if [ "$now" -ge "$deadline" ]; then
@@ -500,10 +543,26 @@ jobs:
           workdir="$(mktemp -d)"
           rows="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?per_page=100" --paginate \
             --jq '.[] | [.name, (.id | tostring)] | @tsv')"
+          dl_pids=()
+          dl_names=()
           for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig" "latest.json"; do
             id="$(awk -F '\t' -v n="$name" '$1 == n { print $2; exit }' <<< "$rows")"
-            gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${id}" > "${workdir}/${name}"
+            [ -n "$id" ] || { echo "::error::release asset '${name}' not found in release ${RELEASE_ID}"; exit 1; }
+            gh api -H "Accept: application/octet-stream" "repos/${GITHUB_REPOSITORY}/releases/assets/${id}" > "${workdir}/${name}" &
+            dl_pids+=($!)
+            dl_names+=("$name")
           done
+          dl_failed=0
+          for i in "${!dl_pids[@]}"; do
+            if ! wait "${dl_pids[$i]}"; then
+              echo "::error::failed to download release asset '${dl_names[$i]}' from GitHub"
+              dl_failed=1
+            fi
+          done
+          if [ "$dl_failed" -ne 0 ]; then
+            echo "::error::failed to download one or more release assets from GitHub"
+            exit 1
+          fi
           node -e '
             const fs = require("fs");
             const [p, base] = process.argv.slice(1);
@@ -542,9 +601,27 @@ jobs:
             echo "::error::failed to upload ${key} to MinIO after 5 attempts"
             return 1
           }
-          for name in "$exe" "${exe}.sig" "$msi" "${msi}.sig"; do
-            upload "${workdir}/${name}" "$name" application/octet-stream "public, max-age=31536000, immutable"
+          upload_pids=()
+          upload_names=("$exe" "${exe}.sig" "$msi" "${msi}.sig")
+          upload "${workdir}/${exe}" "$exe" application/octet-stream "public, max-age=31536000, immutable" &
+          upload_pids+=($!)
+          upload "${workdir}/${exe}.sig" "${exe}.sig" application/octet-stream "public, max-age=31536000, immutable" &
+          upload_pids+=($!)
+          upload "${workdir}/${msi}" "$msi" application/octet-stream "public, max-age=31536000, immutable" &
+          upload_pids+=($!)
+          upload "${workdir}/${msi}.sig" "${msi}.sig" application/octet-stream "public, max-age=31536000, immutable" &
+          upload_pids+=($!)
+          upload_failed=0
+          for i in "${!upload_pids[@]}"; do
+            if ! wait "${upload_pids[$i]}"; then
+              echo "::error::parallel MinIO upload failed for '${upload_names[$i]}'"
+              upload_failed=1
+            fi
           done
+          if [ "$upload_failed" -ne 0 ]; then
+            echo "::error::one or more parallel MinIO asset uploads failed; aborting before latest.json cutover"
+            exit 1
+          fi
           upload "${workdir}/latest.json" latest.json application/json "public, max-age=0, must-revalidate"
           curl -fsS --retry 5 --retry-delay 3 "${MIRROR_URL_PREFIX}latest.json" -o "${workdir}/mirror-latest.json"
           if [ "$(jq -r '.version // empty' "${workdir}/mirror-latest.json")" != "$ver" ]; then
