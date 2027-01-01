@@ -12,6 +12,7 @@ name: "Main Branch Build"
 # 需要时取消注释即可恢复。
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -109,3 +110,7 @@ jobs:
       target: ${{ matrix.target }}
       build-args: ${{ matrix.args }}
       upload-artifacts: true
+      # Populate shared content-addressed sccache on refs/heads/main so tagged
+      # releases inherit warm Rust & CMake caches without double-caching target/.
+      no-cache: true
+      use-sccache: true

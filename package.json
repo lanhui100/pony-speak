@@ -21,6 +21,7 @@
     "test:frontend": "node scripts/run-frontend-tests.mjs",
     "test:ci-scope": "node scripts/ci-scope.test.mjs",
     "test:pr-review": "node scripts/pr-review.test.mjs",
+    "test:release-pipeline": "node scripts/release-pipeline.test.mjs",
     "test:keyboard": "bun src/lib/utils/keyboard.test.ts",
     "test:playwright": "playwright test",
     "test:playwright:ui": "playwright test --ui",

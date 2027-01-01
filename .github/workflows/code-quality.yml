@@ -68,6 +68,9 @@ jobs:
       - name: Run PR review self-tests
         run: bun run test:pr-review
 
+      - name: Run release pipeline contract tests
+        run: bun run test:release-pipeline
+
       - name: Run ESLint
         run: bun run lint
 
