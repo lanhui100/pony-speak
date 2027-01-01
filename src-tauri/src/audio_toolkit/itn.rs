@@ -95,9 +95,10 @@ fn parse_chinese_integer(raw: &str) -> Option<u64> {
 
     for ch in chars {
         if let Some(d) = char_digit(ch) {
-            // Reject consecutive digits inside a multiplier expression (e.g.
-            // approximate Mandarin numbers like "两三百" or "七八十").
-            if current.is_some() {
+            // Reject consecutive non-zero digits inside a multiplier expression
+            // (e.g. approximate Mandarin numbers like "两三百" or "七八十"),
+            // while still allowing internal zero placeholders ("二百零五").
+            if matches!(current, Some(prev) if prev != 0) {
                 return None;
             }
             current = Some(d);
@@ -275,6 +276,7 @@ mod tests {
         assert_eq!(format_chinese_itn_and_spacing("一两个月"), "一两个月");
         assert_eq!(format_chinese_itn_and_spacing("三四个小时"), "三四个小时");
         assert_eq!(format_chinese_itn_and_spacing("两三百毫秒"), "两三百毫秒");
+        assert_eq!(format_chinese_itn_and_spacing("二百零五毫秒"), "205 毫秒");
         assert_eq!(format_chinese_itn_and_spacing("二零二六年"), "2026 年");
 
         let japanese = "日本語のAPIテストは十秒で完了しました。";

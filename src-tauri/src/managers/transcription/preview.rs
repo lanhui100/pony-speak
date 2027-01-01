@@ -863,6 +863,10 @@ impl<'a> ChunkedPreviewDecode<'a> {
         let run_options = self.setup.resolve(self.tm, &audio).run_options.clone();
 
         let started = Instant::now();
+        // Capture real pause silence duration at trigger time (BEFORE
+        // `run_batch` and `mark_refreshed`) so slow-model inference latency
+        // never inflates the silence duration passed to turn hysteresis.
+        let pause_silence_ms = self.scheduler.current_silence_ms(started);
         let mut span = PreviewSpan::start(self.parent_cx.as_ref());
         match self
             .tm
@@ -904,9 +908,6 @@ impl<'a> ChunkedPreviewDecode<'a> {
 
                 self.last_preview_cache = Some((audio_len, transcript));
                 self.speech_since_last_preview_samples = 0;
-                // Capture real pause silence duration BEFORE `mark_refreshed`
-                // clears `silence_started_at` / `last_speech_at`.
-                let pause_silence_ms = self.scheduler.current_silence_ms(completed_at);
                 self.scheduler.mark_refreshed(
                     completed_at,
                     infer_duration,
@@ -1323,15 +1324,16 @@ mod tests {
     }
 
     #[test]
-    fn current_silence_ms_measures_real_long_silence_before_mark_refreshed() {
+    fn current_silence_ms_excludes_inference_latency_and_measures_real_silence() {
         let t0 = Instant::now();
         let mut sched = AdaptivePreviewScheduler::new(t0);
         let speech = vec![0.1_f32; 1_600];
         let silence = vec![0.0_f32; 1_600];
+        let seg_samples = SAMPLE_RATE;
 
         // Prime initial preview so subsequent silence triggers MicroPause.
         assert_eq!(
-            sched.observe_frame(&speech, SAMPLE_RATE, t0 + Duration::from_millis(600)),
+            sched.observe_frame(&speech, seg_samples, t0 + Duration::from_millis(600)),
             Some(PreviewTrigger::First)
         );
         sched.mark_refreshed(
@@ -1341,16 +1343,26 @@ mod tests {
             true,
         );
 
-        // Speak again, then enter silence for 1000ms.
+        // Speak again, then enter a short 360ms micro-pause.
         let t_speech = t0 + Duration::from_millis(1200);
-        sched.observe_frame(&speech, SAMPLE_RATE * 2, t_speech);
+        sched.observe_frame(&speech, seg_samples, t_speech);
         let t_silence_start = t_speech + Duration::from_millis(100);
-        sched.observe_frame(&silence, SAMPLE_RATE * 2, t_silence_start);
+        sched.observe_frame(&silence, seg_samples, t_silence_start);
 
-        let t_long_pause = t_silence_start + Duration::from_millis(1000);
-        let trigger = sched.observe_frame(&silence, SAMPLE_RATE * 2, t_long_pause);
+        let t_trigger_started = t_silence_start + Duration::from_millis(360);
+        let trigger = sched.observe_frame(&silence, seg_samples, t_trigger_started);
         assert_eq!(trigger, Some(PreviewTrigger::MicroPause));
-        // Captured before `mark_refreshed`, real silence duration reaches >= 900ms.
+        // Sampling at `started` (before inference) stays < 900ms even if a slow
+        // model takes 1200ms to finish `run_batch`.
+        let silence_at_start = sched.current_silence_ms(t_trigger_started);
+        assert_eq!(silence_at_start, 360);
+        assert!(silence_at_start < 900);
+        let completed_at = t_trigger_started + Duration::from_millis(1200);
+        assert!(sched.current_silence_ms(completed_at) >= 900);
+
+        // If real silence genuinely lasts >= 1000ms before trigger time,
+        // `current_silence_ms` reports >= 900ms.
+        let t_long_pause = t_silence_start + Duration::from_millis(1000);
         assert!(sched.current_silence_ms(t_long_pause) >= 900);
     }
 }
