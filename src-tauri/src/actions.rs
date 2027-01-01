@@ -324,21 +324,74 @@ fn is_clean_short_utterance(text: &str) -> bool {
     true
 }
 
+/// Cues indicating a short utterance likely refers to on-screen content and
+/// should keep `VisualContextPolicy::Auto` visual routing instead of skipping
+/// remote LLM post-processing.
+const VISUAL_DEICTIC_CUES: &[&str] = &[
+    "这个",
+    "那个",
+    "这行",
+    "这段",
+    "这里",
+    "那里",
+    "上面",
+    "下面",
+    "屏幕",
+    "画面",
+    "报错",
+    "错误",
+    "异常",
+    "看看",
+    "看一下",
+    "看下",
+    "图里",
+    "图中",
+];
+
+fn has_visual_deictic_cue(text: &str) -> bool {
+    if VISUAL_DEICTIC_CUES.iter().any(|cue| text.contains(cue)) {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower.split(|c: char| !c.is_ascii_alphabetic()).any(|tok| {
+        matches!(
+            tok,
+            "this"
+                | "that"
+                | "here"
+                | "above"
+                | "below"
+                | "screen"
+                | "error"
+                | "screenshot"
+                | "image"
+        )
+    })
+}
+
 /// Decides whether a built-in cleanup prompt can skip the remote LLM round-trip
 /// for a clean, short utterance (never skipping custom prompts, selection edits,
-/// or visual-context requests).
+/// `VisualContextPolicy::Always` visual requests, or `Auto` utterances with
+/// on-screen deictic cues).
 fn should_fast_path_skip_polish(
     selected_prompt_id: &str,
     transcription: &str,
     has_selection: bool,
-    has_visual_context: bool,
+    visual_policy: crate::settings::VisualContextPolicy,
+    has_visual_capability: bool,
 ) -> bool {
     let is_builtin_cleanup = selected_prompt_id == crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID
         || selected_prompt_id == "default_improve_transcriptions";
-    is_builtin_cleanup
-        && !has_selection
-        && !has_visual_context
-        && is_clean_short_utterance(transcription)
+    if !is_builtin_cleanup || has_selection || !is_clean_short_utterance(transcription) {
+        return false;
+    }
+    match visual_policy {
+        crate::settings::VisualContextPolicy::Off => true,
+        crate::settings::VisualContextPolicy::Always => !has_visual_capability,
+        crate::settings::VisualContextPolicy::Auto => {
+            !(has_visual_capability && has_visual_deictic_cue(transcription))
+        }
+    }
 }
 
 /// Store a speculative pre-polished preview tied to `session_id` and focus handle.
@@ -1688,13 +1741,14 @@ async fn post_process_transcription_with_telemetry(
     let has_selection = editor_ctx
         .and_then(|e| e.selected_text.as_deref())
         .is_some_and(|s| !s.trim().is_empty());
-    let has_visual_context = effective_ocr_enabled || effective_multimodal_enabled;
+    let has_visual_capability = effective_ocr_enabled || effective_multimodal_enabled;
     let interim_history = take_interim_preview_history();
     if should_fast_path_skip_polish(
         &selected_prompt_id,
         transcription,
         has_selection,
-        has_visual_context,
+        settings.visual_context_mode,
+        has_visual_capability,
     ) {
         debug!(
             "Clean-short-utterance fast path: skipping remote LLM polish (chars={})",
@@ -4096,6 +4150,7 @@ fn record_audio_pipeline_for_capture(
         denoiser_requested: stats.denoiser.requested_backend.as_str(),
         denoiser_backend: stats.denoiser.active_backend.as_str(),
         spectral_suppressor_active: stats.denoiser.spectral_suppressor_active,
+        clean_mic_bypass_active: stats.denoiser.clean_mic_bypass_active,
         near_field_mode: crate::settings::effective_near_field_sensitivity(settings).as_str(),
         vad_enabled: settings.vad_enabled,
         vad_backend,
@@ -4189,7 +4244,7 @@ mod tests {
     fn a_post_processing_reply_is_done() {
         let url = serve_once(r#"{"choices":[{"message":{"content":"polished"}}]}"#);
         assert_eq!(
-            run_post_process(&post_process_settings(&url), "hello"),
+            run_post_process(&post_process_settings(&url), "um hello"),
             PostProcessOutcome::Done("polished".to_string())
         );
     }
@@ -4198,8 +4253,19 @@ mod tests {
     fn a_post_processing_reply_with_no_content_failed() {
         let url = serve_once(r#"{"choices":[]}"#);
         assert_eq!(
-            run_post_process(&post_process_settings(&url), "hello"),
+            run_post_process(&post_process_settings(&url), "um hello"),
             PostProcessOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn clean_short_utterance_skips_remote_post_processing_in_auto_visual_mode() {
+        // Unreachable endpoint proves the fast path returns Skipped without
+        // making any remote network call under default VisualContextPolicy::Auto.
+        let settings = post_process_settings("http://127.0.0.1:1");
+        assert_eq!(
+            run_post_process(&settings, "今天下午开会讨论一下。"),
+            PostProcessOutcome::Skipped
         );
     }
 
@@ -4213,48 +4279,77 @@ mod tests {
     #[test]
     fn clean_short_utterance_fast_path_skips_builtin_cleanup_only() {
         use super::should_fast_path_skip_polish;
+        use crate::settings::VisualContextPolicy;
         assert!(should_fast_path_skip_polish(
             crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
             "好的，没问题。",
             false,
+            VisualContextPolicy::Off,
             false
         ));
         assert!(should_fast_path_skip_polish(
             "default_improve_transcriptions",
             "收到，下午 3:30 见。",
             false,
-            false
+            VisualContextPolicy::Auto,
+            true
         ));
-        // Self-corrections, fillers, custom prompts, selections, and visual
-        // context must still invoke the LLM.
+        assert!(should_fast_path_skip_polish(
+            crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
+            "今天下午开会讨论一下。",
+            false,
+            VisualContextPolicy::Auto,
+            true
+        ));
+        // Self-corrections, fillers, custom prompts, selections, Always visual
+        // policy, and Auto utterances with visual deictic cues must still invoke LLM.
         assert!(!should_fast_path_skip_polish(
             crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
             "下午三点不对四点见。",
             false,
+            VisualContextPolicy::Off,
             false
         ));
         assert!(!should_fast_path_skip_polish(
             crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
             "嗯，好的。",
             false,
+            VisualContextPolicy::Off,
             false
         ));
         assert!(!should_fast_path_skip_polish(
             "custom_translate_prompt",
             "好的，没问题。",
             false,
+            VisualContextPolicy::Off,
             false
         ));
         assert!(!should_fast_path_skip_polish(
             crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
             "好的，没问题。",
             true,
+            VisualContextPolicy::Off,
             false
         ));
         assert!(!should_fast_path_skip_polish(
             crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
             "好的，没问题。",
             false,
+            VisualContextPolicy::Always,
+            true
+        ));
+        assert!(!should_fast_path_skip_polish(
+            crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID,
+            "帮我看看这个报错。",
+            false,
+            VisualContextPolicy::Auto,
+            true
+        ));
+        assert!(!should_fast_path_skip_polish(
+            "default_improve_transcriptions",
+            "fix this error",
+            false,
+            VisualContextPolicy::Auto,
             true
         ));
     }

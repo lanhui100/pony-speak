@@ -122,6 +122,7 @@ pub const ATTR_AUDIO_NOISE_SUPPRESSION_ENABLED: &str = "pony.audio.noise_suppres
 pub const ATTR_AUDIO_DENOISER_REQUESTED: &str = "pony.audio.denoiser_requested";
 pub const ATTR_AUDIO_DENOISER_BACKEND: &str = "pony.audio.denoiser_backend";
 pub const ATTR_AUDIO_SPECTRAL_SUPPRESSOR_ACTIVE: &str = "pony.audio.spectral_suppressor_active";
+pub const ATTR_AUDIO_CLEAN_MIC_BYPASS_ACTIVE: &str = "pony.audio.clean_mic_bypass_active";
 pub const ATTR_AUDIO_NEAR_FIELD_MODE: &str = "pony.audio.near_field_mode";
 pub const ATTR_AUDIO_VAD_ENABLED: &str = "pony.audio.vad_enabled";
 pub const ATTR_AUDIO_VAD_BACKEND: &str = "pony.audio.vad_backend";
@@ -333,6 +334,7 @@ pub struct AudioPipelineMetrics {
     pub denoiser_requested: &'static str,
     pub denoiser_backend: &'static str,
     pub spectral_suppressor_active: bool,
+    pub clean_mic_bypass_active: bool,
     pub near_field_mode: &'static str,
     pub vad_enabled: bool,
     pub vad_backend: &'static str,
@@ -462,6 +464,10 @@ impl DictationTrace {
             span.set_attribute(KeyValue::new(
                 ATTR_AUDIO_SPECTRAL_SUPPRESSOR_ACTIVE,
                 metrics.spectral_suppressor_active,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_AUDIO_CLEAN_MIC_BYPASS_ACTIVE,
+                metrics.clean_mic_bypass_active,
             ));
             span.set_attribute(KeyValue::new(
                 ATTR_AUDIO_NEAR_FIELD_MODE,
@@ -1355,6 +1361,7 @@ mod tests {
             denoiser_requested: "auto",
             denoiser_backend: "rnnoise",
             spectral_suppressor_active: true,
+            clean_mic_bypass_active: false,
             near_field_mode: "auto",
             vad_enabled: true,
             vad_backend: "silero",
@@ -1371,6 +1378,7 @@ mod tests {
             denoiser_requested: "none",
             denoiser_backend: "none",
             spectral_suppressor_active: false,
+            clean_mic_bypass_active: true,
             near_field_mode: "balanced",
             vad_enabled: false,
             vad_backend: "earshot",
