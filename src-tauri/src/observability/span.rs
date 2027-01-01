@@ -982,10 +982,7 @@ impl LlmChatSpan {
             ATTR_CONTEXT_WAIT_TIMED_OUT,
             ctx.wait_timed_out,
         ));
-        span.set_attribute(KeyValue::new(
-            ATTR_LLM_INTENT_PROFILE,
-            ctx.intent_profile,
-        ));
+        span.set_attribute(KeyValue::new(ATTR_LLM_INTENT_PROFILE, ctx.intent_profile));
         span.set_attribute(KeyValue::new(
             ATTR_LLM_DECISION_SCENE_APPLIED,
             ctx.decision_scene_applied,
@@ -1186,7 +1183,10 @@ impl DecisionSpan {
                 ATTR_DECISION_ROUTE_INTENT,
                 intent.to_string(),
             ));
-            span.set_attribute(KeyValue::new(ATTR_DECISION_ROUTE_NEEDS_VISUAL, needs_visual));
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_ROUTE_NEEDS_VISUAL,
+                needs_visual,
+            ));
             span.set_attribute(KeyValue::new(
                 ATTR_DECISION_ROUTE_ASR_CORRUPTED,
                 asr_looks_corrupted,

@@ -4602,7 +4602,9 @@ Target:
         let draft = "这是一个非常长的乱码重复测试文本内容啊"; // 18 chars
         let short_repaired = "这是修复文本"; // 6 chars -> 33%? let's use 4 chars -> 22.2%
         let repaired_4 = "修复完成"; // 4 chars (22.2%)
-        assert!(evaluate_polish_length_guard_with_asr_flag(draft, repaired_4, false, false).is_err());
+        assert!(
+            evaluate_polish_length_guard_with_asr_flag(draft, repaired_4, false, false).is_err()
+        );
         assert!(evaluate_polish_length_guard_with_asr_flag(draft, repaired_4, false, true).is_ok());
         assert!(
             evaluate_polish_length_guard_with_asr_flag(draft, short_repaired, false, false).is_ok()
@@ -4652,7 +4654,10 @@ Target:
             general_applied.intent_profile,
             PolishIntentProfile::SoftwareEngineering
         );
-        assert_eq!(general_applied.scene_hint.as_deref(), Some("static ide hint"));
+        assert_eq!(
+            general_applied.scene_hint.as_deref(),
+            Some("static ide hint")
+        );
 
         // Low-confidence edit_selection must NOT override base profile even when text is selected.
         let low_edit = DecisionRoutingResult {
