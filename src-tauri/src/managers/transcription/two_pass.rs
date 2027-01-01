@@ -39,8 +39,6 @@ impl DraftUpdate {
 pub(crate) trait StreamingDraftProvider: Send {
     fn feed(&mut self, pcm: &[f32]) -> Option<DraftUpdate>;
     fn finish(&mut self) -> Option<DraftUpdate>;
-    #[allow(dead_code)]
-    fn reset(&mut self);
 }
 
 /// Outcome produced when Pass 1 stops and hands off to Pass 2.
@@ -132,7 +130,6 @@ impl<P: StreamingDraftProvider> TwoPassCoordinator<P> {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn cancel(&mut self) {
         self.cancelled = true;
         self.audio_buf.clear();
@@ -163,10 +160,6 @@ impl StreamingDraftProvider for Box<dyn StreamingDraftProvider> {
 
     fn finish(&mut self) -> Option<DraftUpdate> {
         (**self).finish()
-    }
-
-    fn reset(&mut self) {
-        (**self).reset()
     }
 }
 
@@ -200,10 +193,6 @@ mod tests {
                 committed: "微信输入法".to_string(),
                 tentative: String::new(),
             })
-        }
-
-        fn reset(&mut self) {
-            self.chunks_seen = 0;
         }
     }
 

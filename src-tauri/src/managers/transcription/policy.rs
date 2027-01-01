@@ -29,9 +29,6 @@ impl ModelTraits {
 pub enum LiveDecode {
     /// The model decodes the audio as it arrives.
     Stream,
-    /// Two-pass streaming: Pass 1 fast causal streaming draft drives the live
-    /// overlay while Pass 2 runs the accurate offline model once on stop.
-    TwoPass,
     /// Non-streaming model running app-layer adaptive chunked preview while
     /// recording (fast first preview, throttled refresh, micro-pause refresh).
     ChunkedPreview,
@@ -81,28 +78,8 @@ pub fn live_decode_with_policy(
     live_preview_enabled: bool,
     needs_external_language_detect: bool,
 ) -> LiveDecode {
-    live_decode_with_two_pass(
-        model,
-        long_form_chunking,
-        live_preview_enabled,
-        needs_external_language_detect,
-        false,
-    )
-}
-
-/// Full live decode selector supporting Two-Pass Streaming when a fast causal
-/// draft engine is available alongside a non-streaming accurate model.
-pub fn live_decode_with_two_pass(
-    model: ModelTraits,
-    long_form_chunking: bool,
-    live_preview_enabled: bool,
-    needs_external_language_detect: bool,
-    has_fast_draft_engine: bool,
-) -> LiveDecode {
     if model.streaming && !needs_external_language_detect {
         LiveDecode::Stream
-    } else if live_preview_enabled && has_fast_draft_engine {
-        LiveDecode::TwoPass
     } else if live_preview_enabled {
         LiveDecode::ChunkedPreview
     } else if long_form_chunking && !model.long_form {
@@ -164,31 +141,6 @@ mod tests {
         assert_eq!(
             live_decode_with_policy(short_window_streaming, true, false, true),
             LiveDecode::Chunked
-        );
-    }
-
-    #[test]
-    fn non_streaming_model_selects_two_pass_when_fast_draft_engine_available() {
-        let qwen = ModelTraits {
-            streaming: false,
-            long_form: false,
-        };
-        assert_eq!(
-            live_decode_with_two_pass(qwen, true, true, false, true),
-            LiveDecode::TwoPass
-        );
-        assert_eq!(
-            live_decode_with_two_pass(qwen, true, true, false, false),
-            LiveDecode::ChunkedPreview
-        );
-        // Native streaming still wins when external LID is not required.
-        let streaming = ModelTraits {
-            streaming: true,
-            long_form: true,
-        };
-        assert_eq!(
-            live_decode_with_two_pass(streaming, true, true, false, true),
-            LiveDecode::Stream
         );
     }
 }

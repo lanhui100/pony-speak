@@ -5,14 +5,13 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use log::{debug, error, info, warn};
+use log::{debug, error, info};
 use opentelemetry::Context;
 use transcribe_cpp::StreamOptions;
 
 use super::chunked::{ChunkSetup, ChunkedDecode, PendingSetup};
 use super::policy::LiveDecode;
 use super::preview::ChunkedPreviewDecode;
-use super::two_pass::{StreamingDraftProvider, TwoPassCoordinator, TwoPassFinalizePlan};
 use super::{
     emit_stream_text, join_chunks, lock_perf, PreviewScript, RunOutcome, RunSetup,
     StreamFinalizeReply, StreamPerf, TranscriptionManager,
@@ -29,8 +28,6 @@ pub(super) struct LiveSession<'a> {
 enum LiveDecoder<'a> {
     /// With the run setup its result finishes with.
     Stream(StreamSession<'a>, Box<RunSetup>),
-    /// Two-pass streaming: Pass 1 fast causal draft + Pass 2 single-shot final.
-    TwoPass(Box<TwoPassSession<'a>>),
     /// App-layer adaptive chunked preview for non-streaming models.
     ChunkedPreview(Box<ChunkedPreviewDecode<'a>>),
     /// Its setup is resolved by its first chunk.
@@ -51,9 +48,6 @@ impl<'a> LiveSession<'a> {
         model_id: &str,
         parent_cx: Option<Context>,
     ) -> Option<Self> {
-        // Always reset session-scoped interim preview history before starting
-        // any recording (including batch-only `LiveDecode::None`) so cancelled
-        // or failed prior sessions can never leak stale hypotheses.
         crate::actions::clear_interim_preview_history();
         if mode == LiveDecode::None {
             return None;
@@ -70,23 +64,6 @@ impl<'a> LiveSession<'a> {
                 let setup = tm.setup_for(info, &settings, &plan, &[]);
                 let stream = StreamSession::begin(tm, info, &settings, &setup, model_id)?;
                 LiveDecoder::Stream(stream, Box::new(setup))
-            }
-            LiveDecode::TwoPass => {
-                warn!(
-                    "LiveDecode::TwoPass requested for '{}' without an attached Pass 1 draft provider; falling back to ChunkedPreview",
-                    model_id
-                );
-                LiveDecoder::ChunkedPreview(Box::new(ChunkedPreviewDecode::new(
-                    tm,
-                    tm.engine.cancel_mark(),
-                    PendingSetup {
-                        plan,
-                        info: info.clone(),
-                        settings,
-                    },
-                    model_id,
-                    parent_cx,
-                )))
             }
             LiveDecode::ChunkedPreview => {
                 LiveDecoder::ChunkedPreview(Box::new(ChunkedPreviewDecode::new(
@@ -130,38 +107,9 @@ impl<'a> LiveSession<'a> {
         }
     }
 
-    /// Begins a Two-Pass Streaming session with an explicit Pass 1 fast causal
-    /// draft provider paired with single-shot Pass 2 batch finalization.
-    pub(super) fn begin_two_pass(
-        tm: &'a TranscriptionManager,
-        info: &LoadedInfo,
-        model_id: &str,
-        draft_provider: Box<dyn StreamingDraftProvider>,
-        _parent_cx: Option<Context>,
-    ) -> Self {
-        crate::actions::clear_interim_preview_history();
-        let settings = get_settings(&tm.app_handle);
-        let plan = tm.language_plan(&settings, model_id, info);
-        info!("Two-Pass streaming started (model '{}')", model_id);
-        Self {
-            decoder: LiveDecoder::TwoPass(Box::new(TwoPassSession {
-                tm,
-                mark: tm.engine.cancel_mark(),
-                pending: PendingSetup {
-                    plan,
-                    info: info.clone(),
-                    settings,
-                },
-                model_id: model_id.to_string(),
-                coordinator: TwoPassCoordinator::new(draft_provider),
-            })),
-        }
-    }
-
     pub(super) fn feed(&mut self, pcm: Vec<f32>) {
         match &mut self.decoder {
             LiveDecoder::Stream(stream, _) => stream.feed(pcm),
-            LiveDecoder::TwoPass(two_pass) => two_pass.feed(&pcm),
             LiveDecoder::ChunkedPreview(preview) => preview.feed(pcm),
             LiveDecoder::Chunked(chunks) => chunks.push(pcm),
         }
@@ -172,7 +120,6 @@ impl<'a> LiveSession<'a> {
     pub(super) fn feed_final(&mut self, pcm: Vec<f32>) {
         match &mut self.decoder {
             LiveDecoder::Stream(stream, _) => stream.feed(pcm),
-            LiveDecoder::TwoPass(two_pass) => two_pass.push_final_tail(&pcm),
             LiveDecoder::ChunkedPreview(preview) => preview.push_final_tail(pcm),
             LiveDecoder::Chunked(chunks) => chunks.push(pcm),
         }
@@ -193,73 +140,8 @@ impl<'a> LiveSession<'a> {
                         mean_token_confidence: None,
                     }))
             }
-            LiveDecoder::TwoPass(two_pass) => two_pass.finish(recorded_samples),
             LiveDecoder::ChunkedPreview(preview) => preview.finish(recorded_samples),
             LiveDecoder::Chunked(chunks) => finish_chunks(*chunks, recorded_samples),
-        }
-    }
-}
-
-/// Bridges [`TwoPassCoordinator`] to [`TranscriptionManager::run_batch`] for
-/// Pass 2 single-shot finalization.
-struct TwoPassSession<'a> {
-    tm: &'a TranscriptionManager,
-    mark: crate::engine_supervisor::CancelMark,
-    pending: PendingSetup,
-    model_id: String,
-    coordinator: TwoPassCoordinator<Box<dyn StreamingDraftProvider>>,
-}
-
-impl<'a> TwoPassSession<'a> {
-    fn feed(&mut self, pcm: &[f32]) {
-        if let Some(update) = self.coordinator.feed(pcm) {
-            emit_stream_text(&self.tm.app_handle, &update.committed, &update.tentative);
-        }
-    }
-
-    fn push_final_tail(&mut self, pcm: &[f32]) {
-        self.coordinator.push_final_tail(pcm);
-    }
-
-    fn finish(self, recorded_samples: usize) -> StreamFinalizeReply {
-        match self.coordinator.finalize_audio(recorded_samples) {
-            TwoPassFinalizePlan::FallbackToBatch => {
-                crate::actions::clear_interim_preview_history();
-                Ok(None)
-            }
-            TwoPassFinalizePlan::RunPass2 {
-                audio,
-                interim_revisions,
-            } => {
-                crate::actions::clear_interim_preview_history();
-                for rev in &interim_revisions {
-                    crate::actions::record_interim_preview_hypothesis(rev);
-                }
-                let setup = self.tm.setup_for(
-                    &self.pending.info,
-                    &self.pending.settings,
-                    &self.pending.plan,
-                    &audio,
-                );
-                let transcript =
-                    self.tm
-                        .run_batch(self.mark, audio, &setup.run_options, &self.model_id)?;
-                let (text, model_detected_language, mean_token_confidence) =
-                    join_chunks(vec![transcript]);
-                let output_language =
-                    setup.output_language(&self.pending.settings, model_detected_language.clone());
-                let preview_script =
-                    PreviewScript::new(self.pending.settings.chinese_script, &output_language);
-                let (committed, _) = preview_script.convert(&text, "");
-                emit_stream_text(&self.tm.app_handle, &committed, "");
-                Ok(Some(RunOutcome {
-                    setup,
-                    text,
-                    model_detected_language,
-                    chunk_count: Some(1),
-                    mean_token_confidence,
-                }))
-            }
         }
     }
 }

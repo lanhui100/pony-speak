@@ -804,7 +804,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
     /// pause-commit threshold, lock it into `committed_transcripts` (zero extra
     /// inference via cache hit) and reset `active_audio` so subsequent speech
     /// decodes in a fresh bounded window.
-    fn maybe_commit_semantic_turn(&mut self) {
+    fn maybe_commit_semantic_turn(&mut self, silence_ms: i64) {
         if self.cancelled.is_some()
             || self.fallback_to_batch
             || self.active_audio.len() < MIN_TURN_CHECK_SAMPLES
@@ -813,7 +813,6 @@ impl<'a> ChunkedPreviewDecode<'a> {
         }
         let mut turn_ended = false;
         if let Some(turn_path) = self.tm.model_manager.turn_detector_path() {
-            let silence_ms = self.scheduler.current_silence_ms(Instant::now());
             match self.tm.turn_detector.detect(
                 &turn_path,
                 &self.active_audio,
@@ -905,6 +904,9 @@ impl<'a> ChunkedPreviewDecode<'a> {
 
                 self.last_preview_cache = Some((audio_len, transcript));
                 self.speech_since_last_preview_samples = 0;
+                // Capture real pause silence duration BEFORE `mark_refreshed`
+                // clears `silence_started_at` / `last_speech_at`.
+                let pause_silence_ms = self.scheduler.current_silence_ms(completed_at);
                 self.scheduler.mark_refreshed(
                     completed_at,
                     infer_duration,
@@ -921,7 +923,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
                         join_preview_parts(&self.committed_draft_prefix, &seg_committed);
                     self.emit_overlay(&full_committed, &seg_tentative);
                     if trigger.is_pause() {
-                        self.maybe_commit_semantic_turn();
+                        self.maybe_commit_semantic_turn(pause_silence_ms);
                     }
                 }
             }
@@ -1318,5 +1320,37 @@ mod tests {
         let completed = speech_onset + Duration::from_millis(850);
         assert_eq!(sched.idle_wait_ms(), Some(60_000));
         assert_eq!(sched.speech_ttfp_ms(completed), 850);
+    }
+
+    #[test]
+    fn current_silence_ms_measures_real_long_silence_before_mark_refreshed() {
+        let t0 = Instant::now();
+        let mut sched = AdaptivePreviewScheduler::new(t0);
+        let speech = vec![0.1_f32; 1_600];
+        let silence = vec![0.0_f32; 1_600];
+
+        // Prime initial preview so subsequent silence triggers MicroPause.
+        assert_eq!(
+            sched.observe_frame(&speech, SAMPLE_RATE, t0 + Duration::from_millis(600)),
+            Some(PreviewTrigger::First)
+        );
+        sched.mark_refreshed(
+            t0 + Duration::from_millis(700),
+            Duration::from_millis(100),
+            1.0,
+            true,
+        );
+
+        // Speak again, then enter silence for 1000ms.
+        let t_speech = t0 + Duration::from_millis(1200);
+        sched.observe_frame(&speech, SAMPLE_RATE * 2, t_speech);
+        let t_silence_start = t_speech + Duration::from_millis(100);
+        sched.observe_frame(&silence, SAMPLE_RATE * 2, t_silence_start);
+
+        let t_long_pause = t_silence_start + Duration::from_millis(1000);
+        let trigger = sched.observe_frame(&silence, SAMPLE_RATE * 2, t_long_pause);
+        assert_eq!(trigger, Some(PreviewTrigger::MicroPause));
+        // Captured before `mark_refreshed`, real silence duration reaches >= 900ms.
+        assert!(sched.current_silence_ms(t_long_pause) >= 900);
     }
 }
