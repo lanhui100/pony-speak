@@ -216,7 +216,8 @@ pub fn apply_custom_words(text: &str, custom_words: &[String], threshold: f64) -
         }
     }
 
-    result.join(" ")
+    let ascii_corrected = result.join(" ");
+    super::pinyin::apply_cjk_custom_words(&ascii_corrected, custom_words, threshold)
 }
 
 /// Preserves the case pattern of the original word when applying a replacement
@@ -969,6 +970,18 @@ mod tests {
         let custom_words = vec!["你号".to_string()];
         let result = apply_custom_words(text, &custom_words, 1.0);
         assert_eq!(result, text);
+    }
+
+    #[test]
+    fn test_apply_custom_words_matches_three_plus_char_cjk_and_mixed_ascii() {
+        let text = "用 PonySpeek 和微心输入法测试通意千问";
+        let custom_words = vec![
+            "PonySpeak".to_string(),
+            "微信输入法".to_string(),
+            "通义千问".to_string(),
+        ];
+        let result = apply_custom_words(text, &custom_words, 0.35);
+        assert_eq!(result, "用 PonySpeak 和微信输入法测试通义千问");
     }
 
     #[test]

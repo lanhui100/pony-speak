@@ -25,7 +25,7 @@ use crate::observability::span::{
 };
 use crate::observability::{PreviewMetrics, PreviewSpan};
 use crate::settings::{get_settings, AppSettings};
-use crate::turn_detection::should_insert_paragraph_break;
+use crate::turn_detection::{should_insert_paragraph_break, TurnHysteresis};
 use transcribe_cpp::Transcript;
 
 const SAMPLE_RATE: usize = 16_000;
@@ -502,6 +502,7 @@ pub(super) struct ChunkedPreviewDecode<'a> {
     settings: AppSettings,
     parent_cx: Option<Context>,
     scheduler: AdaptivePreviewScheduler,
+    turn_hysteresis: TurnHysteresis,
     /// Audio belonging to the currently active (uncommitted) segment.
     active_audio: Vec<f32>,
     /// Total samples received across the whole recording.
@@ -542,6 +543,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
     ) -> Self {
         let settings = pending.settings.clone();
         tm.stream_active.store(true, Ordering::Release);
+        crate::actions::clear_interim_preview_history();
         info!("Adaptive chunked preview started (model '{}')", model_id);
         Self {
             tm,
@@ -551,6 +553,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
             settings,
             parent_cx,
             scheduler: AdaptivePreviewScheduler::new(Instant::now()),
+            turn_hysteresis: TurnHysteresis::default(),
             active_audio: Vec::new(),
             total_samples: 0,
             committed_transcripts: Vec::new(),
@@ -760,6 +763,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 }
                 self.last_active_hypothesis.clear();
                 self.scheduler.reset_segment();
+                self.turn_hysteresis.reset_segment();
                 self.emit_overlay(&self.committed_draft_prefix, "");
             }
             Err(EngineError::Cancelled) => {
@@ -814,7 +818,11 @@ impl<'a> ChunkedPreviewDecode<'a> {
                         decision.prob,
                         decision.elapsed.as_millis()
                     );
-                    turn_ended = decision.ended;
+                    turn_ended = self.turn_hysteresis.accept(
+                        decision,
+                        silence_ms,
+                        &self.last_active_hypothesis,
+                    );
                     if turn_ended {
                         crate::hands_free::mark_semantic_turn_ended();
                     }
@@ -898,6 +906,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
                 // Preserve `last_active_hypothesis` when a transient preview returns
                 // empty so the next non-empty tick doesn't reset LCP to 0 and flicker.
                 if produced_text {
+                    crate::actions::record_interim_preview_hypothesis(&hypothesis);
                     self.last_active_hypothesis = hypothesis;
                     let full_committed =
                         join_preview_parts(&self.committed_draft_prefix, &seg_committed);

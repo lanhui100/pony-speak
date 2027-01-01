@@ -1104,13 +1104,26 @@ impl ModelManager {
             let models = self.available_models.lock().unwrap();
             models.values().cloned().collect()
         };
-        // Stable, reasonable order: catalog editorial rank first (lower = higher
-        // priority), then any other recommended model, then by accuracy, speed,
-        // and name. `ModelInfo` doesn't carry rank, so resolve it by id from the
-        // catalog here.
+        let settings = crate::settings::get_settings(&self.app_handle);
+        let preferred_language: Option<String> = {
+            let sel = settings.selected_language.trim();
+            if !sel.is_empty() && !sel.eq_ignore_ascii_case("auto") {
+                Some(sel.to_string())
+            } else {
+                crate::system_languages::system_languages().first().cloned()
+            }
+        };
+
+        // Stable, reasonable order: locale-aware catalog editorial rank first
+        // (lower = higher priority), then any other recommended model, then by
+        // accuracy, speed, and name. `ModelInfo` doesn't carry rank, so resolve
+        // it by id from the catalog here.
         list.sort_by(|a, b| {
-            crate::catalog::rank_of(&a.id)
-                .cmp(&crate::catalog::rank_of(&b.id))
+            crate::catalog::rank_of_for_language(&a.id, preferred_language.as_deref())
+                .cmp(&crate::catalog::rank_of_for_language(
+                    &b.id,
+                    preferred_language.as_deref(),
+                ))
                 .then((!a.is_recommended).cmp(&(!b.is_recommended)))
                 .then(b.accuracy_score.total_cmp(&a.accuracy_score))
                 .then(b.speed_score.total_cmp(&a.speed_score))

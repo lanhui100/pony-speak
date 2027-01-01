@@ -55,6 +55,24 @@ const PONY_SPEAK_RANKING: &[(&str, u32, bool)] = &[
     ("Fun-ASR-MLT-Nano-2512", 10, false),
 ];
 
+/// Chinese/bilingual editorial rank override. Small Audio-LLMs (`Qwen3-ASR-0.6B`
+/// at 7.57% zh_err and `Fun-ASR-MLT-Nano-2512` at 7.33% zh_err) substantially
+/// outperform `nemotron-3.5-asr-streaming-0.6b` (18.87%) and `whisper-medium`
+/// (13.13%) on Mandarin and mixed ZH-EN speech.
+const PONY_SPEAK_RANKING_ZH: &[(&str, u32)] = &[
+    ("Qwen3-ASR-0.6B", 1),
+    ("Fun-ASR-MLT-Nano-2512", 2),
+    ("whisper-large-v3-turbo", 3),
+    ("whisper-medium", 4),
+    ("cohere-transcribe-03-2026", 5),
+    ("parakeet-unified-en-0.6b", 6),
+    ("nemotron-3.5-asr-streaming-0.6b", 7),
+    ("canary-180m-flash", 8),
+    ("Voxtral-Mini-4B-Realtime-2602", 9),
+    ("parakeet-tdt-0.6b-v3", 10),
+    ("parakeet-tdt-0.6b-v2", 11),
+];
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CatalogRoot {
@@ -346,10 +364,15 @@ pub fn offers_language(identity: &str) -> bool {
 
 /// Additional quantizations of catalog models explicitly offered for one-click
 /// download alongside the package default (without mutating verbatim `catalog.json`).
-/// Lighter Q5_K_M / Q4_K_M quants of Qwen3-ASR 1.7B cut memory-bandwidth decode
-/// latency by ~30-40% on laptops while preserving near-identical accuracy.
-const EXTRA_OFFERED_QUANTS: &[(&str, &[&str])] =
-    &[("handy-computer/Qwen3-ASR-1.7B-gguf", &["Q5_K_M", "Q4_K_M"])];
+/// - Lighter Q5_K_M / Q4_K_M quants of Qwen3-ASR 1.7B cut memory-bandwidth decode
+///   latency by ~30-40% on laptops while preserving near-identical accuracy.
+/// - `whisper-large-v3-turbo` Q4_K_M stays within +0.01pp WER of Q8_0 while
+///   cutting model footprint from ~886 MB to ~536 MB.
+/// (`Qwen3-ASR-0.6B` intentionally stays at Q8_0 to avoid tied-head regression.)
+const EXTRA_OFFERED_QUANTS: &[(&str, &[&str])] = &[
+    ("handy-computer/Qwen3-ASR-1.7B-gguf", &["Q5_K_M", "Q4_K_M"]),
+    ("handy-computer/whisper-large-v3-turbo-gguf", &["Q4_K_M"]),
+];
 
 /// Every transcription model Pony Speak can download, normalised into descriptors.
 pub static CATALOG: Lazy<Vec<ModelDescriptor>> = Lazy::new(|| {
@@ -564,10 +587,46 @@ static RANK_BY_ID: Lazy<HashMap<String, u32>> = Lazy::new(|| {
         .collect()
 });
 
+/// Chinese-locale editorial rank keyed by descriptor id.
+static RANK_BY_ID_ZH: Lazy<HashMap<String, u32>> = Lazy::new(|| {
+    transcription_models()
+        .filter(|m| m.is_offered())
+        .filter_map(|m| {
+            let rank = PONY_SPEAK_RANKING_ZH
+                .iter()
+                .find(|(id, _)| *id == m.id)
+                .map(|(_, r)| *r)?;
+            let filename = m.default_file()?.filename.as_str();
+            Some((format!("{}/{}", m.repository, filename), rank))
+        })
+        .collect()
+});
+
+/// Returns `true` when `lang` identifies Chinese (Mandarin or Cantonese).
+pub fn is_chinese_language_hint(lang: Option<&str>) -> bool {
+    let Some(raw) = lang.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let identity = language_identity(raw);
+    matches!(identity.as_str(), "zh" | "yue")
+}
+
 /// Recommended rank for a model id (lower = higher priority). Returns
 /// `u32::MAX` for unranked/unknown ids so they sort last in an ascending sort.
 pub fn rank_of(model_id: &str) -> u32 {
     RANK_BY_ID.get(model_id).copied().unwrap_or(u32::MAX)
+}
+
+/// Locale-aware recommended rank for a model id (lower = higher priority).
+/// For Chinese/bilingual locales, promotes `Qwen3-ASR-0.6B` and
+/// `Fun-ASR-MLT-Nano-2512` ahead of English-centric models.
+pub fn rank_of_for_language(model_id: &str, preferred_language: Option<&str>) -> u32 {
+    if is_chinese_language_hint(preferred_language) {
+        if let Some(&rank) = RANK_BY_ID_ZH.get(model_id) {
+            return rank;
+        }
+    }
+    rank_of(model_id)
 }
 
 #[cfg(test)]
@@ -763,6 +822,11 @@ mod tests {
         let filenames: Vec<&str> = extras.iter().map(|(_, f)| f.filename.as_str()).collect();
         assert!(filenames.contains(&"Qwen3-ASR-1.7B-Q5_K_M.gguf"));
         assert!(filenames.contains(&"Qwen3-ASR-1.7B-Q4_K_M.gguf"));
+        assert!(filenames.contains(&"whisper-large-v3-turbo-Q4_K_M.gguf"));
+        assert!(is_extra_offered_quant(
+            "handy-computer/whisper-large-v3-turbo-gguf",
+            "whisper-large-v3-turbo-Q4_K_M.gguf"
+        ));
         assert!(is_extra_offered_quant(
             "handy-computer/Qwen3-ASR-1.7B-gguf",
             "Qwen3-ASR-1.7B-Q5_K_M.gguf"
@@ -781,6 +845,34 @@ mod tests {
             let mirrors = mirror_fallbacks(&info.id);
             assert!(!mirrors.is_empty(), "{}: missing mirror fallback", info.id);
             assert_eq!(mirrors[0].sha256.len(), 64);
+        }
+    }
+
+    #[test]
+    fn chinese_locale_ranking_promotes_qwen3_and_fun_asr_over_english_centric_models() {
+        let qwen = "handy-computer/Qwen3-ASR-0.6B-gguf/Qwen3-ASR-0.6B-Q8_0.gguf";
+        let fun_asr = "handy-computer/Fun-ASR-MLT-Nano-2512-gguf/Fun-ASR-MLT-Nano-2512-Q8_0.gguf";
+        let nemotron = "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf";
+        let whisper_med = "handy-computer/whisper-medium-gguf/whisper-medium-Q8_0.gguf";
+
+        // Default / English ranking stays unchanged.
+        assert!(
+            rank_of_for_language(nemotron, Some("en")) < rank_of_for_language(qwen, Some("en"))
+        );
+        assert_eq!(rank_of_for_language(qwen, None), rank_of(qwen));
+
+        // Chinese locales promote Qwen3-ASR-0.6B (#1) and Fun-ASR-MLT-Nano (#2).
+        for locale in ["zh", "zh-Hans-CN", "zh-Hant-TW", "yue-Hant-HK"] {
+            assert_eq!(rank_of_for_language(qwen, Some(locale)), 1, "{locale}");
+            assert_eq!(rank_of_for_language(fun_asr, Some(locale)), 2, "{locale}");
+            assert!(
+                rank_of_for_language(qwen, Some(locale))
+                    < rank_of_for_language(whisper_med, Some(locale))
+            );
+            assert!(
+                rank_of_for_language(fun_asr, Some(locale))
+                    < rank_of_for_language(nemotron, Some(locale))
+            );
         }
     }
 }

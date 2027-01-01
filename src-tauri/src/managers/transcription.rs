@@ -42,6 +42,7 @@ mod job;
 mod live;
 pub mod policy;
 mod preview;
+mod two_pass;
 
 pub use job::ChunkControl;
 
@@ -1839,15 +1840,37 @@ fn with_model_detected_language(
     }
 }
 
+/// Maximum number of custom vocabulary terms passed into a model's native
+/// decode prompt. Research on small Audio-LLMs (`Qwen3-ASR-0.6B`, `Fun-ASR-Nano`)
+/// shows `k <= 30` boosts hotword recall (+9.45pp) without triggering prompt
+/// collapse or excessive echo hallucinations.
+const MAX_VOCABULARY_TERMS: usize = 30;
+
 /// Custom words for transcribe-cpp's `vocabulary` slot, in priority order.
 /// Empty for models without Feature::Vocabulary, which would warn on every run
-/// and rely on fuzzy correction instead.
+/// and rely on fuzzy correction instead. Trimmed, deduplicated (case-insensitive),
+/// and bounded to [`MAX_VOCABULARY_TERMS`].
 fn vocabulary_for_model(supports_vocabulary: bool, custom_words: &[String]) -> Vec<String> {
-    if supports_vocabulary {
-        custom_words.to_vec()
-    } else {
-        Vec::new()
+    if !supports_vocabulary {
+        return Vec::new();
     }
+    let mut seen =
+        std::collections::HashSet::with_capacity(custom_words.len().min(MAX_VOCABULARY_TERMS));
+    let mut out = Vec::with_capacity(custom_words.len().min(MAX_VOCABULARY_TERMS));
+    for word in custom_words {
+        let trimmed = word.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+            if out.len() >= MAX_VOCABULARY_TERMS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Whether `text` is the custom words read back instead of a transcript. A
@@ -1967,6 +1990,7 @@ fn post_process_transcription_text(
         );
 
         let text = normalize_transcription_output(&without_fillers);
+        let text = crate::audio_toolkit::itn::format_chinese_itn_and_spacing(&text);
         // Short, wordless clips often come back as just "." or "?".
         if text.chars().any(char::is_alphanumeric) {
             text
@@ -2289,6 +2313,26 @@ mod tests {
         });
 
         assert_eq!(result, raw);
+    }
+
+    #[test]
+    fn vocabulary_for_model_dedups_trims_and_caps_at_30_terms() {
+        assert!(vocabulary_for_model(false, &["Qwen3".to_string()]).is_empty());
+
+        let mut words: Vec<String> = vec![
+            "  ".to_string(),
+            "PonySpeak".to_string(),
+            "ponyspeak".to_string(),
+            " 微信输入法 ".to_string(),
+        ];
+        for i in 0..40 {
+            words.push(format!("Term{i}"));
+        }
+        let result = vocabulary_for_model(true, &words);
+        assert_eq!(result.len(), MAX_VOCABULARY_TERMS);
+        assert_eq!(result[0], "PonySpeak");
+        assert_eq!(result[1], "微信输入法");
+        assert_eq!(result[2], "Term0");
     }
 
     #[test]

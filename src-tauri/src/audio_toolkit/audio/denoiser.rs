@@ -690,6 +690,16 @@ pub struct SpeechDenoiserPipeline {
     active_backend: ActiveDenoiserBackend,
     primary: Option<PrimaryDenoiser>,
     spectral_l4: Option<SpectralNearFieldSuppressor>,
+    /// True when `DenoiserBackend::Auto` fell back to RNNoise + L4 without
+    /// GTCRN. On clean/high-SNR desktop microphones (`AmbientRegime::Quiet`),
+    /// RNNoise smears 3–8 kHz consonants and degrades ASR accuracy, so `Auto`
+    /// bypasses RNNoise+L4 until ambient noise rises to `Moderate`/`Noisy`.
+    auto_clean_bypass_enabled: bool,
+    current_regime: AmbientRegime,
+    /// Tracks whether `primary`/`spectral_l4` currently hold buffered speech
+    /// samples so a mid-utterance regime drop back to `Quiet` stays engaged
+    /// until `flush()` drains them (preserving strict 1:1 sample order/count).
+    has_buffered_speech_state: bool,
     mid_buf: Vec<f32>,
     noise_mid_buf: Vec<f32>,
     total_process_nanos: u64,
@@ -793,11 +803,16 @@ impl SpeechDenoiserPipeline {
 
         let needs_mid = primary.is_some() && spectral_l4.is_some();
         let needs_noise_mid = primary.is_some();
+        let auto_clean_bypass_enabled = requested_backend == DenoiserBackend::Auto
+            && active_backend == ActiveDenoiserBackend::Rnnoise;
         Self {
             requested_backend,
             active_backend,
             primary,
             spectral_l4,
+            auto_clean_bypass_enabled,
+            current_regime: AmbientRegime::Quiet,
+            has_buffered_speech_state: false,
             mid_buf: if needs_mid {
                 Vec::with_capacity(buf_capacity)
             } else {
@@ -828,9 +843,18 @@ impl SpeechDenoiserPipeline {
     }
 
     pub fn set_gain_floor_for_regime(&mut self, regime: AmbientRegime) {
+        self.current_regime = regime;
         if let Some(sup) = self.spectral_l4.as_mut() {
             sup.set_gain_floor_for_regime(regime);
         }
+    }
+
+    /// Returns `true` when `DenoiserBackend::Auto` is bypassing RNNoise + L4
+    /// on a clean/quiet microphone to preserve 3–8 kHz consonant clarity.
+    pub fn is_clean_mic_bypass_active(&self) -> bool {
+        self.auto_clean_bypass_enabled
+            && self.current_regime == AmbientRegime::Quiet
+            && !self.has_buffered_speech_state
     }
 
     pub fn reset_noise_pending(&mut self) {
@@ -848,10 +872,11 @@ impl SpeechDenoiserPipeline {
         if input_16k.is_empty() {
             return;
         }
-        if !self.is_active() {
+        if !self.is_active() || self.is_clean_mic_bypass_active() {
             output.extend_from_slice(input_16k);
             return;
         }
+        self.has_buffered_speech_state = true;
         let started = Instant::now();
         match (&mut self.primary, &mut self.spectral_l4) {
             (Some(primary), Some(l4)) => {
@@ -923,7 +948,7 @@ impl SpeechDenoiserPipeline {
     /// Flush all buffered speech tails across primary + L4 so exact 1:1 sample
     /// count is preserved at utterance boundaries and recording stop.
     pub fn flush(&mut self, output: &mut Vec<f32>) {
-        if !self.is_active() {
+        if !self.is_active() || !self.has_buffered_speech_state {
             return;
         }
         let started = Instant::now();
@@ -944,6 +969,7 @@ impl SpeechDenoiserPipeline {
             }
             (None, None) => {}
         }
+        self.has_buffered_speech_state = false;
         self.total_process_nanos = self
             .total_process_nanos
             .saturating_add(started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
@@ -1116,5 +1142,50 @@ mod tests {
         assert_eq!(bypassed.active_backend(), ActiveDenoiserBackend::None);
         assert!(!bypassed.spectral_suppressor_active());
         assert!(!bypassed.is_active());
+    }
+
+    #[test]
+    fn auto_backend_bypasses_rnnoise_on_quiet_mic_and_engages_on_noisy_regime() {
+        let cfg = NearFieldGateConfig::new(NearFieldSensitivity::Auto, 0.08, 512);
+        let missing = Path::new("/nonexistent/gtcrn_simple.onnx");
+        let mut pipeline = SpeechDenoiserPipeline::new(
+            DenoiserBackend::Auto,
+            Some(cfg),
+            true,
+            Some(missing),
+            2048,
+        );
+        assert!(pipeline.is_clean_mic_bypass_active());
+
+        // Quiet desktop mic: speech passes through bit-exact with 1:1 count.
+        let clean_speech: Vec<f32> = (0..1_097)
+            .map(|i| ((i as f32) * 440.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.25)
+            .collect();
+        let mut clean_out = Vec::new();
+        for chunk in clean_speech.chunks(512) {
+            pipeline.process_speech(chunk, &mut clean_out);
+        }
+        pipeline.flush(&mut clean_out);
+        assert_eq!(clean_out, clean_speech);
+
+        // Ambient noise escalates: pipeline engages RNNoise+L4 and stays engaged
+        // across mid-utterance regime changes until flush() drains buffers.
+        pipeline.set_gain_floor_for_regime(AmbientRegime::Noisy);
+        assert!(!pipeline.is_clean_mic_bypass_active());
+
+        let mut noisy_out = Vec::new();
+        pipeline.process_speech(&clean_speech[..512], &mut noisy_out);
+        pipeline.set_gain_floor_for_regime(AmbientRegime::Quiet);
+        // Must stay engaged until flush() so sample order & count remain 1:1.
+        assert!(!pipeline.is_clean_mic_bypass_active());
+        pipeline.process_speech(&clean_speech[512..], &mut noisy_out);
+        pipeline.flush(&mut noisy_out);
+        assert_eq!(noisy_out.len(), clean_speech.len());
+        assert!(noisy_out
+            .iter()
+            .all(|s| s.is_finite() && (-1.0..=1.0).contains(s)));
+
+        // After flush() drains state, Quiet regime restores clean-mic bypass.
+        assert!(pipeline.is_clean_mic_bypass_active());
     }
 }

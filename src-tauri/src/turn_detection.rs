@@ -43,6 +43,92 @@ pub(crate) fn should_insert_paragraph_break(chars_since_break: usize, turn_ended
         || chars_since_break >= SOFT_SEGMENT_HARD_CHARS
 }
 
+/// Multi-pause hysteresis for `smart-turn-v3.2`.
+///
+/// `smart-turn-v3.2` has a ~4.7–8.9% per-pause false-complete rate. Across
+/// multiple short Mandarin thinking pauses in the same sentence, compounding
+/// raw `decision.ended` triggers premature mid-sentence cuts. This tracker
+/// progressively raises the required probability across repeated micro-pauses
+/// in the same active segment and applies a continuation penalty when the
+/// trailing hypothesis ends on an unfinished clause marker.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TurnHysteresis {
+    pause_checks_in_segment: u32,
+}
+
+/// Trailing Chinese/English clause continuation markers that strongly suggest
+/// the speaker is pausing mid-thought rather than finishing a turn.
+const CONTINUATION_SUFFIXES: &[&str] = &[
+    "，", ",", "、", "：", ":", "的", "了", "和", "与", "或", "但是", "因为", "所以", "如果",
+    "然后", "就是", "而且", "或者", "以及", "并且", "不过", "虽然",
+];
+
+const CONTINUATION_LATIN_WORDS: &[&str] = &[
+    "and", "or", "but", "because", "so", "that", "which", "if", "when", "while",
+];
+
+fn ends_with_continuation_marker(hypothesis: &str) -> bool {
+    let trimmed = hypothesis.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if matches!(
+        trimmed.chars().last(),
+        Some('.' | '!' | '?' | '。' | '！' | '？')
+    ) {
+        return false;
+    }
+    if CONTINUATION_SUFFIXES.iter().any(|s| trimmed.ends_with(s)) {
+        return true;
+    }
+    trimmed
+        .split_whitespace()
+        .last()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphabetic())
+                .to_ascii_lowercase()
+        })
+        .is_some_and(|w| CONTINUATION_LATIN_WORDS.contains(&w.as_str()))
+}
+
+impl TurnHysteresis {
+    pub(crate) fn reset_segment(&mut self) {
+        self.pause_checks_in_segment = 0;
+    }
+
+    /// Evaluate a `smart-turn-v3.2` decision with multi-pause hysteresis and
+    /// trailing continuation-marker awareness.
+    pub(crate) fn accept(
+        &mut self,
+        decision: TurnDecision,
+        silence_ms: i64,
+        trailing_hypothesis: &str,
+    ) -> bool {
+        if !decision.ended {
+            return false;
+        }
+
+        let checks = self.pause_checks_in_segment;
+        self.pause_checks_in_segment = self.pause_checks_in_segment.saturating_add(1);
+
+        // A genuinely long silence (>= 900ms) bypasses multi-pause escalation.
+        let base_threshold = if silence_ms >= 900 {
+            0.55
+        } else {
+            0.60 + 0.08 * (checks.min(3) as f32)
+        };
+
+        let continuation_penalty = if ends_with_continuation_marker(trailing_hypothesis) {
+            0.15
+        } else {
+            0.0
+        };
+
+        let required_prob = (base_threshold + continuation_penalty).min(0.95);
+        decision.prob >= required_prob
+    }
+}
+
 #[derive(Default)]
 pub struct TurnDetector {
     // `TurnSession` is Send but not Sync.
@@ -164,5 +250,46 @@ mod tests {
         assert!(!should_insert_paragraph_break(500, false));
         assert!(!should_insert_paragraph_break(799, false));
         assert!(should_insert_paragraph_break(800, false));
+    }
+
+    #[test]
+    fn turn_hysteresis_escalates_threshold_across_repeated_micro_pauses() {
+        let mut h = TurnHysteresis::default();
+        let make = |ended: bool, prob: f32| TurnDecision {
+            ended,
+            prob,
+            elapsed: Duration::from_millis(35),
+        };
+
+        // Non-ending checks must not inflate the pause escalation counter.
+        assert!(!h.accept(make(false, 0.20), 250, "今天"));
+        assert!(!h.accept(make(false, 0.30), 250, "今天开会"));
+        assert!(!h.accept(make(false, 0.40), 250, "今天开会"));
+        // 1st ended check still uses base threshold 0.60.
+        assert!(!h.accept(make(true, 0.55), 350, "今天开会"));
+        // 2nd micro-pause (checks == 1 -> requires >= 0.68): 0.65 rejected!
+        assert!(!h.accept(make(true, 0.65), 350, "今天开会"));
+        // 3rd micro-pause (checks == 2 -> requires >= 0.76): 0.78 accepted!
+        assert!(h.accept(make(true, 0.78), 350, "今天开会。"));
+
+        // Reset restores 1st-pause threshold (0.60), and terminal punctuation
+        // prevents false continuation penalties on Latin words like "so.".
+        h.reset_segment();
+        assert!(h.accept(make(true, 0.62), 350, "I think so."));
+    }
+
+    #[test]
+    fn turn_hysteresis_penalizes_mid_clause_continuation_markers() {
+        let mut h = TurnHysteresis::default();
+        let d = TurnDecision {
+            ended: true,
+            prob: 0.70,
+            elapsed: Duration::from_millis(35),
+        };
+        // Trailing "因为" adds +0.15 -> requires 0.75, so 0.70 does not cut mid-sentence.
+        assert!(!h.accept(d, 350, "我觉得这个方案因为"));
+        h.reset_segment();
+        // Long silence (>= 900ms) with clean ending commits easily.
+        assert!(h.accept(d, 950, "我觉得这个方案可行。"));
     }
 }
