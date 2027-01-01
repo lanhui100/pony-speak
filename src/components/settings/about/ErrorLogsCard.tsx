@@ -14,7 +14,7 @@ import {
 } from "@/components/notices/formatDiagnostic";
 import { copyToClipboard } from "@/components/settings/history/clipboard";
 import { notify } from "@/stores/noticeStore";
-import { useUpdateStore } from "@/stores/updateStore";
+import { useAppVersion } from "@/hooks/useAppVersion";
 import { SettingsGroup } from "../../ui/SettingsGroup";
 import { SettingContainer } from "../../ui/SettingContainer";
 import { Button } from "../../ui/Button";
@@ -28,7 +28,7 @@ const getEntryKey = (entry: ErrorLogEntry): string =>
 
 export const ErrorLogsCard: React.FC = () => {
   const { t } = useTranslation();
-  const currentVersion = useUpdateStore((s) => s.currentVersion);
+  const currentVersion = useAppVersion();
   const [entries, setEntries] = useState<ErrorLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

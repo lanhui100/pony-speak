@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { FlaskConical, History, Minus, X } from "lucide-react";
 import PonySpeakWordmark from "./icons/PonySpeakWordmark";
-import { selectHasUpdate, useUpdateStore } from "../stores/updateStore";
 
 export type MainTab = "dictate" | "voice" | "polish" | "system" | "debug";
 
@@ -21,13 +20,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   debugEnabled,
 }) => {
   const { t } = useTranslation();
-  const hasUpdate = useUpdateStore(selectHasUpdate);
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const tabs: {
     id: MainTab;
     label: string;
-    badge?: boolean;
     icon?: boolean;
   }[] = [
     { id: "dictate", label: t("minimal.tabs.dictate") },
@@ -36,7 +33,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     {
       id: "system",
       label: t("minimal.tabs.system"),
-      badge: hasUpdate,
     },
     ...(debugEnabled
       ? [{ id: "debug" as const, label: t("sidebar.debug"), icon: true }]
@@ -112,12 +108,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               {tab.icon && <FlaskConical size={13} aria-hidden="true" />}
               <span>{tab.label}</span>
-              {tab.badge && (
-                <span
-                  aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full bg-logo-primary"
-                />
-              )}
               {isActive && (
                 <span
                   aria-hidden="true"

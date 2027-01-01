@@ -6,7 +6,7 @@ import { NoticeBadgeIcon } from "@/components/icons/NoticeBadgeIcon";
 import { noticeDisplay } from "@/lib/notices";
 import { copyToClipboard } from "@/components/settings/history/clipboard";
 import { type LocalNotice, notify, useNoticeStore } from "@/stores/noticeStore";
-import { useUpdateStore } from "@/stores/updateStore";
+import { useAppVersion } from "@/hooks/useAppVersion";
 import { formatNoticeDiagnostic } from "./formatDiagnostic";
 
 // Longer than a usual toast: a notice can carry a raw error worth reading.
@@ -30,7 +30,7 @@ const NoticeRow: React.FC<NoticeRowProps> = ({
   onDismiss,
 }) => {
   const { t } = useTranslation();
-  const currentVersion = useUpdateStore((s) => s.currentVersion);
+  const currentVersion = useAppVersion();
   const [copied, setCopied] = useState(false);
   const mountedRef = useRef(true);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -1,4 +1,5 @@
-import { GITHUB_OWNER, GITHUB_REPO } from "../../lib/update/updateCheck";
+export const GITHUB_OWNER = "lanhui100";
+export const GITHUB_REPO = "pony-speak";
 
 // Picks the NSIS installer URL out of Tauri's updater manifest (`latest.json`)
 // so portable installs can send the user straight to the file they need to

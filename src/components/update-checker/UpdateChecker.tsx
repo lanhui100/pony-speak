@@ -1,15 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { arch, platform } from "@tauri-apps/plugin-os";
 import { useSettings } from "../../hooks/useSettings";
+import { commands } from "../../bindings";
 import {
-  selectHasUpdate,
-  selectIsRelaunchFailed,
-  selectReleasePageUrl,
-  useUpdateStore,
-} from "../../stores/updateStore";
-import { PORTABLE_RELEASES_URL } from "./portableInstaller";
+  PORTABLE_RELEASES_URL,
+  resolvePortableInstallerUrl,
+} from "./portableInstaller";
 
 interface UpdateCheckerProps {
   className?: string;
@@ -17,7 +18,16 @@ interface UpdateCheckerProps {
 
 const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const { t } = useTranslation();
+  const [isChecking, setIsChecking] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState(0);
+  const [relaunchFailed, setRelaunchFailed] = useState(false);
   const [showUpToDate, setShowUpToDate] = useState(false);
+  const [showPortableDialog, setShowPortableDialog] = useState(false);
+  const [portableInstallerUrl, setPortableInstallerUrl] = useState<string>(
+    PORTABLE_RELEASES_URL,
+  );
 
   const { settings, isLoading, updateChecksLocked } = useSettings();
   const settingsLoaded =
@@ -25,76 +35,124 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const updateChecksEnabled =
     (settings?.update_checks_enabled ?? false) && updateChecksLocked === false;
 
-  const status = useUpdateStore((s) => s.status);
-  const signedStatus = useUpdateStore((s) => s.signedStatus);
-  const signedCandidate = useUpdateStore((s) => s.signedCandidate);
-  const downloadProgress = useUpdateStore((s) => s.downloadProgress);
-  const showPortableDialog = useUpdateStore((s) => s.showPortableDialog);
-  const portableInstallerUrl = useUpdateStore((s) => s.portableInstallerUrl);
-  const initialize = useUpdateStore((s) => s.initialize);
-  const checkForUpdates = useUpdateStore((s) => s.checkForUpdates);
-  const installSignedUpdate = useUpdateStore((s) => s.installSignedUpdate);
-  const retryRelaunch = useUpdateStore((s) => s.retryRelaunch);
-  const setShowPortableDialog = useUpdateStore((s) => s.setShowPortableDialog);
-  const resetForDisabled = useUpdateStore((s) => s.resetForDisabled);
-
-  const hasUpdate = useUpdateStore(selectHasUpdate);
-  const isRelaunchFailed = useUpdateStore(selectIsRelaunchFailed);
-  const releasePageUrl = useUpdateStore(selectReleasePageUrl);
-
-  const upToDateTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
   const mountedRef = useRef(true);
   const enabledRef = useRef(updateChecksEnabled);
   enabledRef.current = updateChecksEnabled;
+  const isCheckingRef = useRef(false);
+  const isInstallingRef = useRef(false);
+  const requestEpochRef = useRef(0);
+  const activeUpdateRef = useRef<Update | null>(null);
+  const upToDateTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
+
+  const replaceActiveUpdate = useCallback((next: Update | null) => {
+    const prev = activeUpdateRef.current;
+    activeUpdateRef.current = next;
+    if (prev && prev !== next) {
+      void prev.close().catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      requestEpochRef.current += 1;
+      replaceActiveUpdate(null);
       if (upToDateTimeoutRef.current) {
         clearTimeout(upToDateTimeoutRef.current);
       }
     };
-  }, []);
+  }, [replaceActiveUpdate]);
 
-  const handleManualUpdateCheck = useCallback(async () => {
-    if (!enabledRef.current) return;
-    await checkForUpdates(true);
-    if (!mountedRef.current || !enabledRef.current) return;
-    const current = useUpdateStore.getState();
-    const stillHasUpdate = selectHasUpdate(current);
-    if (!stillHasUpdate && current.status === "up-to-date") {
-      setShowUpToDate(true);
-      if (upToDateTimeoutRef.current) {
-        clearTimeout(upToDateTimeoutRef.current);
+  const checkForUpdates = useCallback(
+    async (manual: boolean) => {
+      if (
+        !enabledRef.current ||
+        isCheckingRef.current ||
+        isInstallingRef.current
+      ) {
+        return;
       }
-      upToDateTimeoutRef.current = setTimeout(() => {
-        if (mountedRef.current) {
-          setShowUpToDate(false);
+
+      const epoch = requestEpochRef.current;
+      isCheckingRef.current = true;
+      setIsChecking(true);
+
+      try {
+        const update = await check();
+        if (!mountedRef.current || epoch !== requestEpochRef.current) {
+          if (update) {
+            void update.close().catch(() => {});
+          }
+          return;
         }
-      }, 3000);
-    }
-  }, [checkForUpdates]);
+
+        if (update) {
+          replaceActiveUpdate(update);
+          setUpdateAvailable(true);
+          setShowUpToDate(false);
+          try {
+            setPortableInstallerUrl(
+              resolvePortableInstallerUrl(update.rawJson, platform(), arch()),
+            );
+          } catch {
+            setPortableInstallerUrl(PORTABLE_RELEASES_URL);
+          }
+        } else {
+          replaceActiveUpdate(null);
+          setUpdateAvailable(false);
+          if (manual) {
+            setShowUpToDate(true);
+            if (upToDateTimeoutRef.current) {
+              clearTimeout(upToDateTimeoutRef.current);
+            }
+            upToDateTimeoutRef.current = setTimeout(() => {
+              if (mountedRef.current) {
+                setShowUpToDate(false);
+              }
+            }, 3000);
+          }
+        }
+      } catch (error) {
+        if (mountedRef.current && epoch === requestEpochRef.current) {
+          console.warn("[pony-speak][update] update check failed", error);
+        }
+      } finally {
+        isCheckingRef.current = false;
+        if (mountedRef.current && epoch === requestEpochRef.current) {
+          setIsChecking(false);
+        }
+      }
+    },
+    [replaceActiveUpdate],
+  );
 
   useEffect(() => {
     if (!settingsLoaded) return;
 
     if (!updateChecksEnabled) {
+      requestEpochRef.current += 1;
+      replaceActiveUpdate(null);
       if (upToDateTimeoutRef.current) {
         clearTimeout(upToDateTimeoutRef.current);
       }
+      setIsChecking(false);
+      setIsInstalling(false);
+      setUpdateAvailable(false);
+      setDownloadProgress(0);
+      setRelaunchFailed(false);
       setShowUpToDate(false);
-      resetForDisabled();
+      setShowPortableDialog(false);
       return;
     }
 
-    void initialize(true);
+    void checkForUpdates(false);
 
     let disposed = false;
     let unlistenFn: (() => void) | null = null;
 
     listen("check-for-updates", () => {
-      void handleManualUpdateCheck();
+      void checkForUpdates(true);
     })
       .then((fn) => {
         if (disposed) {
@@ -117,22 +175,122 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   }, [
     settingsLoaded,
     updateChecksEnabled,
-    initialize,
-    resetForDisabled,
-    handleManualUpdateCheck,
+    checkForUpdates,
+    replaceActiveUpdate,
   ]);
 
-  const isChecking = status === "checking" || signedStatus === "checking";
-  const isInstalling =
-    signedStatus === "downloading" || signedStatus === "installing";
-  const isSignedReady =
-    signedStatus === "available" && signedCandidate !== null;
+  const retryRelaunch = useCallback(async () => {
+    try {
+      await relaunch();
+      if (mountedRef.current) {
+        setRelaunchFailed(false);
+      }
+    } catch (error) {
+      console.warn("[pony-speak][update] retry relaunch failed", error);
+      if (mountedRef.current) {
+        setRelaunchFailed(true);
+      }
+    }
+  }, []);
+
+  const installUpdate = useCallback(async () => {
+    if (
+      !enabledRef.current ||
+      isCheckingRef.current ||
+      isInstallingRef.current
+    ) {
+      return;
+    }
+
+    const epoch = requestEpochRef.current;
+    isInstallingRef.current = true;
+    setIsInstalling(true);
+    setDownloadProgress(0);
+    setRelaunchFailed(false);
+
+    try {
+      const portable = await commands.isPortable();
+      if (!mountedRef.current || epoch !== requestEpochRef.current) return;
+      if (portable) {
+        setShowPortableDialog(true);
+        return;
+      }
+
+      const update = activeUpdateRef.current ?? (await check());
+      if (!mountedRef.current || epoch !== requestEpochRef.current) {
+        if (update && update !== activeUpdateRef.current) {
+          void update.close().catch(() => {});
+        }
+        return;
+      }
+
+      if (!update) {
+        replaceActiveUpdate(null);
+        setUpdateAvailable(false);
+        return;
+      }
+      replaceActiveUpdate(update);
+
+      let downloadedBytes = 0;
+      let contentLength = 0;
+
+      await update.downloadAndInstall((event) => {
+        if (!mountedRef.current || epoch !== requestEpochRef.current) return;
+        switch (event.event) {
+          case "Started":
+            downloadedBytes = 0;
+            contentLength = event.data.contentLength ?? 0;
+            setDownloadProgress(0);
+            break;
+          case "Progress": {
+            downloadedBytes += event.data.chunkLength;
+            const pct =
+              contentLength > 0
+                ? Math.min(
+                    100,
+                    Math.round((downloadedBytes / contentLength) * 100),
+                  )
+                : 0;
+            setDownloadProgress(pct);
+            break;
+          }
+          case "Finished":
+            setDownloadProgress(100);
+            break;
+        }
+      });
+
+      if (!mountedRef.current || epoch !== requestEpochRef.current) return;
+      setDownloadProgress(100);
+
+      try {
+        await relaunch();
+      } catch (error) {
+        console.warn("[pony-speak][update] relaunch failed", error);
+        if (mountedRef.current && epoch === requestEpochRef.current) {
+          setRelaunchFailed(true);
+        }
+      }
+    } catch (error) {
+      console.error("[pony-speak][update] failed to install update", error);
+      replaceActiveUpdate(null);
+      if (mountedRef.current && epoch === requestEpochRef.current) {
+        setUpdateAvailable(false);
+        setDownloadProgress(0);
+      }
+    } finally {
+      isInstallingRef.current = false;
+      if (mountedRef.current && epoch === requestEpochRef.current) {
+        setIsInstalling(false);
+      }
+    }
+  }, [replaceActiveUpdate]);
 
   const getUpdateStatusText = () => {
     if (!updateChecksEnabled) {
       return t("footer.updateCheckingDisabled");
     }
-    if (isRelaunchFailed) {
+    if (relaunchFailed) {
       return t("settings.about.update.restartNow");
     }
     if (isInstalling) {
@@ -141,28 +299,22 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
           progress: downloadProgress.toString().padStart(3),
         });
       }
-      if (downloadProgress === 100 || signedStatus === "installing") {
-        return t("footer.installing");
-      }
-      return t("settings.about.update.updating");
+      return downloadProgress === 100
+        ? t("footer.installing")
+        : t("footer.preparing");
     }
     if (isChecking) return t("footer.checkingUpdates");
     if (showUpToDate) return t("footer.upToDate");
-    if (hasUpdate) return t("footer.updateAvailableShort");
+    if (updateAvailable) return t("footer.updateAvailableShort");
     return t("footer.checkForUpdates");
   };
 
   const getUpdateStatusAction = () => {
     if (!updateChecksEnabled) return undefined;
-    if (isRelaunchFailed) return () => void retryRelaunch();
-    if (isSignedReady && !isInstalling) {
-      return () => void installSignedUpdate();
-    }
-    if (hasUpdate && !isInstalling && releasePageUrl) {
-      return () => void openUrl(releasePageUrl);
-    }
-    if (!isChecking && !isInstalling && !hasUpdate) {
-      return () => void handleManualUpdateCheck();
+    if (relaunchFailed) return () => void retryRelaunch();
+    if (updateAvailable && !isInstalling) return () => void installUpdate();
+    if (!isChecking && !isInstalling && !updateAvailable) {
+      return () => void checkForUpdates(true);
     }
     return undefined;
   };
@@ -170,7 +322,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
   const isUpdateDisabled = !updateChecksEnabled || isChecking || isInstalling;
   const isUpdateClickable =
     !isUpdateDisabled &&
-    (isRelaunchFailed || hasUpdate || (!isChecking && !showUpToDate));
+    (relaunchFailed || updateAvailable || (!isChecking && !showUpToDate));
 
   const hasDirectInstaller = portableInstallerUrl !== PORTABLE_RELEASES_URL;
 
@@ -215,7 +367,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
             onClick={getUpdateStatusAction()}
             disabled={isUpdateDisabled}
             className={`transition-colors disabled:opacity-50 tabular-nums cursor-pointer ${
-              hasUpdate || isRelaunchFailed
+              updateAvailable || relaunchFailed
                 ? "text-logo-primary hover:text-logo-primary font-medium"
                 : "text-ink-2 hover:text-text"
             }`}
