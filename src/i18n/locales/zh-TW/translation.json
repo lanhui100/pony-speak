@@ -1009,25 +1009,6 @@
           "description": "針對 OpenAI Whisper 自動語音辨識模型的高效能推理引擎",
           "details": "Pony Speak 使用 ggml 進行快速的本機語音轉文字處理。感謝 Georgi Gerganov 和貢獻者們的傑出工作"
         }
-      },
-      "update": {
-        "title": "軟體更新",
-        "lastChecked": "上次檢查：{{date}}",
-        "newVersionBadge": "發現新版本 v{{version}}",
-        "viewReleaseNotes": "更新日誌",
-        "checkNow": "檢查更新",
-        "checking": "檢查中…",
-        "installNow": "立即升級",
-        "updating": "正在升級…",
-        "restartNow": "立即重啟",
-        "errors": {
-          "rateLimited": "檢查過於頻繁遭 GitHub 限流，請稍後再試。",
-          "timeout": "檢查逾時，請檢查網路後重試。",
-          "malformed": "更新服務回傳了無法辨識的內容。",
-          "network": "網路異常，暫時無法檢查更新。",
-          "signedFailed": "簽章更新檢查或安裝失敗，請稍後重試。",
-          "relaunchFailed": "更新已安裝，但自動重啟失敗，請手動重啟應用程式。"
-        }
       }
     },
     "voiceprint": {
@@ -1122,6 +1103,7 @@
     "downloading": "下載中... {{progress}}%",
     "installing": "安裝中...",
     "preparing": "準備中...",
+    "restartNow": "立即重啟",
     "checkForUpdates": "檢查更新",
     "portableUpdateTitle": "需要手動更新",
     "portableUpdateMessage": "可攜式安裝無法自動更新。請透過下方按鈕下載適用於你的系統的安裝程式，執行後安裝到相同資料夾，你的 Data/ 資料夾（設定、模型、錄音）會保留在原處。",

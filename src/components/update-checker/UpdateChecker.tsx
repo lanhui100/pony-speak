@@ -118,9 +118,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
           console.warn("[pony-speak][update] update check failed", error);
         }
       } finally {
-        isCheckingRef.current = false;
-        if (mountedRef.current && epoch === requestEpochRef.current) {
-          setIsChecking(false);
+        if (epoch === requestEpochRef.current) {
+          isCheckingRef.current = false;
+          if (mountedRef.current) {
+            setIsChecking(false);
+          }
         }
       }
     },
@@ -132,6 +134,8 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
 
     if (!updateChecksEnabled) {
       requestEpochRef.current += 1;
+      isCheckingRef.current = false;
+      isInstallingRef.current = false;
       replaceActiveUpdate(null);
       if (upToDateTimeoutRef.current) {
         clearTimeout(upToDateTimeoutRef.current);
@@ -279,9 +283,11 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
         setDownloadProgress(0);
       }
     } finally {
-      isInstallingRef.current = false;
-      if (mountedRef.current && epoch === requestEpochRef.current) {
-        setIsInstalling(false);
+      if (epoch === requestEpochRef.current) {
+        isInstallingRef.current = false;
+        if (mountedRef.current) {
+          setIsInstalling(false);
+        }
       }
     }
   }, [replaceActiveUpdate]);
@@ -291,7 +297,7 @@ const UpdateChecker: React.FC<UpdateCheckerProps> = ({ className = "" }) => {
       return t("footer.updateCheckingDisabled");
     }
     if (relaunchFailed) {
-      return t("settings.about.update.restartNow");
+      return t("footer.restartNow");
     }
     if (isInstalling) {
       if (downloadProgress > 0 && downloadProgress < 100) {
