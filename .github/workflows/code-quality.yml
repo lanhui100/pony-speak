@@ -65,6 +65,9 @@ jobs:
       - name: Run CI scope self-tests
         run: bun run test:ci-scope
 
+      - name: Run PR review self-tests
+        run: bun run test:pr-review
+
       - name: Run ESLint
         run: bun run lint
 
