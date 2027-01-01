@@ -820,6 +820,15 @@ fn evaluate_polish_length_guard(
     output: &str,
     has_selected_text: bool,
 ) -> Result<(), &'static str> {
+    evaluate_polish_length_guard_with_asr_flag(draft, output, has_selected_text, false)
+}
+
+fn evaluate_polish_length_guard_with_asr_flag(
+    draft: &str,
+    output: &str,
+    has_selected_text: bool,
+    asr_looks_corrupted: bool,
+) -> Result<(), &'static str> {
     let output_trimmed = output.trim();
     if output_trimmed.is_empty() {
         return Err("empty_output");
@@ -832,15 +841,108 @@ fn evaluate_polish_length_guard(
         return Ok(());
     }
     let output_chars = output_trimmed.chars().count();
-    // Reject >70% shrinkage (likely severe truncation) or >2x expansion (likely hallucination),
-    // while allowing legitimate filler/self-correction cleanup (~35-50% retention).
-    if output_chars * 100 < draft_chars * 30 {
+    // Reject >70% shrinkage (>80% when Decision 2 flags severely corrupted ASR
+    // that legitimately needs heavier deduplication/repair) or >2x expansion.
+    let min_retention_pct = if asr_looks_corrupted { 20 } else { 30 };
+    if output_chars * 100 < draft_chars * min_retention_pct {
         return Err("length_too_short");
     }
     if output_chars > draft_chars * 2 {
         return Err("length_too_long");
     }
     Ok(())
+}
+
+/// Resolved post-processing directives derived from Decision 2 pre-polish
+/// routing with safe fallback to static app-category heuristics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AppliedDecisionRouting {
+    scene_hint: Option<String>,
+    intent_profile: pony_speak_core::context::intent_profile::PolishIntentProfile,
+    skip_screenshot: bool,
+    scene_applied: bool,
+    asr_looks_corrupted: bool,
+}
+
+fn apply_decision_routing(
+    routing: Option<&crate::decision_client::DecisionRoutingResult>,
+    static_scene_hint: Option<&'static str>,
+    base_intent_profile: pony_speak_core::context::intent_profile::PolishIntentProfile,
+    has_selected_text: bool,
+    visual_policy: crate::settings::VisualContextPolicy,
+    has_screenshot: bool,
+) -> AppliedDecisionRouting {
+    use pony_speak_core::context::intent_profile::PolishIntentProfile;
+
+    let Some(verdict) = routing else {
+        return AppliedDecisionRouting {
+            scene_hint: static_scene_hint.map(str::to_string),
+            intent_profile: base_intent_profile,
+            skip_screenshot: false,
+            scene_applied: false,
+            asr_looks_corrupted: false,
+        };
+    };
+
+    let semantic_scene_hint =
+        if verdict.scene_confidence >= crate::decision_client::DECISION_SCENE_MIN_CONFIDENCE {
+            verdict
+                .scene
+                .as_deref()
+                .and_then(crate::active_app::style_hint_for_decision_scene)
+        } else {
+            None
+        };
+    let scene_applied = semantic_scene_hint.is_some();
+
+    let mut intent_profile = if has_selected_text
+        && verdict.intent == "edit_selection"
+        && verdict.confidence >= crate::decision_client::DECISION_SCENE_MIN_CONFIDENCE
+    {
+        PolishIntentProfile::EditSelection
+    } else if scene_applied
+        && !matches!(
+            base_intent_profile,
+            PolishIntentProfile::EditSelection | PolishIntentProfile::PassthroughLight
+        )
+    {
+        match verdict.scene.as_deref() {
+            Some("coding") => PolishIntentProfile::SoftwareEngineering,
+            Some("chat") => PolishIntentProfile::DictationChat,
+            Some("writing") => PolishIntentProfile::DictationFormal,
+            Some("ai_prompt") => PolishIntentProfile::AiPrompt,
+            _ => base_intent_profile,
+        }
+    } else {
+        base_intent_profile
+    };
+    if !has_selected_text && intent_profile == PolishIntentProfile::EditSelection {
+        intent_profile = PolishIntentProfile::Default;
+    }
+
+    let base_hint = semantic_scene_hint.or(static_scene_hint);
+    let scene_hint = if verdict.asr_looks_corrupted {
+        const CORRUPTED_ASR_HINT: &str =
+            "原始语音转写疑似存在较严重同音字或识别错乱，请结合上下文重点修复，同时严禁编造未提及的事实。";
+        Some(match base_hint {
+            Some(hint) => format!("{hint} {CORRUPTED_ASR_HINT}"),
+            None => CORRUPTED_ASR_HINT.to_string(),
+        })
+    } else {
+        base_hint.map(str::to_string)
+    };
+
+    let skip_screenshot = visual_policy == crate::settings::VisualContextPolicy::Auto
+        && has_screenshot
+        && !verdict.needs_visual_context;
+
+    AppliedDecisionRouting {
+        scene_hint,
+        intent_profile,
+        skip_screenshot,
+        scene_applied,
+        asr_looks_corrupted: verdict.asr_looks_corrupted,
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1531,6 +1633,59 @@ async fn post_process_transcription_with_telemetry(
         return PostProcessOutcome::Done(transcription.trim().to_string());
     }
 
+    let context_features_enabled = settings.context_editor_enabled
+        || settings.context_session_memory_enabled
+        || effective_ocr_enabled
+        || effective_multimodal_enabled;
+
+    // Pre-polish Decision 2 routing (pure text only; never sends screenshots).
+    let static_app_category = effective_window
+        .map(|w| w.polish_category())
+        .unwrap_or(crate::active_app::ActiveAppCategory::Other);
+    let routing_selected_text = if context_features_enabled {
+        editor_ctx
+            .and_then(|e| e.selected_text.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let decision_routing = if !is_apple_intelligence && settings.decision_enabled {
+        if let Some(client) = crate::decision_client::DecisionClient::from_settings(settings) {
+            if client.should_attempt_ptt_routing() {
+                client
+                    .route_utterance(
+                        transcription,
+                        effective_app_name,
+                        Some(static_app_category.as_str()),
+                        routing_selected_text,
+                    )
+                    .await
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let applied_routing = apply_decision_routing(
+        decision_routing.as_ref(),
+        scene_hint,
+        intent_profile,
+        has_selected_text,
+        settings.visual_context_mode,
+        screenshot_jpeg_b64.is_some(),
+    );
+    let intent_profile = applied_routing.intent_profile;
+    let scene_hint = applied_routing.scene_hint.as_deref();
+    if applied_routing.skip_screenshot {
+        debug!("Decision 2 routing skipped L3 screenshot (needs_visual=false)");
+        screenshot_jpeg_b64 = None;
+    }
+
     // Preserve user-overridden custom prompts 100%; upgrade only the default prompt
     // to the cache-friendly two-layer intent-profile system prompt.
     let effective_prompt = if selected_prompt_id == crate::settings::DEFAULT_ZH_POLISH_PROMPT_ID {
@@ -1559,12 +1714,12 @@ async fn post_process_transcription_with_telemetry(
         ..Default::default()
     };
 
-    let context_features_enabled = settings.context_editor_enabled
-        || settings.context_session_memory_enabled
-        || effective_ocr_enabled
-        || effective_multimodal_enabled;
     let use_structured_xml = has_rich_context
-        || (context_features_enabled && (effective_app_name.is_some() || scene_hint.is_some()));
+        || (context_features_enabled
+            && (effective_app_name.is_some()
+                || scene_hint.is_some()
+                || applied_routing.scene_applied
+                || applied_routing.asr_looks_corrupted));
 
     let context_rules = crate::context::budget::build_context_handling_system_rules_with_vision(
         settings.context_editor_enabled,
@@ -1648,6 +1803,9 @@ async fn post_process_transcription_with_telemetry(
         t.context.session_utterances = recent_utterances.len();
         t.context.session_terms_count = base_session_terms.len();
         t.context.estimated_tokens = assembled_estimated_tokens;
+        t.context.intent_profile = intent_profile.as_str();
+        t.context.decision_scene_applied = applied_routing.scene_applied;
+        t.context.decision_visual_skipped = applied_routing.skip_screenshot;
     }
 
     // Keep system_prompt byte-identical across cloud turns whenever context features
@@ -1755,10 +1913,11 @@ async fn post_process_transcription_with_telemetry(
                             json.get(TRANSCRIPTION_FIELD).and_then(|t| t.as_str())
                         {
                             let result = strip_invisible_chars(transcription_value);
-                            if let Err(reason) = evaluate_polish_length_guard(
+                            if let Err(reason) = evaluate_polish_length_guard_with_asr_flag(
                                 transcription,
                                 &result,
                                 has_selected_text,
+                                applied_routing.asr_looks_corrupted,
                             ) {
                                 let metrics = crate::observability::compute_polish_outcome_metrics(
                                     transcription,
@@ -1885,9 +2044,12 @@ async fn post_process_transcription_with_telemetry(
                 return PostProcessOutcome::Failed;
             }
             let content = strip_invisible_chars(strip_think_block(&content));
-            if let Err(reason) =
-                evaluate_polish_length_guard(transcription, &content, has_selected_text)
-            {
+            if let Err(reason) = evaluate_polish_length_guard_with_asr_flag(
+                transcription,
+                &content,
+                has_selected_text,
+                applied_routing.asr_looks_corrupted,
+            ) {
                 let metrics = crate::observability::compute_polish_outcome_metrics(
                     transcription,
                     &content,
@@ -4356,5 +4518,163 @@ Target:
             &empty,
         );
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn apply_decision_routing_overrides_scene_and_skips_visual_in_auto_mode() {
+        use super::{apply_decision_routing, evaluate_polish_length_guard_with_asr_flag};
+        use crate::decision_client::DecisionRoutingResult;
+        use crate::settings::VisualContextPolicy;
+        use pony_speak_core::context::intent_profile::PolishIntentProfile;
+
+        let verdict = DecisionRoutingResult {
+            scene: Some("ai_prompt".to_string()),
+            scene_confidence: 0.85,
+            intent: "dictation".to_string(),
+            needs_visual_context: false,
+            asr_looks_corrupted: false,
+            confidence: 0.9,
+        };
+        let applied = apply_decision_routing(
+            Some(&verdict),
+            Some("static hint"),
+            PolishIntentProfile::SoftwareEngineering,
+            false,
+            VisualContextPolicy::Auto,
+            true,
+        );
+        assert!(applied.scene_applied);
+        assert_eq!(applied.intent_profile, PolishIntentProfile::AiPrompt);
+        assert!(applied.skip_screenshot);
+        assert!(applied
+            .scene_hint
+            .as_deref()
+            .unwrap()
+            .contains("向 AI 提问或下达指令"));
+
+        // VisualContextPolicy::Always must never skip screenshot.
+        let always = apply_decision_routing(
+            Some(&verdict),
+            Some("static hint"),
+            PolishIntentProfile::SoftwareEngineering,
+            false,
+            VisualContextPolicy::Always,
+            true,
+        );
+        assert!(!always.skip_screenshot);
+
+        // Low scene_confidence falls back cleanly to static hint and base profile.
+        let low_conf = DecisionRoutingResult {
+            scene: Some("chat".to_string()),
+            scene_confidence: 0.42,
+            intent: "dictation".to_string(),
+            needs_visual_context: true,
+            asr_looks_corrupted: true,
+            confidence: 0.5,
+        };
+        let fallback = apply_decision_routing(
+            Some(&low_conf),
+            Some("static hint"),
+            PolishIntentProfile::SoftwareEngineering,
+            false,
+            VisualContextPolicy::Auto,
+            true,
+        );
+        assert!(!fallback.scene_applied);
+        assert_eq!(
+            fallback.intent_profile,
+            PolishIntentProfile::SoftwareEngineering
+        );
+        assert!(!fallback.skip_screenshot);
+        assert!(fallback.asr_looks_corrupted);
+        assert!(fallback
+            .scene_hint
+            .as_deref()
+            .unwrap()
+            .contains("static hint"));
+        assert!(fallback
+            .scene_hint
+            .as_deref()
+            .unwrap()
+            .contains("同音字或识别错乱"));
+
+        // Corrupted ASR relaxes length guard floor from 30% to 20%.
+        let draft = "这是一个非常长的乱码重复测试文本内容啊"; // 18 chars
+        let short_repaired = "这是修复文本"; // 6 chars -> 33%? let's use 4 chars -> 22.2%
+        let repaired_4 = "修复完成"; // 4 chars (22.2%)
+        assert!(evaluate_polish_length_guard_with_asr_flag(draft, repaired_4, false, false).is_err());
+        assert!(evaluate_polish_length_guard_with_asr_flag(draft, repaired_4, false, true).is_ok());
+        assert!(
+            evaluate_polish_length_guard_with_asr_flag(draft, short_repaired, false, false).is_ok()
+        );
+
+        // edit_selection intent upgrades profile when selected_text is present and confidence >= 0.6.
+        let edit_verdict = DecisionRoutingResult {
+            scene: Some("writing".to_string()),
+            scene_confidence: 0.9,
+            intent: "edit_selection".to_string(),
+            needs_visual_context: false,
+            asr_looks_corrupted: false,
+            confidence: 0.95,
+        };
+        let edit_applied = apply_decision_routing(
+            Some(&edit_verdict),
+            None,
+            PolishIntentProfile::DictationFormal,
+            true,
+            VisualContextPolicy::Auto,
+            false,
+        );
+        assert_eq!(
+            edit_applied.intent_profile,
+            PolishIntentProfile::EditSelection
+        );
+
+        // High-confidence "general" scene must NOT downgrade static SoftwareEngineering profile or hint.
+        let general_verdict = DecisionRoutingResult {
+            scene: Some("general".to_string()),
+            scene_confidence: 0.95,
+            intent: "dictation".to_string(),
+            needs_visual_context: true,
+            asr_looks_corrupted: false,
+            confidence: 0.95,
+        };
+        let general_applied = apply_decision_routing(
+            Some(&general_verdict),
+            Some("static ide hint"),
+            PolishIntentProfile::SoftwareEngineering,
+            false,
+            VisualContextPolicy::Auto,
+            true,
+        );
+        assert!(!general_applied.scene_applied);
+        assert_eq!(
+            general_applied.intent_profile,
+            PolishIntentProfile::SoftwareEngineering
+        );
+        assert_eq!(general_applied.scene_hint.as_deref(), Some("static ide hint"));
+
+        // Low-confidence edit_selection must NOT override base profile even when text is selected.
+        let low_edit = DecisionRoutingResult {
+            scene: None,
+            scene_confidence: 0.0,
+            intent: "edit_selection".to_string(),
+            needs_visual_context: true,
+            asr_looks_corrupted: false,
+            confidence: 0.4,
+        };
+        let low_edit_applied = apply_decision_routing(
+            Some(&low_edit),
+            Some("static hint"),
+            PolishIntentProfile::SoftwareEngineering,
+            true,
+            VisualContextPolicy::Auto,
+            false,
+        );
+        assert!(!low_edit_applied.scene_applied);
+        assert_eq!(
+            low_edit_applied.intent_profile,
+            PolishIntentProfile::SoftwareEngineering
+        );
     }
 }

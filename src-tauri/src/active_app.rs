@@ -287,6 +287,29 @@ pub fn style_hint_for_category(category: ActiveAppCategory) -> Option<&'static s
     }
 }
 
+/// Map a semantic Decision 2 `scene` classification to a concise, non-expansive
+/// polish style hint injected into `<app_context>` (user message prefix, preserving
+/// static `system_prompt` KV-cache). Returns `None` for `"general"` or unknown
+/// scenes so static app-category hints and intent profiles are preserved rather
+/// than downgraded.
+pub fn style_hint_for_decision_scene(scene: &str) -> Option<&'static str> {
+    match scene.trim().to_ascii_lowercase().as_str() {
+        "coding" => Some(
+            "当前为编程/技术场景：精准保留英文技术术语、API/变量名、命令与符号原样，表达简洁准确，不擅自增删技术细节。",
+        ),
+        "chat" => Some(
+            "当前为即时聊天场景：保持简短、自然、偏口语化，不必过度书面或正式，无需添加客套话。",
+        ),
+        "writing" => Some(
+            "当前为文档/邮件写作场景：语气得体、书面清晰，注意合理分段与条理，不改变原意或扩写未提及内容。",
+        ),
+        "ai_prompt" => Some(
+            "当前为向 AI 提问或下达指令场景：完整保留用户的需求意图、约束条件与关键术语，表达清晰有条理，不擅自替用户改写或发散需求。",
+        ),
+        _ => None,
+    }
+}
+
 /// Map a foreground application name to a concise style hint for LLM
 /// post-processing.
 pub fn infer_app_style_hint(app_name: &str) -> Option<&'static str> {
@@ -1168,5 +1191,24 @@ mod tests {
             generic_ctx.window_title.as_deref()
         )
         .is_none());
+    }
+
+    #[test]
+    fn style_hint_for_decision_scene_maps_four_specific_scenes_and_preserves_general_fallback() {
+        use super::style_hint_for_decision_scene;
+        assert!(style_hint_for_decision_scene("coding")
+            .unwrap()
+            .contains("编程"));
+        assert!(style_hint_for_decision_scene("CHAT")
+            .unwrap()
+            .contains("聊天"));
+        assert!(style_hint_for_decision_scene("writing")
+            .unwrap()
+            .contains("写作"));
+        assert!(style_hint_for_decision_scene("ai_prompt")
+            .unwrap()
+            .contains("AI"));
+        assert!(style_hint_for_decision_scene("general").is_none());
+        assert!(style_hint_for_decision_scene("unknown").is_none());
     }
 }

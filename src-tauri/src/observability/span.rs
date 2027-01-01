@@ -31,6 +31,21 @@ pub const ATTR_DECISION_TOTAL_MS: &str = "decision.total_ms";
 pub const ATTR_DECISION_HTTP_STATUS: &str = "decision.http_status";
 pub const ATTR_DECISION_OUTCOME: &str = "decision.outcome";
 pub const ATTR_DECISION_VIA_PROXY_CLIENT: &str = "decision.via_proxy_client";
+pub const ATTR_DECISION_ROUTE_SCENE: &str = "decision.route.scene";
+pub const ATTR_DECISION_ROUTE_SCENE_CONFIDENCE: &str = "decision.route.scene_confidence";
+pub const ATTR_DECISION_ROUTE_INTENT: &str = "decision.route.intent";
+pub const ATTR_DECISION_ROUTE_NEEDS_VISUAL: &str = "decision.route.needs_visual";
+pub const ATTR_DECISION_ROUTE_ASR_CORRUPTED: &str = "decision.route.asr_looks_corrupted";
+pub const ATTR_DECISION_ROUTE_CONFIDENCE: &str = "decision.route.confidence";
+pub const ATTR_DECISION_GUARDRAIL_OVER_CORRECTED: &str = "decision.guardrail.is_over_corrected";
+pub const ATTR_DECISION_GUARDRAIL_ASSISTANT_LEAK: &str = "decision.guardrail.is_assistant_leak";
+pub const ATTR_DECISION_GUARDRAIL_FLAGGED: &str = "decision.guardrail.flagged";
+pub const ATTR_LLM_INTENT_PROFILE: &str = "pony.llm.intent_profile";
+pub const ATTR_LLM_DECISION_SCENE_APPLIED: &str = "pony.llm.decision_scene_applied";
+/// True when Decision 2 routing suppressed an L3 screenshot under `Auto` mode;
+/// `pony.llm.has_screenshot` is evaluated *after* suppression to reflect the
+/// actual payload sent to the polish LLM.
+pub const ATTR_LLM_DECISION_VISUAL_SKIPPED: &str = "pony.llm.decision_visual_skipped";
 pub const SPAN_PASTE_COMMIT: &str = "paste.commit";
 
 pub const ATTR_LANGFUSE_TRACE_NAME: &str = "langfuse.trace.name";
@@ -214,6 +229,9 @@ pub struct ContextMetrics {
     pub session_terms_count: usize,
     pub estimated_tokens: usize,
     pub wait_timed_out: bool,
+    pub intent_profile: &'static str,
+    pub decision_scene_applied: bool,
+    pub decision_visual_skipped: bool,
 }
 
 impl Default for ContextMetrics {
@@ -233,6 +251,9 @@ impl Default for ContextMetrics {
             session_terms_count: 0,
             estimated_tokens: 0,
             wait_timed_out: false,
+            intent_profile: "default",
+            decision_scene_applied: false,
+            decision_visual_skipped: false,
         }
     }
 }
@@ -961,6 +982,18 @@ impl LlmChatSpan {
             ATTR_CONTEXT_WAIT_TIMED_OUT,
             ctx.wait_timed_out,
         ));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_INTENT_PROFILE,
+            ctx.intent_profile,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_DECISION_SCENE_APPLIED,
+            ctx.decision_scene_applied,
+        ));
+        span.set_attribute(KeyValue::new(
+            ATTR_LLM_DECISION_VISUAL_SKIPPED,
+            ctx.decision_visual_skipped,
+        ));
     }
 
     pub fn record_usage(&mut self, usage: &LlmUsage) {
@@ -1125,6 +1158,63 @@ impl DecisionSpan {
                 ATTR_GEN_AI_USAGE_OUTPUT_TOKENS,
                 i64::try_from(output).unwrap_or(i64::MAX),
             ));
+        }
+    }
+
+    pub fn record_route_verdict(
+        &mut self,
+        scene: Option<&str>,
+        scene_confidence: f32,
+        intent: &str,
+        needs_visual: bool,
+        asr_looks_corrupted: bool,
+        confidence: f32,
+    ) {
+        if let Some(span) = self.span.as_mut() {
+            if let Some(scene_value) = scene {
+                span.set_attribute(KeyValue::new(
+                    ATTR_DECISION_ROUTE_SCENE,
+                    scene_value.to_string(),
+                ));
+            }
+            let round4 = |v: f32| (f64::from(v) * 10_000.0).round() / 10_000.0;
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_ROUTE_SCENE_CONFIDENCE,
+                round4(scene_confidence),
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_ROUTE_INTENT,
+                intent.to_string(),
+            ));
+            span.set_attribute(KeyValue::new(ATTR_DECISION_ROUTE_NEEDS_VISUAL, needs_visual));
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_ROUTE_ASR_CORRUPTED,
+                asr_looks_corrupted,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_ROUTE_CONFIDENCE,
+                round4(confidence),
+            ));
+        }
+    }
+
+    pub fn record_guardrail_verdict(&mut self, is_over_corrected: bool, is_assistant_leak: bool) {
+        if let Some(span) = self.span.as_mut() {
+            let flagged = is_over_corrected || is_assistant_leak;
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_GUARDRAIL_OVER_CORRECTED,
+                is_over_corrected,
+            ));
+            span.set_attribute(KeyValue::new(
+                ATTR_DECISION_GUARDRAIL_ASSISTANT_LEAK,
+                is_assistant_leak,
+            ));
+            span.set_attribute(KeyValue::new(ATTR_DECISION_GUARDRAIL_FLAGGED, flagged));
+            if flagged {
+                // Mark flagged guardrail verdicts as WARNING without OTel Status::error
+                // so Langfuse distinguishes semantic warnings from hard transport/HTTP errors.
+                span.set_attribute(KeyValue::new(ATTR_LANGFUSE_OBS_LEVEL, "WARNING"));
+            }
         }
     }
 
