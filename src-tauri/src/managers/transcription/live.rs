@@ -30,7 +30,6 @@ enum LiveDecoder<'a> {
     /// With the run setup its result finishes with.
     Stream(StreamSession<'a>, Box<RunSetup>),
     /// Two-pass streaming: Pass 1 fast causal draft + Pass 2 single-shot final.
-    #[allow(dead_code)]
     TwoPass(Box<TwoPassSession<'a>>),
     /// App-layer adaptive chunked preview for non-streaming models.
     ChunkedPreview(Box<ChunkedPreviewDecode<'a>>),
@@ -133,12 +132,12 @@ impl<'a> LiveSession<'a> {
 
     /// Begins a Two-Pass Streaming session with an explicit Pass 1 fast causal
     /// draft provider paired with single-shot Pass 2 batch finalization.
-    #[allow(dead_code)]
     pub(super) fn begin_two_pass(
         tm: &'a TranscriptionManager,
         info: &LoadedInfo,
         model_id: &str,
         draft_provider: Box<dyn StreamingDraftProvider>,
+        _parent_cx: Option<Context>,
     ) -> Self {
         crate::actions::clear_interim_preview_history();
         let settings = get_settings(&tm.app_handle);
@@ -203,7 +202,6 @@ impl<'a> LiveSession<'a> {
 
 /// Bridges [`TwoPassCoordinator`] to [`TranscriptionManager::run_batch`] for
 /// Pass 2 single-shot finalization.
-#[allow(dead_code)]
 struct TwoPassSession<'a> {
     tm: &'a TranscriptionManager,
     mark: crate::engine_supervisor::CancelMark,
@@ -212,7 +210,6 @@ struct TwoPassSession<'a> {
     coordinator: TwoPassCoordinator<Box<dyn StreamingDraftProvider>>,
 }
 
-#[allow(dead_code)]
 impl<'a> TwoPassSession<'a> {
     fn feed(&mut self, pcm: &[f32]) {
         if let Some(update) = self.coordinator.feed(pcm) {

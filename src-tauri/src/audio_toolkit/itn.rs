@@ -95,6 +95,11 @@ fn parse_chinese_integer(raw: &str) -> Option<u64> {
 
     for ch in chars {
         if let Some(d) = char_digit(ch) {
+            // Reject consecutive digits inside a multiplier expression (e.g.
+            // approximate Mandarin numbers like "两三百" or "七八十").
+            if current.is_some() {
+                return None;
+            }
             current = Some(d);
             continue;
         }
@@ -211,6 +216,18 @@ pub fn format_chinese_itn_and_spacing(text: &str) -> String {
         if raw_num == "一" && matches!(unit, "天" | "年" | "周" | "度" | "块" | "元") {
             return caps[0].to_string();
         }
+        // Guard bare multi-digit Mandarin approximate numbers (e.g. "两三天",
+        // "一两个月", "三四个小时") so they are never fused into "23天"/"12个月".
+        // Allow 4-digit spoken years like "二零二六年" -> "2026 年".
+        let has_unit_or_dot = raw_num
+            .chars()
+            .any(|c| matches!(c, '十' | '百' | '千' | '万' | '点'));
+        if !has_unit_or_dot && raw_num.chars().count() >= 2 {
+            let is_four_digit_year = unit == "年" && raw_num.chars().count() == 4;
+            if !is_four_digit_year {
+                return caps[0].to_string();
+            }
+        }
         parse_chinese_number(raw_num)
             .map(|n| format!("{n}{unit}"))
             .unwrap_or_else(|| caps[0].to_string())
@@ -252,6 +269,13 @@ mod tests {
     fn preserves_chinese_idioms_and_non_cjk_text() {
         let idiom = "这件事有一点复杂，我们一块去看看万年历和一元二次方程，二十四点三十分不合法。";
         assert_eq!(format_chinese_itn_and_spacing(idiom), idiom);
+
+        // Approximate spoken numbers must never be fused into multi-digit integers.
+        assert_eq!(format_chinese_itn_and_spacing("等两三天"), "等两三天");
+        assert_eq!(format_chinese_itn_and_spacing("一两个月"), "一两个月");
+        assert_eq!(format_chinese_itn_and_spacing("三四个小时"), "三四个小时");
+        assert_eq!(format_chinese_itn_and_spacing("两三百毫秒"), "两三百毫秒");
+        assert_eq!(format_chinese_itn_and_spacing("二零二六年"), "2026 年");
 
         let japanese = "日本語のAPIテストは十秒で完了しました。";
         assert_eq!(format_chinese_itn_and_spacing(japanese), japanese);

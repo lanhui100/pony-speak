@@ -375,6 +375,15 @@ impl AdaptivePreviewScheduler {
         }
     }
 
+    fn current_silence_ms(&self, now: Instant) -> i64 {
+        let elapsed = self
+            .silence_started_at
+            .or(self.last_speech_at)
+            .map(|anchor| now.saturating_duration_since(anchor))
+            .unwrap_or(MICRO_PAUSE_DURATION);
+        elapsed.max(MICRO_PAUSE_DURATION).as_millis() as i64
+    }
+
     #[cfg(test)]
     fn has_emitted_first(&self) -> bool {
         self.has_emitted_first
@@ -804,7 +813,7 @@ impl<'a> ChunkedPreviewDecode<'a> {
         }
         let mut turn_ended = false;
         if let Some(turn_path) = self.tm.model_manager.turn_detector_path() {
-            let silence_ms = MICRO_PAUSE_DURATION.as_millis() as i64;
+            let silence_ms = self.scheduler.current_silence_ms(Instant::now());
             match self.tm.turn_detector.detect(
                 &turn_path,
                 &self.active_audio,

@@ -25,7 +25,7 @@ use anyhow::Result;
 use chunked::{ChunkSetup, ChunkedDecode};
 use live::LiveSession;
 use log::{debug, error, info, warn};
-use policy::{batch_decode, live_decode_with_policy, BatchDecode, ModelTraits};
+use policy::{batch_decode, live_decode_with_two_pass, BatchDecode, LiveDecode, ModelTraits};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -795,6 +795,17 @@ impl TranscriptionManager {
         }
     }
 
+    /// Builds an optional Pass 1 fast causal streaming draft provider for
+    /// Two-Pass Streaming when a dedicated lightweight draft engine is
+    /// configured alongside a non-streaming primary model.
+    fn build_fast_draft_provider(
+        &self,
+        _settings: &AppSettings,
+        _info: &LoadedInfo,
+    ) -> Option<Box<dyn two_pass::StreamingDraftProvider>> {
+        None
+    }
+
     pub fn get_current_model(&self) -> Option<String> {
         let current_model = self.current_model_id.lock().unwrap();
         current_model.clone()
@@ -903,6 +914,11 @@ impl TranscriptionManager {
 
         let model_id = self.get_current_model().unwrap_or_default();
 
+        // Clear session-scoped interim preview history at every recording start
+        // (including batch-only paths where the engine is not loaded) so prior
+        // cancelled/failed sessions can never leak into a new utterance's polish.
+        crate::actions::clear_interim_preview_history();
+
         // The loaded model (not the ModelManager copy) is the source of truth
         // for run-path capabilities.
         let Some(info) = self.engine.loaded() else {
@@ -929,13 +945,21 @@ impl TranscriptionManager {
         let settings = get_settings(&self.app_handle);
         let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
         let plan = self.language_plan(&settings, &model_id, &info);
-        let mode = live_decode_with_policy(
+        let draft_provider = self.build_fast_draft_provider(&settings, &info);
+        let mode = live_decode_with_two_pass(
             ModelTraits::of(&info),
             settings.long_form_chunking,
             live_preview_enabled,
             plan.detects(),
+            draft_provider.is_some(),
         );
-        let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id, parent_cx) else {
+        let session = match (mode, draft_provider) {
+            (LiveDecode::TwoPass, Some(provider)) => Some(LiveSession::begin_two_pass(
+                self, &info, &model_id, provider, parent_cx,
+            )),
+            _ => LiveSession::begin(self, mode, &info, &model_id, parent_cx),
+        };
+        let Some(mut session) = session else {
             // Nothing to decode live: the recording is transcribed in batch.
             self.router.clear();
             drain_until_finalize(rx);

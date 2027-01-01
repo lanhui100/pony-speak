@@ -58,9 +58,11 @@ pub(crate) struct TurnHysteresis {
 
 /// Trailing Chinese/English clause continuation markers that strongly suggest
 /// the speaker is pausing mid-thought rather than finishing a turn.
+/// Deliberately excludes sentence-final particles (`的`, `了`) that frequently
+/// end completed Mandarin utterances (e.g. `已经完成了`, `我同意的`).
 const CONTINUATION_SUFFIXES: &[&str] = &[
-    "，", ",", "、", "：", ":", "的", "了", "和", "与", "或", "但是", "因为", "所以", "如果",
-    "然后", "就是", "而且", "或者", "以及", "并且", "不过", "虽然",
+    "，", ",", "、", "：", ":", "和", "与", "或", "但是", "因为", "所以", "如果", "然后", "就是",
+    "而且", "或者", "以及", "并且", "不过", "虽然",
 ];
 
 const CONTINUATION_LATIN_WORDS: &[&str] = &[
@@ -288,6 +290,11 @@ mod tests {
         };
         // Trailing "因为" adds +0.15 -> requires 0.75, so 0.70 does not cut mid-sentence.
         assert!(!h.accept(d, 350, "我觉得这个方案因为"));
+        h.reset_segment();
+        // Sentence-final Mandarin particles ("了", "的") are NOT penalized.
+        assert!(h.accept(d, 350, "已经完成了"));
+        h.reset_segment();
+        assert!(h.accept(d, 350, "我同意的"));
         h.reset_segment();
         // Long silence (>= 900ms) with clean ending commits easily.
         assert!(h.accept(d, 950, "我觉得这个方案可行。"));
