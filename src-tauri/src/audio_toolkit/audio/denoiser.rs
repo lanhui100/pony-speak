@@ -104,6 +104,7 @@ pub struct DenoiserTelemetry {
     pub requested_backend: DenoiserBackend,
     pub active_backend: ActiveDenoiserBackend,
     pub spectral_suppressor_active: bool,
+    pub clean_mic_bypass_active: bool,
     pub denoiser_ms: u64,
     pub noise_attenuation_db: Option<f32>,
 }
@@ -906,7 +907,7 @@ impl SpeechDenoiserPipeline {
     /// noise residual so it learns far-field chatter that survived broadband
     /// denoising without double-suppressing stationary noise.
     pub fn observe_noise(&mut self, input_16k: &[f32]) {
-        if input_16k.is_empty() || !self.is_active() {
+        if input_16k.is_empty() || !self.is_active() || self.is_clean_mic_bypass_active() {
             return;
         }
         let started = Instant::now();
@@ -989,6 +990,7 @@ impl SpeechDenoiserPipeline {
             requested_backend: self.requested_backend,
             active_backend: self.active_backend,
             spectral_suppressor_active: self.spectral_l4.is_some(),
+            clean_mic_bypass_active: self.is_clean_mic_bypass_active(),
             denoiser_ms: self.total_process_nanos / 1_000_000,
             noise_attenuation_db,
         }
@@ -1157,7 +1159,10 @@ mod tests {
         );
         assert!(pipeline.is_clean_mic_bypass_active());
 
-        // Quiet desktop mic: speech passes through bit-exact with 1:1 count.
+        // Quiet desktop mic: speech passes through bit-exact with 1:1 count,
+        // and observe_noise is skipped to save CPU and keep denoiser_ms at 0.
+        let quiet_noise = vec![0.001_f32; 1_024];
+        pipeline.observe_noise(&quiet_noise);
         let clean_speech: Vec<f32> = (0..1_097)
             .map(|i| ((i as f32) * 440.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.25)
             .collect();
@@ -1167,6 +1172,10 @@ mod tests {
         }
         pipeline.flush(&mut clean_out);
         assert_eq!(clean_out, clean_speech);
+        let quiet_tel = pipeline.telemetry();
+        assert!(quiet_tel.clean_mic_bypass_active);
+        assert_eq!(quiet_tel.denoiser_ms, 0);
+        assert!(quiet_tel.noise_attenuation_db.is_none());
 
         // Ambient noise escalates: pipeline engages RNNoise+L4 and stays engaged
         // across mid-utterance regime changes until flush() drains buffers.
