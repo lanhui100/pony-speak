@@ -1009,25 +1009,6 @@
           "description": "オンデバイス機械学習推論のための高性能テンソルライブラリ",
           "details": "Pony Speak のローカルの音声からテキストへの文字起こしは transcribe.cpp と ggml を基盤としています。Georgi Gerganov 氏と貢献者の皆様の素晴らしい仕事に感謝します。"
         }
-      },
-      "update": {
-        "title": "Software Update",
-        "lastChecked": "Last checked: {{date}}",
-        "newVersionBadge": "v{{version}} available",
-        "viewReleaseNotes": "Release notes",
-        "checkNow": "Check for updates",
-        "checking": "Checking…",
-        "installNow": "Install update",
-        "updating": "Updating…",
-        "restartNow": "Restart now",
-        "errors": {
-          "rateLimited": "Too many update checks (GitHub rate limit). Please try again later.",
-          "timeout": "Update check timed out. Please check your network and try again.",
-          "malformed": "Update service returned an unrecognized response.",
-          "network": "Unable to reach the update server. Please check your network.",
-          "signedFailed": "Signed update check or installation failed. Please try again later.",
-          "relaunchFailed": "Update installed, but automatic restart failed. Please restart Pony Speak manually."
-        }
       }
     },
     "voiceprint": {
@@ -1122,6 +1103,7 @@
     "downloading": "ダウンロード中… {{progress}}%",
     "installing": "インストール中…",
     "preparing": "準備中…",
+    "restartNow": "Restart now",
     "checkForUpdates": "アップデートを確認",
     "portableUpdateTitle": "手動での更新が必要です",
     "portableUpdateMessage": "ポータブル版は自動的に更新できません。下のボタンからお使いのシステム向けのインストーラーをダウンロードし、実行して同じフォルダーにインストールしてください。Data フォルダー(設定、モデル、録音)はそのまま残ります。",
