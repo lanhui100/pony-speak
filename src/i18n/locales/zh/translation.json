@@ -321,7 +321,10 @@
     "modelUnloaded": "模型已卸载",
     "noModelDownloadRequired": "无模型 - 需要下载",
     "downloadSpeed": "{{speed}} MB/s",
-    "lockedWhileTranscribing": "历史记录中的转录完成后才能更换模型。"
+    "lockedWhileTranscribing": "历史记录中的转录完成后才能更换模型。",
+    "cloud": "云端",
+    "remoteAsrDescription": "阿里云百炼云端流式识别",
+    "statusTooltip": "模型状态：{{model}}"
   },
   "settings": {
     "modelSettings": {
@@ -1136,7 +1139,8 @@
       "disfluencyRemoval": {
         "label": "服务端顺滑去口语",
         "description": "开启 Qwen-Audio-4 的 disfluency_removal_enabled，在服务端自动去除口头禅与重复修正。"
-      }
+      },
+      "activeStatus": "当前使用模型：{{model}}"
     }
   },
   "footer": {
@@ -1262,7 +1266,8 @@
       "noTranscriptYet": "最近一次听写的内容会显示在这里，方便随时复制。",
       "noModelHint": "请在「偏好」中选择或下载一个语音模型以开始听写。",
       "emptyTranscript": "该条记录暂无转写文本。",
-      "switchModel": "切换模型"
+      "switchModel": "切换模型",
+      "remoteAsrSummary": "云端流式识别已就绪，按快捷键即可开始听写。"
     },
     "prefs": {
       "modelTitle": "语音模型",
@@ -1282,7 +1287,9 @@
       "polishApiDescription": "配置大语言模型服务商、API Key 与自定义润色提示词。",
       "configurePolish": "配置",
       "noBPlusModels": "当前所选语言暂无 B 级及以上推荐模型，请展开下方「全部模型」进行浏览与下载。",
-      "customModelActive": "当前已启用：{{name}}"
+      "customModelActive": "当前已启用：{{name}}",
+      "remoteAsrActive": "当前正在使用云端模型：{{model}}",
+      "remoteAsrLocalHint": "点击下方任意本地模型即可切回本地识别。"
     },
     "window": {
       "minimize": "最小化窗口",

@@ -11,6 +11,10 @@ import { useOsType } from "@/hooks/useOsType";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
 import { notify } from "@/stores/noticeStore";
+import {
+  isRemoteAsrActive,
+  resolveRemoteAsrModelName,
+} from "@/lib/models/activeAsr";
 import { useModelEntries } from "./settings/models/modelEntries";
 import { GradeChip } from "./shared/GradeChip";
 import { SettingsGroup } from "./ui/SettingsGroup";
@@ -35,16 +39,23 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
 }) => {
   const { t, i18n } = useTranslation();
   const osType = useOsType();
-  const { getSetting } = useSettings();
+  const { settings, getSetting } = useSettings();
   const currentModelId = useModelStore((s) => s.currentModel);
   const { facts, lists } = useModelEntries();
 
   const isLinux = osType === "linux";
   const handsFreeMode = Boolean(getSetting("hands_free_mode"));
+  const remoteAsrEnabled = isRemoteAsrActive(settings);
+  const remoteAsrModelName = resolveRemoteAsrModelName(
+    settings?.remote_asr_model,
+  );
 
   // Match strictly against currentModelId so a stale/unset selection never looks active.
-  const activeEntry = lists.yours.find((e) => e.id === currentModelId) ?? null;
+  const activeEntry = remoteAsrEnabled
+    ? null
+    : (lists.yours.find((e) => e.id === currentModelId) ?? null);
   const activeGrade = activeEntry ? facts.overall(activeEntry.model) : null;
+  const isModelReady = remoteAsrEnabled || Boolean(activeEntry);
 
   const [recentEntries, setRecentEntries] = useState<HistoryEntry[]>([]);
   const [showOriginal, setShowOriginal] = useState(false);
@@ -142,24 +153,35 @@ export const DictationHome: React.FC<DictationHomeProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <span
               className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                activeEntry ? "bg-moss" : "bg-ink-3"
+                isModelReady ? "bg-moss" : "bg-ink-3"
               }`}
             />
             <span className="text-[13.5px] font-medium text-text truncate">
-              {activeEntry?.name ?? t("minimal.home.noModelSelected")}
+              {remoteAsrEnabled
+                ? remoteAsrModelName
+                : (activeEntry?.name ?? t("minimal.home.noModelSelected"))}
             </span>
-            {activeGrade && activeGrade.letter !== "none" && (
-              <GradeChip
-                letter={activeGrade.letter}
-                label={activeGrade.label}
-                dense
-              />
+            {remoteAsrEnabled ? (
+              <span className="text-[10px] font-medium text-moss uppercase shrink-0">
+                {t("modelSelector.cloud")}
+              </span>
+            ) : (
+              activeGrade &&
+              activeGrade.letter !== "none" && (
+                <GradeChip
+                  letter={activeGrade.letter}
+                  label={activeGrade.label}
+                  dense
+                />
+              )
             )}
           </div>
           <p className="text-xs text-ink-3 truncate">
-            {activeEntry
-              ? t("minimal.home.autoSummary")
-              : t("minimal.home.noModelHint")}
+            {remoteAsrEnabled
+              ? t("minimal.home.remoteAsrSummary")
+              : activeEntry
+                ? t("minimal.home.autoSummary")
+                : t("minimal.home.noModelHint")}
           </p>
         </div>
 

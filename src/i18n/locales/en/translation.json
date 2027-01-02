@@ -321,7 +321,10 @@
     "modelUnloaded": "Model Unloaded",
     "noModelDownloadRequired": "No Model - Download Required",
     "downloadSpeed": "{{speed}} MB/s",
-    "lockedWhileTranscribing": "You can switch models once History finishes transcribing."
+    "lockedWhileTranscribing": "You can switch models once History finishes transcribing.",
+    "cloud": "Cloud",
+    "remoteAsrDescription": "Alibaba Cloud Model Studio WebSocket ASR",
+    "statusTooltip": "Model status: {{model}}"
   },
   "settings": {
     "modelSettings": {
@@ -1136,7 +1139,8 @@
       "disfluencyRemoval": {
         "label": "Built-in Text Refinement",
         "description": "Enable Qwen-Audio-4 disfluency_removal_enabled to remove fillers and self-corrections on the server."
-      }
+      },
+      "activeStatus": "Currently active: {{model}}"
     }
   },
   "footer": {
@@ -1262,7 +1266,8 @@
       "noTranscriptYet": "Your most recent dictation will appear here for quick copy.",
       "noModelHint": "Select or download a speech model in Preferences to start dictating.",
       "emptyTranscript": "No transcribed text available for this entry.",
-      "switchModel": "Models"
+      "switchModel": "Models",
+      "remoteAsrSummary": "Cloud streaming ASR is active. Press your shortcut to dictate."
     },
     "prefs": {
       "modelTitle": "Speech Model",
@@ -1282,7 +1287,9 @@
       "polishApiDescription": "Configure the LLM provider, API key, and custom polish prompts.",
       "configurePolish": "Configure",
       "noBPlusModels": "No B-grade or above models match your current languages. Expand All Models below to browse and download.",
-      "customModelActive": "Currently active: {{name}}"
+      "customModelActive": "Currently active: {{name}}",
+      "remoteAsrActive": "Currently using cloud model: {{model}}",
+      "remoteAsrLocalHint": "Select any local model below to switch back to local recognition."
     },
     "window": {
       "minimize": "Minimize window",

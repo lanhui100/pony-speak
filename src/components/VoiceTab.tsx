@@ -4,6 +4,10 @@ import { ArrowLeft, ChevronRight } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelStore } from "@/stores/modelStore";
 import { isChinese } from "@/lib/utils/languageSuggestions";
+import {
+  isRemoteAsrActive,
+  resolveRemoteAsrModelName,
+} from "@/lib/models/activeAsr";
 import { SettingsGroup } from "./ui/SettingsGroup";
 import { PreferredLanguages } from "./settings/PreferredLanguages";
 import { ChineseScriptSetting } from "./settings/ChineseScript";
@@ -91,12 +95,17 @@ const ModelPresetButton: React.FC<{
 
 export const VoiceTab: React.FC = () => {
   const { t } = useTranslation();
-  const { getSetting } = useSettings();
+  const { settings, getSetting } = useSettings();
   const currentModelId = useModelStore((s) => s.currentModel);
   const { facts, lists } = useModelEntries();
 
   const [showAllModels, setShowAllModels] = useState(false);
   const languagesRef = useRef<HTMLDivElement>(null);
+
+  const remoteAsrEnabled = isRemoteAsrActive(settings);
+  const remoteAsrModelName = resolveRemoteAsrModelName(
+    settings?.remote_asr_model,
+  );
 
   const speaksChinese =
     (getSetting("spoken_languages") ?? []).some(isChinese) ||
@@ -126,8 +135,9 @@ export const VoiceTab: React.FC = () => {
     const balanced = byQuality[0] ?? null;
     const fastCandidate = bySpeed.find((e) => e.id !== balanced?.id) ?? null;
 
-    const activeEntry =
-      lists.yours.find((e) => e.id === currentModelId) ?? null;
+    const activeEntry = remoteAsrEnabled
+      ? null
+      : (lists.yours.find((e) => e.id === currentModelId) ?? null);
     const activeOutside =
       activeEntry &&
       activeEntry.id !== balanced?.id &&
@@ -140,7 +150,7 @@ export const VoiceTab: React.FC = () => {
       fastPreset: fastCandidate,
       activeOtherEntry: activeOutside,
     };
-  }, [facts, lists, currentModelId]);
+  }, [facts, lists, currentModelId, remoteAsrEnabled]);
 
   // Dedicated full-height sub-view for "All Models" — avoids nested double-scrolling.
   if (showAllModels) {
@@ -201,6 +211,30 @@ export const VoiceTab: React.FC = () => {
         </div>
 
         <div className="space-y-2.5">
+          {remoteAsrEnabled && (
+            <div className="rounded-xl bg-surface-elevated ring-1 ring-inset ring-moss/40 px-4 py-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className="w-2 h-2 rounded-full bg-moss shrink-0"
+                  />
+                  <span className="text-xs font-medium text-text truncate">
+                    {t("minimal.prefs.remoteAsrActive", {
+                      model: remoteAsrModelName,
+                    })}
+                  </span>
+                </div>
+                <span className="text-[10px] font-medium text-moss uppercase shrink-0">
+                  {t("modelSelector.cloud")}
+                </span>
+              </div>
+              <p className="text-[11px] text-ink-3 ps-4">
+                {t("minimal.prefs.remoteAsrLocalHint")}
+              </p>
+            </div>
+          )}
+
           {balancedPreset || fastPreset ? (
             <div className="flex flex-wrap gap-2.5">
               {balancedPreset && (

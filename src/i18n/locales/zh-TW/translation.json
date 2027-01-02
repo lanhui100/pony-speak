@@ -321,7 +321,10 @@
     "modelUnloaded": "模型已卸載",
     "noModelDownloadRequired": "無模型 - 需要下載",
     "downloadSpeed": "{{speed}} MB/s",
-    "lockedWhileTranscribing": "歷史紀錄中的轉錄完成後才能更換模型。"
+    "lockedWhileTranscribing": "歷史紀錄中的轉錄完成後才能更換模型。",
+    "cloud": "雲端",
+    "remoteAsrDescription": "阿里雲百煉雲端串流辨識",
+    "statusTooltip": "模型狀態：{{model}}"
   },
   "settings": {
     "modelSettings": {
@@ -1136,7 +1139,8 @@
       "disfluencyRemoval": {
         "label": "伺服器端語氣順滑",
         "description": "啟用 Qwen-Audio-4 的 disfluency_removal_enabled，在伺服器端自動移除贅詞與重複修正。"
-      }
+      },
+      "activeStatus": "目前使用模型：{{model}}"
     }
   },
   "footer": {
@@ -1262,7 +1266,8 @@
       "noTranscriptYet": "最近一次聽寫的內容會顯示在這裡，方便隨時複製。",
       "noModelHint": "請在「偏好」中選擇或下載一個語音模型以開始聽寫。",
       "emptyTranscript": "該筆紀錄暫無轉寫文字。",
-      "switchModel": "切換模型"
+      "switchModel": "切換模型",
+      "remoteAsrSummary": "雲端串流辨識已就緒，按快速鍵即可開始聽寫。"
     },
     "prefs": {
       "modelTitle": "語音模型",
@@ -1282,7 +1287,9 @@
       "polishApiDescription": "設定大語言模型服務商、API Key 與自訂潤飾提示詞。",
       "configurePolish": "設定",
       "noBPlusModels": "目前所選語言暫無 B 級以上推薦模型，請展開下方「全部模型」進行瀏覽與下載。",
-      "customModelActive": "目前已啟用：{{name}}"
+      "customModelActive": "目前已啟用：{{name}}",
+      "remoteAsrActive": "目前正在使用雲端模型：{{model}}",
+      "remoteAsrLocalHint": "點選下方任一本地模型即可切回本地辨識。"
     },
     "window": {
       "minimize": "最小化視窗",
