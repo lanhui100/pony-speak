@@ -1093,6 +1093,46 @@
       "empty": "Nincs rögzített figyelmeztetés vagy hiba.",
       "noMatches": "Nincs a szűrőnek megfelelő naplóbejegyzés.",
       "loadError": "A hibanaplók beolvasása sikertelen: {{error}}"
+    },
+    "remoteAsr": {
+      "title": "Remote ASR (Qwen-Audio-4)",
+      "enable": {
+        "label": "Qwen-Audio-4 Streaming ASR",
+        "description": "Use Alibaba Cloud Model Studio qwen-audio-4-asr-streaming over WebSocket instead of the local model for side-by-side quality and latency testing."
+      },
+      "region": {
+        "title": "Region / Endpoint",
+        "description": "Choose the Alibaba Cloud Model Studio region or a custom WebSocket URL."
+      },
+      "regions": {
+        "beijing": "Beijing (cn-beijing)",
+        "singapore": "Singapore (ap-southeast-1)",
+        "frankfurt": "Frankfurt (eu-central-1)",
+        "custom": "Custom WebSocket URL"
+      },
+      "customUrl": {
+        "title": "WebSocket URL",
+        "description": "Full wss:// endpoint or base host (defaults to /api-ws/v1/inference).",
+        "placeholder": "wss://.../api-ws/v1/inference"
+      },
+      "workspaceId": {
+        "title": "Workspace ID (Optional)",
+        "description": "Alibaba Cloud Model Studio Workspace ID for wss://{WorkspaceId}.{region}.maas.aliyuncs.com. Leave blank to use the default DashScope host or DASHSCOPE_WORKSPACE_ID.",
+        "placeholder": "ws-xxxxxxxx (optional)"
+      },
+      "apiKey": {
+        "title": "DashScope API Key",
+        "description": "Bearer token for Alibaba Cloud Model Studio. Falls back to DASHSCOPE_API_KEY env var when empty.",
+        "placeholder": "sk-... (or DASHSCOPE_API_KEY)"
+      },
+      "model": {
+        "title": "Model ID",
+        "description": "DashScope streaming ASR model identifier."
+      },
+      "disfluencyRemoval": {
+        "label": "Built-in Text Refinement",
+        "description": "Enable Qwen-Audio-4 disfluency_removal_enabled to remove fillers and self-corrections on the server."
+      }
     }
   },
   "footer": {

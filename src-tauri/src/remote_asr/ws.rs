@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
+use log::warn;
 use rustls::RootCertStore;
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -21,6 +22,11 @@ const OP_BINARY: u8 = 0x2;
 const OP_CLOSE: u8 = 0x8;
 const OP_PING: u8 = 0x9;
 const OP_PONG: u8 = 0xA;
+
+/// Maximum single WebSocket frame payload accepted from a remote peer (1 MiB).
+const MAX_WS_FRAME_BYTES: usize = 1024 * 1024;
+/// Maximum reassembled fragmented WebSocket message size (8 MiB).
+const MAX_WS_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WsMessage {
@@ -69,8 +75,20 @@ pub async fn connect_ws(url_str: &str, headers: &[(&str, &str)]) -> Result<(WsWr
     let mut stream: Box<dyn AsyncStream> = if use_tls {
         let mut root_store = RootCertStore::empty();
         let native = rustls_native_certs::load_native_certs();
+        if !native.errors.is_empty() {
+            warn!(
+                "WebSocket TLS: encountered {} error(s) loading native root certificates",
+                native.errors.len()
+            );
+        }
+        let mut added = 0usize;
         for cert in native.certs {
-            let _ = root_store.add(cert);
+            if root_store.add(cert).is_ok() {
+                added += 1;
+            }
+        }
+        if added == 0 {
+            bail!("Failed to load any system root certificates for TLS WebSocket connection");
         }
         let tls_config = rustls::ClientConfig::builder()
             .with_root_certificates(root_store)
@@ -201,17 +219,26 @@ impl WsReader {
             let masked = (hdr[1] & 0x80) != 0;
             let len7 = (hdr[1] & 0x7F) as u64;
 
-            let payload_len = if len7 == 126 {
+            let payload_len_u64 = if len7 == 126 {
                 let mut ext = [0u8; 2];
                 self.reader.read_exact(&mut ext).await?;
-                u16::from_be_bytes(ext) as usize
+                u16::from_be_bytes(ext) as u64
             } else if len7 == 127 {
                 let mut ext = [0u8; 8];
                 self.reader.read_exact(&mut ext).await?;
-                u64::from_be_bytes(ext) as usize
+                u64::from_be_bytes(ext)
             } else {
-                len7 as usize
+                len7
             };
+
+            if payload_len_u64 > MAX_WS_FRAME_BYTES as u64 {
+                bail!(
+                    "WebSocket frame payload length {} exceeds maximum allowed {} bytes",
+                    payload_len_u64,
+                    MAX_WS_FRAME_BYTES
+                );
+            }
+            let payload_len = payload_len_u64 as usize;
 
             let mask = if masked {
                 let mut m = [0u8; 4];
@@ -243,6 +270,12 @@ impl WsReader {
                     frag_buf = payload;
                 }
                 OP_CONT => {
+                    if frag_buf.len().saturating_add(payload.len()) > MAX_WS_MESSAGE_BYTES {
+                        bail!(
+                            "Fragmented WebSocket message exceeds maximum allowed {} bytes",
+                            MAX_WS_MESSAGE_BYTES
+                        );
+                    }
                     frag_buf.extend_from_slice(&payload);
                     if fin {
                         let op = frag_opcode
@@ -318,5 +351,36 @@ mod tests {
         assert_eq!(bin_frame[1], 0x80 | 126);
         assert_eq!(u16::from_be_bytes([bin_frame[2], bin_frame[3]]), 3200);
         assert_eq!(bin_frame.len(), 2 + 2 + 4 + 3200);
+    }
+
+    #[test]
+    fn rejects_oversized_frame_length_without_allocating() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        rt.block_on(async {
+            let (client_stream, mut server_stream) = tokio::io::duplex(64);
+            let boxed: Box<dyn AsyncStream> = Box::new(client_stream);
+            let (read_half, _write_half) = tokio::io::split(boxed);
+            let mut reader = WsReader {
+                reader: BufReader::new(read_half),
+            };
+
+            // FIN=1, opcode=BINARY (0x82), MASK=0, len=127 (0x7F), 64-bit huge length.
+            let mut header = vec![0x82u8, 0x7Fu8];
+            header.extend_from_slice(&(u64::MAX / 2).to_be_bytes());
+            server_stream.write_all(&header).await.unwrap();
+            server_stream.flush().await.unwrap();
+
+            let err = reader
+                .next_message()
+                .await
+                .expect_err("oversized frame must be rejected");
+            assert!(
+                err.to_string().contains("exceeds maximum allowed"),
+                "unexpected error: {err}"
+            );
+        });
     }
 }

@@ -1,4 +1,5 @@
 import React from "react";
+import { useTranslation } from "react-i18next";
 import { useSettings } from "@/hooks/useSettings";
 import { SettingsGroup } from "../ui/SettingsGroup";
 import { SettingContainer } from "../ui/SettingContainer";
@@ -8,13 +9,14 @@ import { Input } from "../ui/Input";
 const DEFAULT_MODEL = "qwen-audio-4-asr-streaming";
 
 const REGIONS = [
-  { value: "beijing", label: "Beijing (cn-beijing)" },
-  { value: "singapore", label: "Singapore (ap-southeast-1)" },
-  { value: "frankfurt", label: "Frankfurt (eu-central-1)" },
-  { value: "custom", label: "Custom WebSocket URL" },
+  { value: "beijing", labelKey: "settings.remoteAsr.regions.beijing" },
+  { value: "singapore", labelKey: "settings.remoteAsr.regions.singapore" },
+  { value: "frankfurt", labelKey: "settings.remoteAsr.regions.frankfurt" },
+  { value: "custom", labelKey: "settings.remoteAsr.regions.custom" },
 ] as const;
 
 export const RemoteAsrSettings: React.FC = () => {
+  const { t } = useTranslation();
   const { getSetting, updateSetting, isUpdating } = useSettings();
 
   const enabled = Boolean(getSetting("remote_asr_enabled"));
@@ -28,13 +30,13 @@ export const RemoteAsrSettings: React.FC = () => {
   );
 
   return (
-    <SettingsGroup title="Remote ASR (Qwen-Audio-4)">
+    <SettingsGroup title={t("settings.remoteAsr.title")}>
       <ToggleSwitch
         checked={enabled}
         onChange={(next) => updateSetting("remote_asr_enabled", next)}
         isUpdating={isUpdating("remote_asr_enabled")}
-        label="Qwen-Audio-4 Streaming ASR"
-        description="Use Alibaba Cloud Model Studio qwen-audio-4-asr-streaming over WebSocket instead of the local model for side-by-side quality and latency testing."
+        label={t("settings.remoteAsr.enable.label")}
+        description={t("settings.remoteAsr.enable.description")}
         descriptionMode="tooltip"
         grouped={true}
       />
@@ -42,8 +44,8 @@ export const RemoteAsrSettings: React.FC = () => {
       {enabled && (
         <>
           <SettingContainer
-            title="Region / Endpoint"
-            description="Choose the Alibaba Cloud Model Studio region or a custom WebSocket URL."
+            title={t("settings.remoteAsr.region.title")}
+            description={t("settings.remoteAsr.region.description")}
             descriptionMode="tooltip"
             grouped={true}
           >
@@ -57,7 +59,7 @@ export const RemoteAsrSettings: React.FC = () => {
             >
               {REGIONS.map((opt) => (
                 <option key={opt.value} value={opt.value}>
-                  {opt.label}
+                  {t(opt.labelKey)}
                 </option>
               ))}
             </select>
@@ -65,8 +67,8 @@ export const RemoteAsrSettings: React.FC = () => {
 
           {region === "custom" ? (
             <SettingContainer
-              title="WebSocket URL"
-              description="Full wss:// endpoint or base host (defaults to /api-ws/v1/inference)."
+              title={t("settings.remoteAsr.customUrl.title")}
+              description={t("settings.remoteAsr.customUrl.description")}
               descriptionMode="tooltip"
               grouped={true}
             >
@@ -76,14 +78,14 @@ export const RemoteAsrSettings: React.FC = () => {
                 onChange={(e) =>
                   updateSetting("remote_asr_custom_url", e.target.value || null)
                 }
-                placeholder="wss://.../api-ws/v1/inference"
+                placeholder={t("settings.remoteAsr.customUrl.placeholder")}
                 className="w-64 text-xs"
               />
             </SettingContainer>
           ) : (
             <SettingContainer
-              title="Workspace ID (Optional)"
-              description="Alibaba Cloud Model Studio Workspace ID for wss://{WorkspaceId}.{region}.maas.aliyuncs.com. Leave blank to use the default DashScope host or DASHSCOPE_WORKSPACE_ID."
+              title={t("settings.remoteAsr.workspaceId.title")}
+              description={t("settings.remoteAsr.workspaceId.description")}
               descriptionMode="tooltip"
               grouped={true}
             >
@@ -96,15 +98,15 @@ export const RemoteAsrSettings: React.FC = () => {
                     e.target.value || null,
                   )
                 }
-                placeholder="ws-xxxxxxxx (optional)"
+                placeholder={t("settings.remoteAsr.workspaceId.placeholder")}
                 className="w-56 text-xs"
               />
             </SettingContainer>
           )}
 
           <SettingContainer
-            title="DashScope API Key"
-            description="Bearer token for Alibaba Cloud Model Studio. Falls back to DASHSCOPE_API_KEY env var when empty."
+            title={t("settings.remoteAsr.apiKey.title")}
+            description={t("settings.remoteAsr.apiKey.description")}
             descriptionMode="tooltip"
             grouped={true}
           >
@@ -114,14 +116,14 @@ export const RemoteAsrSettings: React.FC = () => {
               onChange={(e) =>
                 updateSetting("remote_asr_api_key", e.target.value || null)
               }
-              placeholder="sk-... (or DASHSCOPE_API_KEY)"
+              placeholder={t("settings.remoteAsr.apiKey.placeholder")}
               className="w-64 text-xs"
             />
           </SettingContainer>
 
           <SettingContainer
-            title="Model ID"
-            description="DashScope streaming ASR model identifier."
+            title={t("settings.remoteAsr.model.title")}
+            description={t("settings.remoteAsr.model.description")}
             descriptionMode="tooltip"
             grouped={true}
           >
@@ -142,8 +144,8 @@ export const RemoteAsrSettings: React.FC = () => {
               updateSetting("remote_asr_disfluency_removal", next)
             }
             isUpdating={isUpdating("remote_asr_disfluency_removal")}
-            label="Built-in Text Refinement"
-            description="Enable Qwen-Audio-4 disfluency_removal_enabled to remove fillers and self-corrections on the server."
+            label={t("settings.remoteAsr.disfluencyRemoval.label")}
+            description={t("settings.remoteAsr.disfluencyRemoval.description")}
             descriptionMode="tooltip"
             grouped={true}
           />
