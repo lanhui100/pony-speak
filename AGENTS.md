@@ -48,6 +48,11 @@ bun run verify            # Local quick gates (versions/scripts/tests/lint/actio
 
 CI is layered: `code-quality`, `rust-tests` and `playwright` run on every PR and every push to `main` (no path filters, so required-check contexts always exist) and are the required checks once `main` branch protection is deployed; `Main Branch Build` builds Windows x64 on `main`; releases run through `preflight → create-release → build → publish-release` and refuse to publish unless the tagged commit passed the three required checks, the target version advances beyond the latest published release, all four version files (`package.json`, `tauri.conf.json`, `Cargo.toml`, `Cargo.lock`) agree with the tag, and the draft's assets/signatures/`latest.json` verify. Path coverage and boundaries are documented in `docs/architecture/ci-gates.md`.
 
+**Merge vs. Release boundary (batch manual release):**
+
+- PRs that pass CI and `PR Review & Auto-Merge` are **only auto-merged into `main`** — never automatically bump versions, open `chore/release-vX.Y.Z` PRs, or push release tags after a PR merges.
+- Releases are **batched and triggered strictly on explicit maintainer instruction**: accumulate PRs on `main`, and only when explicitly asked to release `vX.Y.Z`, run the version bump (if needed) and push the annotated `vX.Y.Z` tag on `origin/main` to trigger `release.yml`.
+
 **Model Setup (Required for Development):**
 
 ```bash
