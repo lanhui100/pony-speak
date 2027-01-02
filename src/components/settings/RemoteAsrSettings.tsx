@@ -1,12 +1,15 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
 import { useSettings } from "@/hooks/useSettings";
+import { useModelsLocked } from "@/stores/transcriptionJobsStore";
+import {
+  DEFAULT_REMOTE_ASR_MODEL,
+  resolveRemoteAsrModelName,
+} from "@/lib/models/activeAsr";
 import { SettingsGroup } from "../ui/SettingsGroup";
 import { SettingContainer } from "../ui/SettingContainer";
 import { ToggleSwitch } from "../ui/ToggleSwitch";
 import { Input } from "../ui/Input";
-
-const DEFAULT_MODEL = "qwen-audio-4-asr-streaming";
 
 const REGIONS = [
   { value: "beijing", labelKey: "settings.remoteAsr.regions.beijing" },
@@ -18,13 +21,18 @@ const REGIONS = [
 export const RemoteAsrSettings: React.FC = () => {
   const { t } = useTranslation();
   const { getSetting, updateSetting, isUpdating } = useSettings();
+  const modelsLocked = useModelsLocked();
 
   const enabled = Boolean(getSetting("remote_asr_enabled"));
   const region = getSetting("remote_asr_region") ?? "beijing";
   const workspaceId = getSetting("remote_asr_workspace_id") ?? "";
   const customUrl = getSetting("remote_asr_custom_url") ?? "";
   const apiKey = getSetting("remote_asr_api_key") ?? "";
-  const model = getSetting("remote_asr_model") ?? DEFAULT_MODEL;
+  const rawModel = getSetting("remote_asr_model");
+  // Keep empty string editable so clearing the input does not snap back;
+  // effectiveModelName handles default fallback for status & runtime display.
+  const modelInputValue = rawModel ?? "";
+  const effectiveModelName = resolveRemoteAsrModelName(rawModel);
   const disfluencyRemoval = Boolean(
     getSetting("remote_asr_disfluency_removal"),
   );
@@ -33,16 +41,41 @@ export const RemoteAsrSettings: React.FC = () => {
     <SettingsGroup title={t("settings.remoteAsr.title")}>
       <ToggleSwitch
         checked={enabled}
-        onChange={(next) => updateSetting("remote_asr_enabled", next)}
+        onChange={(next) => {
+          if (modelsLocked) return;
+          void updateSetting("remote_asr_enabled", next);
+        }}
+        disabled={modelsLocked}
         isUpdating={isUpdating("remote_asr_enabled")}
         label={t("settings.remoteAsr.enable.label")}
-        description={t("settings.remoteAsr.enable.description")}
+        description={
+          modelsLocked
+            ? t("modelSelector.lockedWhileTranscribing")
+            : t("settings.remoteAsr.enable.description")
+        }
         descriptionMode="tooltip"
         grouped={true}
       />
 
       {enabled && (
         <>
+          <div className="px-4 py-2.5 flex items-center justify-between gap-2 bg-moss/[0.08] text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                aria-hidden="true"
+                className="w-1.5 h-1.5 rounded-full bg-moss shrink-0"
+              />
+              <span className="text-text font-medium truncate">
+                {t("settings.remoteAsr.activeStatus", {
+                  model: effectiveModelName,
+                })}
+              </span>
+            </div>
+            <span className="text-[10px] font-medium text-moss uppercase shrink-0">
+              {t("modelSelector.cloud")}
+            </span>
+          </div>
+
           <SettingContainer
             title={t("settings.remoteAsr.region.title")}
             description={t("settings.remoteAsr.region.description")}
@@ -129,11 +162,11 @@ export const RemoteAsrSettings: React.FC = () => {
           >
             <Input
               type="text"
-              value={model}
+              value={modelInputValue}
               onChange={(e) =>
                 updateSetting("remote_asr_model", e.target.value || null)
               }
-              placeholder={DEFAULT_MODEL}
+              placeholder={DEFAULT_REMOTE_ASR_MODEL}
               className="w-56 text-xs"
             />
           </SettingContainer>

@@ -2,6 +2,12 @@ import React, { useState, useRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import { commands } from "@/bindings";
+import { useSettings } from "@/hooks/useSettings";
+import { useSettingsStore } from "@/stores/settingsStore";
+import {
+  isRemoteAsrActive,
+  resolveRemoteAsrModelName,
+} from "@/lib/models/activeAsr";
 import { getTranslatedModelName } from "../../lib/utils/modelTranslation";
 import { useModelStore } from "../../stores/modelStore";
 import { LANGUAGE_DETECTOR_ID } from "../../hooks/useLanguageDetector";
@@ -29,6 +35,7 @@ interface ModelSelectorProps {
 
 const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   const { t } = useTranslation();
+  const { settings, updateSetting } = useSettings();
   const {
     models,
     currentModel,
@@ -38,6 +45,11 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   } = useModelStore();
   const modelsLocked = useModelsLocked();
 
+  const remoteAsrEnabled = isRemoteAsrActive(settings);
+  const remoteAsrModelName = resolveRemoteAsrModelName(
+    settings?.remote_asr_model,
+  );
+
   const [modelStatus, setModelStatus] = useState<ModelStatus>("unloaded");
   const [modelError, setModelError] = useState<string | null>(null);
   const [showModelDropdown, setShowModelDropdown] = useState(false);
@@ -45,8 +57,12 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   const [pendingModelId, setPendingModelId] = useState<string | null>(null);
 
   const dropdownRef = useRef<HTMLDivElement>(null);
+  // Prevents premature loading_completed events from clearing pendingModelId
+  // while handleModelSelect is still disabling remote_asr_enabled.
+  const switchingLocalRef = useRef(false);
 
   const displayModelId = pendingModelId || currentModel;
+  const showingRemoteAsr = remoteAsrEnabled && !pendingModelId;
 
   // Check model status when currentModel changes
   useEffect(() => {
@@ -84,12 +100,16 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
           case "loading_completed":
             setModelStatus("ready");
             setModelError(null);
-            setPendingModelId(null);
+            if (!switchingLocalRef.current) {
+              setPendingModelId(null);
+            }
             break;
           case "loading_failed":
             setModelStatus("error");
             setModelError(error || "Failed to load model");
-            setPendingModelId(null);
+            if (!switchingLocalRef.current) {
+              setPendingModelId(null);
+            }
             break;
           case "unloaded":
             setModelStatus("unloaded");
@@ -109,8 +129,12 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
         setTimeout(async () => {
           try {
             const isRecording = await commands.isRecording();
-            // A file job holds the current model until it's done.
-            if (!isRecording && !areModelsLocked()) {
+            const isRemoteActive = isRemoteAsrActive(
+              useSettingsStore.getState().settings,
+            );
+            // A file job holds the current model until it's done, and
+            // remote ASR sessions should not be hijacked by background downloads.
+            if (!isRecording && !areModelsLocked() && !isRemoteActive) {
               setPendingModelId(modelId);
               setModelError(null);
               setShowModelDropdown(false);
@@ -146,15 +170,49 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   }, [selectModel]);
 
   const handleModelSelect = async (modelId: string) => {
+    if (modelsLocked) return;
+    switchingLocalRef.current = true;
     setPendingModelId(modelId);
     setModelError(null);
     setShowModelDropdown(false);
-    const success = await selectModel(modelId);
-    if (!success) {
-      setPendingModelId(null);
+    try {
+      const success = await selectModel(modelId);
+      if (!success) {
+        setModelStatus("error");
+        setModelError("Failed to switch model");
+        onError?.("Failed to switch model");
+        return;
+      }
+
+      if (isRemoteAsrActive(useSettingsStore.getState().settings)) {
+        await updateSetting("remote_asr_enabled", false);
+        // settingsStore rolls back on failure without rethrowing.
+        if (isRemoteAsrActive(useSettingsStore.getState().settings)) {
+          setModelError("Failed to switch model");
+          onError?.("Failed to switch model");
+        }
+      }
+    } catch {
       setModelStatus("error");
       setModelError("Failed to switch model");
       onError?.("Failed to switch model");
+    } finally {
+      switchingLocalRef.current = false;
+      setPendingModelId(null);
+    }
+  };
+
+  const handleRemoteAsrSelect = async () => {
+    if (modelsLocked) return;
+    setPendingModelId(null);
+    setModelError(null);
+    setShowModelDropdown(false);
+    if (!isRemoteAsrActive(useSettingsStore.getState().settings)) {
+      await updateSetting("remote_asr_enabled", true);
+      if (!isRemoteAsrActive(useSettingsStore.getState().settings)) {
+        setModelError("Failed to switch model");
+        onError?.("Failed to switch model");
+      }
     }
   };
 
@@ -189,7 +247,19 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
       }
     }
 
+    if (showingRemoteAsr) {
+      return remoteAsrModelName;
+    }
+
     const currentModelInfo = models.find((m) => m.id === displayModelId);
+
+    if (pendingModelId) {
+      return currentModelInfo
+        ? t("modelSelector.loading", {
+            modelName: getTranslatedModelName(currentModelInfo, t),
+          })
+        : t("modelSelector.loadingGeneric");
+    }
 
     switch (modelStatus) {
       case "ready":
@@ -221,6 +291,8 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
   const getDisplayStatus = (): ModelStatus => {
     if (Object.keys(verifyingModels).length > 0) return "verifying";
     if (Object.keys(downloadProgress).length > 0) return "downloading";
+    if (showingRemoteAsr) return "ready";
+    if (pendingModelId) return "loading";
     return modelStatus;
   };
 
@@ -241,8 +313,11 @@ const ModelSelector: React.FC<ModelSelectorProps> = ({ onError }) => {
           <ModelDropdown
             models={models}
             currentModelId={displayModelId}
+            remoteAsrEnabled={showingRemoteAsr}
+            remoteAsrModelName={remoteAsrModelName}
             locked={modelsLocked}
             onModelSelect={handleModelSelect}
+            onRemoteAsrSelect={handleRemoteAsrSelect}
           />
         )}
       </div>

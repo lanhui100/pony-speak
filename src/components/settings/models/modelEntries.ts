@@ -3,11 +3,13 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { useModelStore } from "@/stores/modelStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { areModelsLocked } from "@/stores/transcriptionJobsStore";
 import { useSettings } from "@/hooks/useSettings";
 import { useModelCatalog } from "@/hooks/useModelCatalog";
 import { averageError, type Grading } from "@/lib/models/grading";
 import { downloadStateOf } from "@/lib/models/downloadState";
+import { isLocalModelActive } from "@/lib/models/activeAsr";
 import type { TableModel } from "@/components/shared/modelTable/context";
 import {
   isLegacyModel,
@@ -42,6 +44,7 @@ export const useModelEntries = () => {
   const { t } = useTranslation();
   const { getSetting } = useSettings();
   const spoken = getSetting("spoken_languages");
+  const remoteAsrEnabled = Boolean(getSetting("remote_asr_enabled"));
   const langs = spoken?.length ? spoken : suggestedLanguages();
   const { groups, grading } = useModelCatalog(langs);
   const infos = useModelStore((s) => s.models);
@@ -87,7 +90,8 @@ export const useModelEntries = () => {
       .filter(onDisk)
       .sort(
         (a, b) =>
-          Number(b.id === current) - Number(a.id === current) ||
+          Number(isLocalModelActive(b.id, current, remoteAsrEnabled)) -
+            Number(isLocalModelActive(a.id, current, remoteAsrEnabled)) ||
           KIND_ORDER[a.kind] - KIND_ORDER[b.kind] ||
           byFit(a, b),
       );
@@ -99,7 +103,7 @@ export const useModelEntries = () => {
       partial: curated.filter((e) => facts.missing(e.model).length > 0),
       untested: rest.filter((e) => e.kind !== "curated").sort(byFit),
     };
-  }, [entries, infos, current, facts]);
+  }, [entries, infos, current, remoteAsrEnabled, facts]);
 
   return { facts, lists };
 };
@@ -130,12 +134,15 @@ export type Place =
 export const usePlace = (id: string): Place => {
   const switching = usePageState((s) => s.switching === id);
   const state = useModelStore((s) => downloadStateOf(s, id).state);
-  const current = useModelStore((s) => s.currentModel === id);
+  const current = useModelStore((s) => s.currentModel);
+  const remoteAsrEnabled = useSettingsStore((s) =>
+    Boolean(s.settings?.remote_asr_enabled),
+  );
   if (switching) return "loading";
   if (state === "checking" || state === "downloading") return state;
   // A stale selection must never make a missing model look in use.
   if (state !== "ready") return "remote";
-  return current ? "active" : "ready";
+  return isLocalModelActive(id, current, remoteAsrEnabled) ? "active" : "ready";
 };
 
 export const useIsTarget = (id: string) => usePageState((s) => s.target === id);
@@ -148,7 +155,12 @@ const select = async (id: string) => {
   }
   usePageState.setState({ switching: id, target: null });
   try {
-    await useModelStore.getState().selectModel(id);
+    const ok = await useModelStore.getState().selectModel(id);
+    if (ok && useSettingsStore.getState().settings?.remote_asr_enabled) {
+      await useSettingsStore
+        .getState()
+        .updateSetting("remote_asr_enabled", false);
+    }
   } finally {
     if (usePageState.getState().switching === id)
       usePageState.setState({ switching: null });
