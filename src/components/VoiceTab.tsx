@@ -7,6 +7,7 @@ import { isChinese } from "@/lib/utils/languageSuggestions";
 import { SettingsGroup } from "./ui/SettingsGroup";
 import { PreferredLanguages } from "./settings/PreferredLanguages";
 import { ChineseScriptSetting } from "./settings/ChineseScript";
+import { RemoteAsrSettings } from "./settings/RemoteAsrSettings";
 import { VoiceprintSettings } from "./settings/VoiceprintSettings";
 import { ModelsSettings } from "./settings/models/ModelsSettings";
 import {
@@ -258,7 +259,10 @@ export const VoiceTab: React.FC = () => {
         </div>
       </section>
 
-      {/* 3. Voiceprint Speaker Verification */}
+      {/* 3. Remote ASR (Qwen-Audio-4) */}
+      <RemoteAsrSettings />
+
+      {/* 4. Voiceprint Speaker Verification */}
       <VoiceprintSettings />
     </div>
   );

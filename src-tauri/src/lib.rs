@@ -36,6 +36,7 @@ pub mod portable;
 pub(crate) mod portable;
 #[cfg(target_os = "linux")]
 mod primary_selection;
+pub mod remote_asr;
 mod secure_input;
 mod settings;
 mod shortcut;
@@ -775,6 +776,13 @@ pub fn run_with_config(config: PonySpeakConfig) -> Result<i32, PonySpeakError> {
             shortcut::change_decision_base_url_setting,
             shortcut::change_decision_model_setting,
             shortcut::change_decision_api_key_setting,
+            shortcut::change_remote_asr_enabled_setting,
+            shortcut::change_remote_asr_model_setting,
+            shortcut::change_remote_asr_region_setting,
+            shortcut::change_remote_asr_workspace_id_setting,
+            shortcut::change_remote_asr_custom_url_setting,
+            shortcut::change_remote_asr_api_key_setting,
+            shortcut::change_remote_asr_disfluency_removal_setting,
             shortcut::change_post_process_base_url_setting,
             shortcut::change_post_process_api_format_setting,
             shortcut::change_post_process_api_key_setting,

@@ -206,6 +206,22 @@ const settingUpdaters: {
     commands.changeDecisionModelSetting((value as string | null) ?? null),
   decision_api_key: (value) =>
     commands.changeDecisionApiKeySetting((value as string | null) ?? null),
+  remote_asr_enabled: (value) =>
+    commands.changeRemoteAsrEnabledSetting(value as boolean),
+  remote_asr_model: (value) =>
+    commands.changeRemoteAsrModelSetting((value as string | null) ?? null),
+  remote_asr_region: (value) =>
+    commands.changeRemoteAsrRegionSetting((value as string | null) ?? null),
+  remote_asr_workspace_id: (value) =>
+    commands.changeRemoteAsrWorkspaceIdSetting(
+      (value as string | null) ?? null,
+    ),
+  remote_asr_custom_url: (value) =>
+    commands.changeRemoteAsrCustomUrlSetting((value as string | null) ?? null),
+  remote_asr_api_key: (value) =>
+    commands.changeRemoteAsrApiKeySetting((value as string | null) ?? null),
+  remote_asr_disfluency_removal: (value) =>
+    commands.changeRemoteAsrDisfluencyRemovalSetting(value as boolean),
   lazy_stream_close: (value) =>
     commands.changeLazyStreamCloseSetting(value as boolean),
   airpods_mode: async (value) => {
