@@ -5250,7 +5250,7 @@ dependencies = [
 
 [[package]]
 name = "pony-speak"
-version = "0.13.21"
+version = "0.13.22"
 dependencies = [
  "anyhow",
  "arboard",
@@ -5343,7 +5343,7 @@ dependencies = [
 
 [[package]]
 name = "pony-speak-core"
-version = "0.13.21"
+version = "0.13.22"
 dependencies = [
  "once_cell",
  "regex",
