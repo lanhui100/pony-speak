@@ -110,6 +110,9 @@ pub struct StreamPhaseEvent {
 /// is processed before finalize runs.
 enum StreamCmd {
     Feed(Vec<f32>),
+    /// Re-bind the live decoding session to the currently loaded model after a
+    /// model switch completes mid-session (e.g. while hands-free is listening).
+    ReloadSession,
     /// Flush the live decode and reply with what it decoded, or `None` if
     /// there is no usable live result (caller should fall back to batch
     /// transcription). `Err(Cancelled)` if the finalize itself was cancelled.
@@ -134,8 +137,13 @@ pub struct StreamRouter {
     /// until `finalize_live`/`cancel_stream`.
     route: Mutex<Option<Route>>,
     /// True while a stream is pending or active (channel is open). The audio
-    /// callback checks this first to avoid the mutex lock when no stream runs.
+    /// callback checks `accepting_audio` first to avoid the mutex lock when no
+    /// live session is consuming frames.
     open: Arc<AtomicBool>,
+    /// True while the active worker wants incoming audio frames queued. Paused
+    /// when draining without a live session so frames are not buffered while
+    /// still keeping the control channel open for `ReloadSession`/`Finalize`.
+    accepting_audio: AtomicBool,
 }
 
 /// One streaming worker's command channel.
@@ -151,6 +159,7 @@ impl StreamRouter {
         Self {
             route: Mutex::new(None),
             open: Arc::new(AtomicBool::new(false)),
+            accepting_audio: AtomicBool::new(false),
         }
     }
 
@@ -160,42 +169,94 @@ impl StreamRouter {
     fn open(&self) -> (mpsc::Receiver<StreamCmd>, Arc<AtomicBool>) {
         let (tx, rx) = mpsc::channel::<StreamCmd>();
         let cancelled = Arc::new(AtomicBool::new(false));
-        *self.route.lock().unwrap() = Some(Route {
+        let mut guard = self.route.lock().unwrap();
+        *guard = Some(Route {
             tx,
             cancelled: Arc::clone(&cancelled),
         });
-        self.open.store(true, Ordering::Relaxed);
+        self.open.store(true, Ordering::Release);
+        self.accepting_audio.store(true, Ordering::Release);
         (rx, cancelled)
     }
 
     /// Take the route out (closing the channel to new feeds), so the caller
     /// can send the final `Finalize`/`Cancel` command.
     fn take(&self) -> Option<Route> {
-        self.open.store(false, Ordering::Relaxed);
-        self.route.lock().unwrap().take()
+        let mut guard = self.route.lock().unwrap();
+        self.accepting_audio.store(false, Ordering::Release);
+        self.open.store(false, Ordering::Release);
+        guard.take()
     }
 
-    /// Drop the channel and mark closed without sending a final command (used
-    /// when the worker exits without a finalize/cancel handshake).
-    fn clear(&self) {
-        self.open.store(false, Ordering::Relaxed);
-        *self.route.lock().unwrap() = None;
+    /// Drop the channel and mark closed only if the currently installed route
+    /// still belongs to `cancelled` (prevents a stale worker from clobbering a
+    /// newer utterance's route).
+    fn clear_if_owner(&self, cancelled: &Arc<AtomicBool>) {
+        let mut guard = self.route.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(&r.cancelled, cancelled))
+        {
+            self.accepting_audio.store(false, Ordering::Release);
+            self.open.store(false, Ordering::Release);
+            *guard = None;
+        }
     }
 
-    /// Forward a 16 kHz frame to the active streaming worker. Cheap no-op (a
-    /// single relaxed atomic load) when no stream is pending.
-    pub fn feed(&self, frame: &[f32]) {
-        if !self.open.load(Ordering::Relaxed) {
+    /// Stop queueing audio frames while keeping the control channel open for
+    /// `ReloadSession`, `Finalize`, and `Cancel` (only if `cancelled` owns the
+    /// active route).
+    fn pause_audio_if_owner(&self, cancelled: &Arc<AtomicBool>) {
+        let guard = self.route.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(&r.cancelled, cancelled))
+        {
+            self.accepting_audio.store(false, Ordering::Release);
+        }
+    }
+
+    /// Resume queueing audio frames only if `cancelled` still owns the active
+    /// route (prevents TOCTOU with `take()`).
+    fn resume_audio_if_owner(&self, cancelled: &Arc<AtomicBool>) {
+        let guard = self.route.lock().unwrap();
+        if guard
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(&r.cancelled, cancelled))
+        {
+            self.accepting_audio.store(true, Ordering::Release);
+        }
+    }
+
+    /// Ask an active streaming worker to re-bind its `LiveSession` to the newly
+    /// loaded model (e.g. after switching models while hands-free is listening).
+    fn notify_reload_session(&self) {
+        if !self.open.load(Ordering::Acquire) {
             return;
         }
         if let Some(route) = self.route.lock().unwrap().as_ref() {
+            let _ = route.tx.send(StreamCmd::ReloadSession);
+        }
+    }
+
+    /// Forward a 16 kHz frame to the active streaming worker. Cheap no-op (a
+    /// single acquire atomic load) when no stream is pending or audio is paused.
+    pub fn feed(&self, frame: &[f32]) {
+        if !self.accepting_audio.load(Ordering::Acquire) {
+            return;
+        }
+        let guard = self.route.lock().unwrap();
+        if !self.accepting_audio.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(route) = guard.as_ref() {
             let _ = route.tx.send(StreamCmd::Feed(frame.to_vec()));
         }
     }
 
     /// Whether a stream is pending or active.
     pub fn is_open(&self) -> bool {
-        self.open.load(Ordering::Relaxed)
+        self.open.load(Ordering::Acquire)
     }
 }
 
@@ -696,6 +757,11 @@ impl TranscriptionManager {
         // Reset idle timer so the watcher doesn't immediately unload a just-loaded model
         self.touch_activity();
 
+        // If a streaming worker is already running (e.g. hands-free session
+        // open across a model switch), ask it to re-bind its LiveSession to
+        // the newly loaded model so live preview works on the first utterance.
+        self.router.notify_reload_session();
+
         // Emit loading completed event
         let _ = self.app_handle.emit(
             "model-state-changed",
@@ -893,131 +959,165 @@ impl TranscriptionManager {
             stream_active: Arc::clone(&self.stream_active),
         };
 
-        // Wait for any in-progress model load to finish (start_stream races the
-        // background load kicked off when recording starts).
-        {
-            let mut is_loading = self.is_loading.lock().unwrap();
-            while *is_loading {
-                is_loading = self.loading_condvar.wait(is_loading).unwrap();
+        'session_loop: loop {
+            // Wait for any in-progress model load to finish (start_stream races the
+            // background load kicked off when recording starts, or a direct model switch).
+            {
+                let mut is_loading = self.is_loading.lock().unwrap();
+                while *is_loading {
+                    is_loading = self.loading_condvar.wait(is_loading).unwrap();
+                }
             }
-        }
+            if cancelled.load(Ordering::Acquire) {
+                self.router.clear_if_owner(&cancelled);
+                return;
+            }
 
-        let model_id = self.get_current_model().unwrap_or_default();
+            let model_id = self.get_current_model().unwrap_or_default();
 
-        // Clear session-scoped interim preview history at every recording start
-        // (including batch-only paths where the engine is not loaded) so prior
-        // cancelled/failed sessions can never leak into a new utterance's polish.
-        crate::actions::clear_interim_preview_history();
+            // Clear session-scoped interim preview history at every recording start
+            // (including batch-only paths where the engine is not loaded) so prior
+            // cancelled/failed sessions can never leak into a new utterance's polish.
+            crate::actions::clear_interim_preview_history();
 
-        // The loaded model (not the ModelManager copy) is the source of truth
-        // for run-path capabilities.
-        let Some(info) = self.engine.loaded() else {
-            info!(
-                "Live preview: model '{}' is not a loaded transcribe-cpp model; \
-                 streaming is unavailable, using batch transcription",
-                model_id
-            );
-            self.router.clear();
-            drain_until_finalize(rx);
-            return;
-        };
-        let caps = &info.capabilities;
-        info!(
-            "Live preview: model '{}' arch='{}' variant='{}' supports_streaming={} \
-             supports_translate={} languages={:?}",
-            model_id,
-            info.arch,
-            info.variant,
-            caps.supports_streaming,
-            caps.supports_translate,
-            caps.languages,
-        );
-        let settings = get_settings(&self.app_handle);
-        let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
-        let plan = self.language_plan(&settings, &model_id, &info);
-        let mode = live_decode_with_policy(
-            ModelTraits::of(&info),
-            settings.long_form_chunking,
-            live_preview_enabled,
-            plan.detects(),
-        );
-        let Some(mut session) = LiveSession::begin(self, mode, &info, &model_id, parent_cx) else {
-            // Nothing to decode live: the recording is transcribed in batch.
-            self.router.clear();
-            drain_until_finalize(rx);
-            return;
-        };
-        self.touch_activity();
-
-        let idle_tick = session.wants_idle_tick();
-        loop {
-            let cmd = if idle_tick {
-                match rx.recv_timeout(Duration::from_millis(120)) {
-                    Ok(cmd) => cmd,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        if !cancelled.load(Ordering::Acquire) {
-                            session.on_idle_tick();
-                        }
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            // The loaded model (not the ModelManager copy) is the source of truth
+            // for run-path capabilities.
+            let Some(info) = self.engine.loaded() else {
+                info!(
+                    "Live preview: model '{}' is not a loaded transcribe-cpp model; \
+                     streaming is unavailable, using batch transcription",
+                    model_id
+                );
+                self.router.pause_audio_if_owner(&cancelled);
+                if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
+                    continue 'session_loop;
                 }
-            } else {
-                match rx.recv() {
-                    Ok(cmd) => cmd,
-                    Err(_) => break,
-                }
+                self.router.clear_if_owner(&cancelled);
+                return;
             };
-            match cmd {
-                StreamCmd::Feed(mut pcm) => {
-                    // Audio queued ahead of a cancel is dropped, not decoded.
-                    if cancelled.load(Ordering::Acquire) {
-                        continue;
+            let caps = &info.capabilities;
+            info!(
+                "Live preview: model '{}' arch='{}' variant='{}' supports_streaming={} \
+                 supports_translate={} languages={:?}",
+                model_id,
+                info.arch,
+                info.variant,
+                caps.supports_streaming,
+                caps.supports_translate,
+                caps.languages,
+            );
+            let settings = get_settings(&self.app_handle);
+            let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
+            let plan = self.language_plan(&settings, &model_id, &info);
+            let mode = live_decode_with_policy(
+                ModelTraits::of(&info),
+                settings.long_form_chunking,
+                live_preview_enabled,
+                plan.detects(),
+            );
+            let Some(mut session) =
+                LiveSession::begin(self, mode, &info, &model_id, parent_cx.clone())
+            else {
+                // Nothing to decode live: the recording is transcribed in batch.
+                self.router.pause_audio_if_owner(&cancelled);
+                if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
+                    continue 'session_loop;
+                }
+                self.router.clear_if_owner(&cancelled);
+                return;
+            };
+            self.router.resume_audio_if_owner(&cancelled);
+            self.touch_activity();
+
+            let idle_tick = session.wants_idle_tick();
+            loop {
+                let cmd = if idle_tick {
+                    match rx.recv_timeout(Duration::from_millis(120)) {
+                        Ok(cmd) => cmd,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if !cancelled.load(Ordering::Acquire) {
+                                session.on_idle_tick();
+                            }
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
-                    // Coalesce any frames that queued up while a prior preview
-                    // inference was running, and let an already-queued Finalize
-                    // or Cancel preempt intermediate preview decodes.
-                    let mut pending_finalize = None;
-                    let mut saw_cancel = false;
-                    loop {
-                        match rx.try_recv() {
-                            Ok(StreamCmd::Feed(more)) => {
-                                if !cancelled.load(Ordering::Acquire) {
-                                    pcm.extend_from_slice(&more);
+                } else {
+                    match rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => return,
+                    }
+                };
+                match cmd {
+                    StreamCmd::ReloadSession => {
+                        if cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        info!("Live preview: re-binding active session after model switch");
+                        continue 'session_loop;
+                    }
+                    StreamCmd::Feed(mut pcm) => {
+                        // Audio queued ahead of a cancel is dropped, not decoded.
+                        if cancelled.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        // Coalesce any frames that queued up while a prior preview
+                        // inference was running, and let an already-queued Finalize,
+                        // ReloadSession, or Cancel preempt intermediate preview decodes.
+                        let mut pending_finalize = None;
+                        let mut saw_cancel = false;
+                        let mut saw_reload = false;
+                        loop {
+                            match rx.try_recv() {
+                                Ok(StreamCmd::Feed(more)) => {
+                                    if !saw_reload && !cancelled.load(Ordering::Acquire) {
+                                        pcm.extend_from_slice(&more);
+                                    }
+                                }
+                                Ok(StreamCmd::ReloadSession) => {
+                                    saw_reload = true;
+                                }
+                                Ok(StreamCmd::Finalize { reply, samples }) => {
+                                    pending_finalize = Some((reply, samples));
+                                    break;
+                                }
+                                Ok(StreamCmd::Cancel) => {
+                                    saw_cancel = true;
+                                    break;
+                                }
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                Err(mpsc::TryRecvError::Disconnected) => {
+                                    saw_cancel = true;
+                                    break;
                                 }
                             }
-                            Ok(StreamCmd::Finalize { reply, samples }) => {
-                                pending_finalize = Some((reply, samples));
-                                break;
-                            }
-                            Ok(StreamCmd::Cancel) => {
-                                saw_cancel = true;
-                                break;
-                            }
-                            Err(mpsc::TryRecvError::Empty) => break,
-                            Err(mpsc::TryRecvError::Disconnected) => {
-                                saw_cancel = true;
-                                break;
-                            }
                         }
+                        if saw_cancel || cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if saw_reload {
+                            if let Some((reply, _)) = pending_finalize {
+                                let _ = reply.send(Ok(None));
+                                return;
+                            }
+                            info!("Live preview: re-binding active session after model switch");
+                            continue 'session_loop;
+                        }
+                        self.touch_activity();
+                        if let Some((reply, samples)) = pending_finalize {
+                            session.feed_final(pcm);
+                            let _ = reply.send(session.finish(samples));
+                            return;
+                        }
+                        session.feed(pcm);
                     }
-                    if saw_cancel || cancelled.load(Ordering::Acquire) {
-                        return;
-                    }
-                    self.touch_activity();
-                    if let Some((reply, samples)) = pending_finalize {
-                        session.feed_final(pcm);
+                    StreamCmd::Finalize { reply, samples } => {
                         let _ = reply.send(session.finish(samples));
                         return;
                     }
-                    session.feed(pcm);
+                    // Dropping the session resets the worker's stream.
+                    StreamCmd::Cancel => return,
                 }
-                StreamCmd::Finalize { reply, samples } => {
-                    let _ = reply.send(session.finish(samples));
-                    return;
-                }
-                // Dropping the session resets the worker's stream.
-                StreamCmd::Cancel => return,
             }
         }
         // The channel closed without finalize/cancel; dropping the session
@@ -2080,21 +2180,38 @@ fn cpp_translation_task(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum DrainOutcome {
+    Reload,
+    Done,
+}
+
 /// Drain a stream command channel, ignoring fed audio, until the caller
-/// finalizes or cancels. Used when streaming can't actually run (model not
-/// loaded / not streaming-capable) so the finalize handshake still completes
-/// and the caller falls back to batch transcription.
-fn drain_until_finalize(rx: mpsc::Receiver<StreamCmd>) {
+/// finalizes, cancels, or loads a new model (`ReloadSession`). Used when
+/// streaming can't initially run (model not loaded / not streaming-capable) so
+/// the finalize handshake still completes, while allowing a mid-session model
+/// switch to wake the worker and start live preview on the first utterance.
+fn drain_until_finalize_or_reload(
+    rx: &mpsc::Receiver<StreamCmd>,
+    cancelled: &AtomicBool,
+) -> DrainOutcome {
     while let Ok(cmd) = rx.recv() {
         match cmd {
             StreamCmd::Feed(_) => {}
+            StreamCmd::ReloadSession => {
+                if !cancelled.load(Ordering::Acquire) {
+                    return DrainOutcome::Reload;
+                }
+                return DrainOutcome::Done;
+            }
             StreamCmd::Finalize { reply, .. } => {
                 let _ = reply.send(Ok(None));
-                break;
+                return DrainOutcome::Done;
             }
-            StreamCmd::Cancel => break,
+            StreamCmd::Cancel => return DrainOutcome::Done,
         }
     }
+    DrainOutcome::Done
 }
 
 /// Log the compute devices transcribe-cpp registers.
@@ -2263,6 +2380,68 @@ mod tests {
 
     fn languages(codes: &[&str]) -> Vec<String> {
         codes.iter().map(|code| (*code).to_string()).collect()
+    }
+
+    #[test]
+    fn stream_router_reload_session_wakes_paused_drain_without_buffering_audio() {
+        let router = StreamRouter::new();
+        // No-op when closed.
+        router.notify_reload_session();
+
+        let (rx, cancelled) = router.open();
+        router.pause_audio_if_owner(&cancelled);
+        // Audio frames are dropped while paused, but control channel stays open.
+        router.feed(&[0.1, 0.2, 0.3]);
+        assert!(router.is_open());
+
+        router.notify_reload_session();
+        assert_eq!(
+            drain_until_finalize_or_reload(&rx, &cancelled),
+            DrainOutcome::Reload
+        );
+
+        // After resuming audio, frames are delivered again.
+        router.resume_audio_if_owner(&cancelled);
+        router.feed(&[0.5]);
+        assert!(matches!(rx.try_recv(), Ok(StreamCmd::Feed(v)) if v == vec![0.5]));
+
+        // A stale worker's owner token cannot clobber or pause a newer route.
+        let (rx_new, cancelled_new) = router.open();
+        router.clear_if_owner(&cancelled);
+        router.pause_audio_if_owner(&cancelled);
+        assert!(router.is_open());
+        router.feed(&[0.9]);
+        assert!(matches!(rx_new.try_recv(), Ok(StreamCmd::Feed(v)) if v == vec![0.9]));
+        router.clear_if_owner(&cancelled_new);
+        assert!(!router.is_open());
+    }
+
+    #[test]
+    fn drain_until_finalize_or_reload_replies_none_on_finalize_and_stops_on_cancel() {
+        let router = StreamRouter::new();
+        let (rx, cancelled) = router.open();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let route = router.take().expect("route should be open");
+        route
+            .tx
+            .send(StreamCmd::Finalize {
+                reply: reply_tx,
+                samples: 1600,
+            })
+            .unwrap();
+        assert_eq!(
+            drain_until_finalize_or_reload(&rx, &cancelled),
+            DrainOutcome::Done
+        );
+        assert!(matches!(reply_rx.recv(), Ok(Ok(None))));
+
+        let (rx2, cancelled2) = router.open();
+        cancelled2.store(true, Ordering::Release);
+        router.notify_reload_session();
+        assert_eq!(
+            drain_until_finalize_or_reload(&rx2, &cancelled2),
+            DrainOutcome::Done
+        );
     }
 
     #[test]

@@ -169,3 +169,74 @@ export function nextDampedScrollTop(
   }
   return { next: current + diff * damp, settled: false };
 }
+
+export interface PreviewSizeBounds {
+  minW: number;
+  maxW: number;
+  minH: number;
+  maxH: number;
+}
+
+/**
+ * Whether `.stext-cap`'s rendered width already matches `targetWidth` so its
+ * live `<p>` height can be trusted. When `isFixedStage` is true and the bubble
+ * is widening in the current commit, `.stext-cap` still has the previous narrow
+ * width in the DOM during `useLayoutEffect`, so measuring it would read a false
+ * early wrap.
+ */
+export function shouldMeasureLiveHeight(
+  capWidth: number,
+  targetWidth: number,
+  isFixedStage: boolean,
+): boolean {
+  if (!isFixedStage) return true;
+  return Math.abs(capWidth - targetWidth) <= 1;
+}
+
+/**
+ * Computes the target preview bubble size from both the hidden probe and the
+ * live rendered content height (the live `<p>` height + vertical padding).
+ * Taking `Math.max(probeHeight, liveContentHeight)` prevents the bubble from
+ * getting stuck at 1-line height when per-grapheme `<span class="g-char">`
+ * nodes wrap 1–2px earlier than the continuous-text probe.
+ */
+export function computePreviewBubbleMetrics(
+  probeWidth: number,
+  probeHeight: number,
+  liveContentHeight: number,
+  bounds: PreviewSizeBounds,
+): { width: number; height: number } {
+  const width = Math.min(
+    bounds.maxW,
+    Math.max(bounds.minW, Math.ceil(probeWidth)),
+  );
+  const rawHeight = Math.max(
+    Math.ceil(probeHeight),
+    Math.ceil(liveContentHeight),
+  );
+  const height = Math.min(bounds.maxH, Math.max(bounds.minH, rawHeight));
+  return { width, height };
+}
+
+/**
+ * Computes the desired scroll position and overflow-mask state for `.stext-cap`.
+ * While the content still fits within `maxHeight` (e.g. 1 -> 2 -> 3 lines),
+ * never scroll Line 1 out of view or enable the top fade mask — even during a
+ * CSS height transition where `clientHeight` temporarily lags behind `scrollHeight`.
+ */
+export function computePreviewScrollTarget(
+  scrollHeight: number,
+  clientHeight: number,
+  targetBubbleHeight: number,
+  maxHeight: number,
+): { targetScrollTop: number; isOverflowing: boolean } {
+  if (scrollHeight <= maxHeight + 1) {
+    return { targetScrollTop: 0, isOverflowing: false };
+  }
+  const effectiveViewport = Math.min(
+    maxHeight,
+    Math.max(clientHeight, targetBubbleHeight),
+  );
+  const targetScrollTop = Math.max(0, scrollHeight - effectiveViewport);
+  return { targetScrollTop, isOverflowing: true };
+}
