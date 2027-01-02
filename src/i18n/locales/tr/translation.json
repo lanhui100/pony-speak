@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Model adı yazın",
           "refreshModels": "Modelleri Yenile"
         },
+        "decisionEnabled": {
+          "title": "Karar Modelini Etkinleştir",
+          "description": "Karar modelinin düzenleme öncesi yönlendirme ve anlamsal koruma kontrollerine katılıp katılmayacağını belirler. Tüm karar modeli çağrılarını ve yönlendirmeyi tek tıkla kapatmak için devre dışı bırakın."
+        },
         "decisionModel": {
           "title": "Karar Modeli",
           "description": "İsteğe bağlı. Aynı sağlayıcı ve API anahtarını kullanarak niyet yönlendirme ve anlamsal koruma için hafif model. Devre dışı bırakmak için boş bırakın.",

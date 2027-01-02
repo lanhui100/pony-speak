@@ -9,6 +9,7 @@ import {
   SettingContainer,
   SettingsGroup,
   Textarea,
+  ToggleSwitch,
 } from "@/components/ui";
 import { Button } from "../../ui/Button";
 import { ResetButton } from "../../ui/ResetButton";
@@ -182,7 +183,21 @@ const PostProcessingSettingsApiComponent: React.FC = () => {
             </div>
           </SettingContainer>
 
-          {state.isCustomProvider && (
+          {(state.isCustomProvider || state.decisionEnabled) && (
+            <ToggleSwitch
+              checked={state.decisionEnabled}
+              onChange={state.handleDecisionEnabledChange}
+              isUpdating={state.isDecisionEnabledUpdating}
+              label={t("settings.postProcessing.api.decisionEnabled.title")}
+              description={t(
+                "settings.postProcessing.api.decisionEnabled.description",
+              )}
+              descriptionMode="tooltip"
+              grouped={true}
+            />
+          )}
+
+          {state.isCustomProvider && state.decisionEnabled && (
             <SettingContainer
               title={t("settings.postProcessing.api.decisionModel.title")}
               description={t(

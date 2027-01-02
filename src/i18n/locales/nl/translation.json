@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Typ een modelnaam",
           "refreshModels": "Modellen verversen"
         },
+        "decisionEnabled": {
+          "title": "Beslismodel inschakelen",
+          "description": "Bepaalt of het beslismodel deelneemt aan routing vóór het polijsten en semantische controles. Schakel uit om alle aanroepen en routing met één klik te stoppen."
+        },
         "decisionModel": {
           "title": "Beslissingsmodel",
           "description": "Optioneel. Lichtgewicht model voor intentieroutering en semantische bewaking via dezelfde provider en API-sleutel. Laat leeg om uit te schakelen.",

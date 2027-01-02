@@ -13,10 +13,10 @@ pub const DEFAULT_DECISION_MODEL: &str = "gemini-decision-2";
 pub const DEFAULT_GOOGLE_DECISIONS_URL: &str =
     "https://generativelanguage.googleapis.com/v1beta/decisions";
 
-/// Pre-polish routing timeout. Set to 4s during the quality-first phase so
-/// remote SystemOne proxies (~1–3s tail latency) reliably complete scene/visual
-/// routing before falling back to static app-category heuristics.
-pub const DEFAULT_PTT_TIMEOUT: Duration = Duration::from_secs(4);
+/// Pre-polish routing timeout. Tightened to 2s so slow remote SystemOne
+/// proxies fail fast and fall back to static app-category heuristics without
+/// stalling dictation polishing.
+pub const DEFAULT_PTT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Relaxed timeout for background post-polish semantic guardrail checks.
 pub const DEFAULT_GUARDRAIL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,7 +25,7 @@ pub const DEFAULT_GUARDRAIL_TIMEOUT: Duration = Duration::from_secs(5);
 /// style hint with Decision 2's semantic `scene` classification.
 pub const DECISION_SCENE_MIN_CONFIDENCE: f32 = 0.6;
 
-const DECISION_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const DECISION_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const DECISION_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 const DECISION_TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 const DECISION_PREWARM_TIMEOUT: Duration = Duration::from_millis(800);
@@ -686,7 +686,7 @@ impl DecisionClient {
     }
 
     /// Single-pass multi-question routing call guarded by `ptt_timeout`
-    /// (default `4s`). Returns `None` on timeout, error, or malformed response.
+    /// (default `2s`). Returns `None` on timeout, error, or malformed response.
     pub async fn route_utterance(
         &self,
         draft: &str,
@@ -1044,6 +1044,7 @@ mod tests {
             Some(DEFAULT_GOOGLE_DECISIONS_URL)
         );
         assert_eq!(client.config().model, DEFAULT_DECISION_MODEL);
+        assert_eq!(client.config().ptt_timeout, Duration::from_secs(2));
         assert_eq!(client.config().ptt_timeout, DEFAULT_PTT_TIMEOUT);
         assert!(client.should_attempt_ptt_routing());
 

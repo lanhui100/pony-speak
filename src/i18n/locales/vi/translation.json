@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Nhập tên mô hình",
           "refreshModels": "Làm mới mô hình"
         },
+        "decisionEnabled": {
+          "title": "Bật mô hình quyết định",
+          "description": "Kiểm soát việc mô hình quyết định tham gia định tuyến trước khi trau chuốt và kiểm tra ngữ nghĩa. Tắt để vô hiệu hóa ngay mọi lệnh gọi và định tuyến mà không xóa tên mô hình."
+        },
         "decisionModel": {
           "title": "Mô hình quyết định",
           "description": "Tùy chọn. Mô hình gọn nhẹ cho định tuyến ý định và kiểm soát ngữ nghĩa dùng chung nhà cung cấp và khóa API. Để trống để tắt.",

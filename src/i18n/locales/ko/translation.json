@@ -739,6 +739,10 @@
           "placeholderNoOptions": "모델 이름 입력",
           "refreshModels": "모델 새로고침"
         },
+        "decisionEnabled": {
+          "title": "결정 모델 사용",
+          "description": "다듬기 전 라우팅 판단과 다듬기 후 의미 가드레일에 결정 모델이 참여할지 제어합니다. 끄면 모델 이름을 유지한 채 모든 결정 모델 호출과 라우팅을 한 번에 비활성화합니다."
+        },
         "decisionModel": {
           "title": "결정 모델",
           "description": "선택 사항. 동일한 공급자의 결정 모델(예: gemini-decision-2)을 사용합니다. 비워 두면 비활성화됩니다.",

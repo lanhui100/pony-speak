@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Modellnamen eingeben",
           "refreshModels": "Modelle aktualisieren"
         },
+        "decisionEnabled": {
+          "title": "Entscheidungsmodell aktivieren",
+          "description": "Steuert, ob das Entscheidungsmodell am Pre-Polish-Routing und an semantischen Schutzprüfungen teilnimmt. Ausschalten deaktiviert alle Aufrufe und das Routing sofort."
+        },
         "decisionModel": {
           "title": "Entscheidungsmodell",
           "description": "Optional. Leichtgewichtiges Modell für Absichts-Routing und semantische Prüfung über denselben Anbieter und API-Schlüssel. Zum Deaktivieren leer lassen.",

@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Tapez un nom de modèle",
           "refreshModels": "Actualiser les modèles"
         },
+        "decisionEnabled": {
+          "title": "Activer le modèle de décision",
+          "description": "Contrôle la participation du modèle de décision au routage avant polissage et aux garde-fous sémantiques. Désactivez-le pour couper immédiatement tous ses appels et son routage."
+        },
         "decisionModel": {
           "title": "Modèle de décision",
           "description": "Optionnel. Modèle léger pour le routage d'intention et le contrôle sémantique via le même fournisseur et la même clé API. Laissez vide pour désactiver.",

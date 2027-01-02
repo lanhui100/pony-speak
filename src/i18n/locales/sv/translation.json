@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Ange ett modellnamn",
           "refreshModels": "Uppdatera modeller"
         },
+        "decisionEnabled": {
+          "title": "Aktivera beslutsmodell",
+          "description": "Styr om beslutsmodellen deltar i routing före polering och semantiska skyddskontroller. Stäng av för att inaktivera alla anrop och all routing med ett klick."
+        },
         "decisionModel": {
           "title": "Beslutsmodell",
           "description": "Valfri. Lättviktsmodell för avsiktsdirigering och semantisk kontroll med samma leverantör och API-nyckel. Lämna tomt för att inaktivera.",

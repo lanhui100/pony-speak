@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Zadejte název modelu",
           "refreshModels": "Obnovit modely"
         },
+        "decisionEnabled": {
+          "title": "Povolit rozhodovací model",
+          "description": "Řídí, zda se rozhodovací model podílí na směrování před úpravou a sémantických kontrolách. Vypnutím jedním kliknutím zastavíte veškeré volání a směrování rozhodovacího modelu."
+        },
         "decisionModel": {
           "title": "Rozhodovací model",
           "description": "Volitelné. Lehký model pro směrování záměru a sémantickou kontrolu využívající stejného poskytovatele a API klíč. Ponechte prázdné pro vypnutí.",

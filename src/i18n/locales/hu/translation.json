@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Írd be a modell nevét",
           "refreshModels": "Modellek frissítése"
         },
+        "decisionEnabled": {
+          "title": "Döntési modell engedélyezése",
+          "description": "Szabályozza, hogy a döntési modell részt vegyen-e a csiszolás előtti útválasztásban és a szemantikai ellenőrzésekben. Kikapcsolva egy kattintással minden hívás és útválasztás leáll."
+        },
         "decisionModel": {
           "title": "Döntési modell",
           "description": "Opcionális. Könnyűsúlyú modell szándékirányításhoz és szemantikai védelemhez ugyanazzal a szolgáltatóval és API-kulccsal. Hagyja üresen a kikapcsoláshoz.",
