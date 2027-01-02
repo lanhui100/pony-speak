@@ -456,6 +456,9 @@ impl TranscriptionManager {
     }
 
     pub fn is_model_loaded(&self) -> bool {
+        if get_settings(&self.app_handle).remote_asr_enabled {
+            return true;
+        }
         // A transcribe-cpp model stays loaded while it is busy, so a batch
         // run or stream in progress never reads as "unloaded".
         self.engine.loaded().is_some()
@@ -792,6 +795,9 @@ impl TranscriptionManager {
     /// loading, and returns whether it did. Only a dictation sets
     /// `raise_notice`: file jobs and Settings report their own failures.
     pub fn initiate_model_load(&self, raise_notice: bool) -> bool {
+        if get_settings(&self.app_handle).remote_asr_enabled {
+            return false;
+        }
         let mut is_loading = self.is_loading.lock().unwrap();
         if *is_loading {
             return false;
@@ -980,51 +986,64 @@ impl TranscriptionManager {
             // cancelled/failed sessions can never leak into a new utterance's polish.
             crate::actions::clear_interim_preview_history();
 
-            // The loaded model (not the ModelManager copy) is the source of truth
-            // for run-path capabilities.
-            let Some(info) = self.engine.loaded() else {
-                info!(
-                    "Live preview: model '{}' is not a loaded transcribe-cpp model; \
-                     streaming is unavailable, using batch transcription",
-                    model_id
-                );
-                self.router.pause_audio_if_owner(&cancelled);
-                if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
-                    continue 'session_loop;
-                }
-                self.router.clear_if_owner(&cancelled);
-                return;
-            };
-            let caps = &info.capabilities;
-            info!(
-                "Live preview: model '{}' arch='{}' variant='{}' supports_streaming={} \
-                 supports_translate={} languages={:?}",
-                model_id,
-                info.arch,
-                info.variant,
-                caps.supports_streaming,
-                caps.supports_translate,
-                caps.languages,
-            );
             let settings = get_settings(&self.app_handle);
-            let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
-            let plan = self.language_plan(&settings, &model_id, &info);
-            let mode = live_decode_with_policy(
-                ModelTraits::of(&info),
-                settings.long_form_chunking,
-                live_preview_enabled,
-                plan.detects(),
-            );
-            let Some(mut session) =
-                LiveSession::begin(self, mode, &info, &model_id, parent_cx.clone())
-            else {
-                // Nothing to decode live: the recording is transcribed in batch.
-                self.router.pause_audio_if_owner(&cancelled);
-                if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
-                    continue 'session_loop;
-                }
-                self.router.clear_if_owner(&cancelled);
-                return;
+            let mut session = if settings.remote_asr_enabled {
+                let Some(session) = LiveSession::begin_remote(self, &settings) else {
+                    self.router.pause_audio_if_owner(&cancelled);
+                    if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
+                        continue 'session_loop;
+                    }
+                    self.router.clear_if_owner(&cancelled);
+                    return;
+                };
+                session
+            } else {
+                // The loaded model (not the ModelManager copy) is the source of truth
+                // for run-path capabilities.
+                let Some(info) = self.engine.loaded() else {
+                    info!(
+                        "Live preview: model '{}' is not a loaded transcribe-cpp model; \
+                         streaming is unavailable, using batch transcription",
+                        model_id
+                    );
+                    self.router.pause_audio_if_owner(&cancelled);
+                    if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
+                        continue 'session_loop;
+                    }
+                    self.router.clear_if_owner(&cancelled);
+                    return;
+                };
+                let caps = &info.capabilities;
+                info!(
+                    "Live preview: model '{}' arch='{}' variant='{}' supports_streaming={} \
+                     supports_translate={} languages={:?}",
+                    model_id,
+                    info.arch,
+                    info.variant,
+                    caps.supports_streaming,
+                    caps.supports_translate,
+                    caps.languages,
+                );
+                let live_preview_enabled = settings.overlay_style == OverlayStyle::Live;
+                let plan = self.language_plan(&settings, &model_id, &info);
+                let mode = live_decode_with_policy(
+                    ModelTraits::of(&info),
+                    settings.long_form_chunking,
+                    live_preview_enabled,
+                    plan.detects(),
+                );
+                let Some(session) =
+                    LiveSession::begin(self, mode, &info, &model_id, parent_cx.clone())
+                else {
+                    // Nothing to decode live: the recording is transcribed in batch.
+                    self.router.pause_audio_if_owner(&cancelled);
+                    if drain_until_finalize_or_reload(&rx, &cancelled) == DrainOutcome::Reload {
+                        continue 'session_loop;
+                    }
+                    self.router.clear_if_owner(&cancelled);
+                    return;
+                };
+                session
             };
             self.router.resume_audio_if_owner(&cancelled);
             self.touch_activity();
@@ -1305,10 +1324,32 @@ impl TranscriptionManager {
             );
         }
 
-        let active_model = self.get_current_model().or_else(|| {
-            (!settings.selected_model.is_empty()).then(|| settings.selected_model.clone())
-        });
-        let loaded_info = self.engine.loaded();
+        let (active_model, backend, device, on_gpu) = if settings.remote_asr_enabled {
+            let remote_model = settings
+                .remote_asr_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(crate::remote_asr::DEFAULT_QWEN_AUDIO_4_MODEL)
+                .to_string();
+            (
+                Some(remote_model),
+                Some("qwen-audio-4-ws".to_string()),
+                Some("cloud".to_string()),
+                None,
+            )
+        } else {
+            let active_model = self.get_current_model().or_else(|| {
+                (!settings.selected_model.is_empty()).then(|| settings.selected_model.clone())
+            });
+            let loaded_info = self.engine.loaded();
+            (
+                active_model,
+                loaded_info.as_ref().map(|i| i.backend.clone()),
+                loaded_info.as_ref().map(|i| i.device.clone()),
+                loaded_info.as_ref().map(|i| i.on_gpu),
+            )
+        };
         let rtf = if audio_secs > 0.0 {
             elapsed_secs / audio_secs
         } else {
@@ -1316,9 +1357,9 @@ impl TranscriptionManager {
         };
         let metrics = crate::observability::TranscriptionMetadata {
             model: active_model,
-            backend: loaded_info.as_ref().map(|i| i.backend.clone()),
-            device: loaded_info.as_ref().map(|i| i.device.clone()),
-            on_gpu: loaded_info.as_ref().map(|i| i.on_gpu),
+            backend,
+            device,
+            on_gpu,
             audio_duration_ms: (audio_secs * 1000.0).round() as i64,
             rtf,
             language: Some(language.intent().to_string()),
@@ -1340,6 +1381,34 @@ impl TranscriptionManager {
     /// Decode a whole clip with the loaded model, loading it first if a load
     /// is under way.
     fn decode_batch(&self, audio: Vec<f32>) -> Result<RunOutcome> {
+        let settings = get_settings(&self.app_handle);
+        if settings.remote_asr_enabled {
+            let mut config =
+                crate::remote_asr::qwen_audio_4::QwenAudio4Config::from_settings(&settings)?;
+            if settings.context_session_memory_enabled {
+                config.context_utterances =
+                    crate::remote_asr::qwen_audio_4::recent_remote_utterance_memory().snapshot();
+            } else {
+                crate::remote_asr::qwen_audio_4::recent_remote_utterance_memory().clear();
+            }
+            let setup = remote_run_setup(&settings);
+            let result = crate::remote_asr::qwen_audio_4::transcribe_batch(config, &audio)?;
+            if get_settings(&self.app_handle).context_session_memory_enabled {
+                if !result.text.trim().is_empty() {
+                    crate::remote_asr::qwen_audio_4::recent_remote_utterance_memory()
+                        .push(&result.text);
+                }
+            } else {
+                crate::remote_asr::qwen_audio_4::recent_remote_utterance_memory().clear();
+            }
+            return Ok(RunOutcome {
+                setup,
+                text: result.text,
+                model_detected_language: result.language,
+                chunk_count: Some(1),
+                mean_token_confidence: None,
+            });
+        }
         // A cancel from here on (during the model-load wait or chunk planning
         // included) stops every run of this transcription.
         let mark = self.engine.cancel_mark();
@@ -1623,6 +1692,46 @@ impl RunSetup {
             ),
             model_detected_language,
         )
+    }
+}
+
+/// Builds a `RunSetup` for remote ASR models (e.g. `qwen-audio-4-asr-streaming`)
+/// that do not require a locally loaded `transcribe-cpp` engine.
+fn remote_run_setup(settings: &AppSettings) -> RunSetup {
+    let selected = settings.selected_language.trim();
+    let (language, applied_language_hint) = if selected.is_empty() || selected == "auto" {
+        (
+            LanguageDecision {
+                language: None,
+                source: LanguageSource::Model,
+            },
+            None,
+        )
+    } else {
+        let code = match selected {
+            "zh-Hans" | "zh-Hant" => "zh".to_string(),
+            other => other.to_string(),
+        };
+        (
+            LanguageDecision {
+                language: Some(code.clone()),
+                source: LanguageSource::Selected,
+            },
+            Some(code),
+        )
+    };
+    let mut run_options = RunOptions::default();
+    if let Some(vocab) =
+        crate::remote_asr::qwen_audio_4::build_instant_vocabulary(&settings.custom_words)
+    {
+        run_options.vocabulary = vocab.into_keys().collect();
+    }
+    RunSetup {
+        run_options,
+        language,
+        languages: Vec::new(),
+        applied_language_hint,
+        output_was_translated: false,
     }
 }
 

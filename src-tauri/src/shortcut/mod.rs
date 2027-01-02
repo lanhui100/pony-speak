@@ -1373,6 +1373,107 @@ pub fn change_decision_api_key_setting(
 
 #[tauri::command]
 #[specta::specta]
+pub fn change_remote_asr_enabled_setting(app: AppHandle, enabled: bool) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_enabled = enabled;
+    if enabled
+        && settings
+            .remote_asr_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        settings.remote_asr_model = Some(crate::remote_asr::DEFAULT_QWEN_AUDIO_4_MODEL.to_string());
+    }
+    if enabled
+        && settings
+            .remote_asr_region
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+    {
+        settings.remote_asr_region = Some(crate::remote_asr::DEFAULT_REMOTE_ASR_REGION.to_string());
+    }
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_asr_model_setting(
+    app: AppHandle,
+    model: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_model = normalize_optional_setting(model);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_asr_region_setting(
+    app: AppHandle,
+    region: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_region = normalize_optional_setting(region);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_asr_workspace_id_setting(
+    app: AppHandle,
+    workspace_id: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_workspace_id = normalize_optional_setting(workspace_id);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_asr_custom_url_setting(
+    app: AppHandle,
+    url: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_custom_url = normalize_optional_setting(url);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_asr_api_key_setting(
+    app: AppHandle,
+    api_key: Option<String>,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_api_key = normalize_optional_setting(api_key);
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_asr_disfluency_removal_setting(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_asr_disfluency_removal = enabled;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn change_post_process_base_url_setting(
     app: AppHandle,
     provider_id: String,

@@ -13,12 +13,15 @@ use super::chunked::{ChunkSetup, ChunkedDecode, PendingSetup};
 use super::policy::LiveDecode;
 use super::preview::ChunkedPreviewDecode;
 use super::{
-    emit_stream_text, join_chunks, lock_perf, PreviewScript, RunOutcome, RunSetup,
-    StreamFinalizeReply, StreamPerf, TranscriptionManager,
+    emit_stream_text, join_chunks, lock_perf, remote_run_setup, PreviewScript, RunOutcome,
+    RunSetup, StreamFinalizeReply, StreamPerf, TranscriptionManager,
 };
 use crate::audio_toolkit::OutputLanguageEvidence;
 use crate::engine_supervisor::{EngineError, LoadedInfo, StreamHandle, StreamProgress};
+use crate::remote_asr::qwen_audio_4::{recent_remote_utterance_memory, QwenAudio4Config};
+use crate::remote_asr::{RemoteStreamHandle, RemoteStreamSnapshot};
 use crate::settings::{get_settings, AppSettings};
+use std::time::Duration;
 
 /// One recording's live decode.
 pub(super) struct LiveSession<'a> {
@@ -28,6 +31,8 @@ pub(super) struct LiveSession<'a> {
 enum LiveDecoder<'a> {
     /// With the run setup its result finishes with.
     Stream(StreamSession<'a>, Box<RunSetup>),
+    /// Remote WebSocket streaming ASR (e.g. Alibaba Cloud `qwen-audio-4-asr-streaming`).
+    RemoteStream(RemoteStreamSession, Box<RunSetup>),
     /// App-layer adaptive chunked preview for non-streaming models.
     ChunkedPreview(Box<ChunkedPreviewDecode<'a>>),
     /// Its setup is resolved by its first chunk.
@@ -97,6 +102,21 @@ impl<'a> LiveSession<'a> {
         Some(Self { decoder })
     }
 
+    /// Begins a remote WebSocket streaming ASR session (e.g. Qwen-Audio-4).
+    /// Returns `None` if configuration or startup fails so the caller can fall
+    /// back to batch decode (which will surface the exact error).
+    pub(super) fn begin_remote(
+        tm: &'a TranscriptionManager,
+        settings: &AppSettings,
+    ) -> Option<Self> {
+        crate::actions::clear_interim_preview_history();
+        let setup = remote_run_setup(settings);
+        let session = RemoteStreamSession::begin(tm, settings, &setup)?;
+        Some(Self {
+            decoder: LiveDecoder::RemoteStream(session, Box::new(setup)),
+        })
+    }
+
     pub(super) fn wants_idle_tick(&self) -> bool {
         matches!(self.decoder, LiveDecoder::ChunkedPreview(_))
     }
@@ -110,6 +130,7 @@ impl<'a> LiveSession<'a> {
     pub(super) fn feed(&mut self, pcm: Vec<f32>) {
         match &mut self.decoder {
             LiveDecoder::Stream(stream, _) => stream.feed(pcm),
+            LiveDecoder::RemoteStream(remote, _) => remote.feed(pcm),
             LiveDecoder::ChunkedPreview(preview) => preview.feed(pcm),
             LiveDecoder::Chunked(chunks) => chunks.push(pcm),
         }
@@ -120,6 +141,7 @@ impl<'a> LiveSession<'a> {
     pub(super) fn feed_final(&mut self, pcm: Vec<f32>) {
         match &mut self.decoder {
             LiveDecoder::Stream(stream, _) => stream.feed(pcm),
+            LiveDecoder::RemoteStream(remote, _) => remote.feed(pcm),
             LiveDecoder::ChunkedPreview(preview) => preview.push_final_tail(pcm),
             LiveDecoder::Chunked(chunks) => chunks.push(pcm),
         }
@@ -131,6 +153,17 @@ impl<'a> LiveSession<'a> {
         match self.decoder {
             LiveDecoder::Stream(stream, setup) => {
                 Ok(stream
+                    .finish()?
+                    .map(|(text, model_detected_language)| RunOutcome {
+                        setup: *setup,
+                        text,
+                        model_detected_language,
+                        chunk_count: Some(1),
+                        mean_token_confidence: None,
+                    }))
+            }
+            LiveDecoder::RemoteStream(remote, setup) => {
+                Ok(remote
                     .finish()?
                     .map(|(text, model_detected_language)| RunOutcome {
                         setup: *setup,
@@ -306,5 +339,97 @@ impl<'a> StreamSession<'a> {
         };
         lock_perf(&self.perf).log_finalized(chars);
         result
+    }
+}
+
+/// A remote WebSocket streaming ASR session (`qwen-audio-4-asr-streaming`)
+/// emitting live `committed` / `tentative` snapshots to the overlay.
+struct RemoteStreamSession {
+    handle: Option<RemoteStreamHandle>,
+    app_handle: tauri::AppHandle,
+}
+
+impl RemoteStreamSession {
+    fn begin(tm: &TranscriptionManager, settings: &AppSettings, setup: &RunSetup) -> Option<Self> {
+        let mut config = match QwenAudio4Config::from_settings(settings) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                error!("Remote ASR streaming config invalid: {e}");
+                return None;
+            }
+        };
+        if settings.context_session_memory_enabled {
+            config.context_utterances = recent_remote_utterance_memory().snapshot();
+        } else {
+            recent_remote_utterance_memory().clear();
+        }
+
+        let output_language = setup.output_language(settings, None);
+        let app_handle = tm.app_handle.clone();
+        let preview_script = PreviewScript::new(settings.chinese_script, &output_language);
+
+        let handle = match RemoteStreamHandle::start(
+            config.clone(),
+            move |snapshot: RemoteStreamSnapshot| {
+                let (committed, tentative) =
+                    preview_script.convert(&snapshot.committed, &snapshot.tentative);
+                emit_stream_text(&app_handle, &committed, &tentative);
+            },
+        ) {
+            Ok(handle) => handle,
+            Err(e) => {
+                error!("Failed to start remote ASR stream: {e}");
+                return None;
+            }
+        };
+
+        tm.stream_active.store(true, Ordering::Release);
+        info!(
+            "Live remote streaming transcription started (model '{}', region '{}')",
+            config.model, config.region
+        );
+        Some(Self {
+            handle: Some(handle),
+            app_handle: tm.app_handle.clone(),
+        })
+    }
+
+    fn feed(&mut self, pcm: Vec<f32>) {
+        if let Some(handle) = &self.handle {
+            handle.feed(pcm);
+        }
+    }
+
+    fn finish(mut self) -> Result<Option<Decoded>, EngineError> {
+        let Some(handle) = self.handle.take() else {
+            return Ok(None);
+        };
+        match handle.finish(Duration::from_secs(15)) {
+            Ok(result) => {
+                if result.text.trim().is_empty() {
+                    info!("Remote live transcription produced no text; retrying in batch");
+                    Ok(None)
+                } else {
+                    if get_settings(&self.app_handle).context_session_memory_enabled {
+                        recent_remote_utterance_memory().push(&result.text);
+                    } else {
+                        recent_remote_utterance_memory().clear();
+                    }
+                    Ok(Some((result.text, result.language)))
+                }
+            }
+            Err(e) => {
+                error!("Remote live transcription failed ({e}); falling back to batch");
+                Ok(None)
+            }
+        }
+    }
+}
+
+impl Drop for RemoteStreamSession {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.cancel();
+        }
     }
 }

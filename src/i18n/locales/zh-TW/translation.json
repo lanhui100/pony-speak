@@ -1093,6 +1093,46 @@
       "empty": "尚無錯誤或警告日誌記錄。",
       "noMatches": "沒有符合目前篩選條件的日誌。",
       "loadError": "讀取錯誤日誌失敗：{{error}}"
+    },
+    "remoteAsr": {
+      "title": "雲端串流辨識（Qwen-Audio-4）",
+      "enable": {
+        "label": "啟用 Qwen-Audio-4 串流辨識",
+        "description": "透過 WebSocket 呼叫阿里雲百煉 qwen-audio-4-asr-streaming 取代本地模型，方便直接比較辨識品質與延遲。"
+      },
+      "region": {
+        "title": "地區 / 端點",
+        "description": "選擇阿里雲百煉服務地區或自訂 WebSocket 位址。"
+      },
+      "regions": {
+        "beijing": "北京 (cn-beijing)",
+        "singapore": "新加坡 (ap-southeast-1)",
+        "frankfurt": "法蘭克福 (eu-central-1)",
+        "custom": "自訂 WebSocket 位址"
+      },
+      "customUrl": {
+        "title": "WebSocket 位址",
+        "description": "完整的 wss:// 端點或主機位址（預設補齊 /api-ws/v1/inference）。",
+        "placeholder": "wss://.../api-ws/v1/inference"
+      },
+      "workspaceId": {
+        "title": "工作空間 ID（選填）",
+        "description": "阿里雲百煉工作空間 ID（用於 wss://{WorkspaceId}.{region}.maas.aliyuncs.com）。留空將使用預設 DashScope 主機或 DASHSCOPE_WORKSPACE_ID。",
+        "placeholder": "ws-xxxxxxxx（選填）"
+      },
+      "apiKey": {
+        "title": "DashScope API Key",
+        "description": "阿里雲百煉 Bearer Token。留空時自動回退讀取環境變數 DASHSCOPE_API_KEY。",
+        "placeholder": "sk-...（或使用 DASHSCOPE_API_KEY）"
+      },
+      "model": {
+        "title": "模型 ID",
+        "description": "DashScope 串流語音辨識模型識別碼。"
+      },
+      "disfluencyRemoval": {
+        "label": "伺服器端語氣順滑",
+        "description": "啟用 Qwen-Audio-4 的 disfluency_removal_enabled，在伺服器端自動移除贅詞與重複修正。"
+      }
     }
   },
   "footer": {

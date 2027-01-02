@@ -700,6 +700,28 @@ pub struct AppSettings {
     /// Optional API key for the Decision 2 gateway.
     #[serde(default)]
     pub decision_api_key: Option<String>,
+    /// Use remote streaming ASR (Alibaba Cloud Qwen-Audio-4) instead of the
+    /// local model for live dictation and batch transcription.
+    #[serde(default)]
+    pub remote_asr_enabled: bool,
+    /// Remote ASR model identifier (defaults to `qwen-audio-4-asr-streaming`).
+    #[serde(default)]
+    pub remote_asr_model: Option<String>,
+    /// DashScope region (`beijing`, `singapore`, `frankfurt`, or `custom`).
+    #[serde(default)]
+    pub remote_asr_region: Option<String>,
+    /// Optional Alibaba Cloud Model Studio Workspace ID for regional endpoints.
+    #[serde(default)]
+    pub remote_asr_workspace_id: Option<String>,
+    /// Optional custom WebSocket/Base URL (used when `remote_asr_region == "custom"`).
+    #[serde(default)]
+    pub remote_asr_custom_url: Option<String>,
+    /// DashScope API key for remote ASR.
+    #[serde(default)]
+    pub remote_asr_api_key: Option<String>,
+    /// Whether to enable Qwen-Audio-4's built-in disfluency removal / text polishing.
+    #[serde(default)]
+    pub remote_asr_disfluency_removal: bool,
 }
 
 pub use crate::audio_toolkit::audio::DenoiserBackend;
@@ -1508,6 +1530,13 @@ pub fn get_default_settings() -> AppSettings {
         decision_base_url: None,
         decision_model: None,
         decision_api_key: None,
+        remote_asr_enabled: false,
+        remote_asr_model: None,
+        remote_asr_region: None,
+        remote_asr_workspace_id: None,
+        remote_asr_custom_url: None,
+        remote_asr_api_key: None,
+        remote_asr_disfluency_removal: false,
     }
 }
 

@@ -1093,6 +1093,46 @@
       "empty": "暂无错误或警告日志记录。",
       "noMatches": "没有匹配当前筛选条件的日志。",
       "loadError": "读取错误日志失败：{{error}}"
+    },
+    "remoteAsr": {
+      "title": "云端流式识别（Qwen-Audio-4）",
+      "enable": {
+        "label": "启用 Qwen-Audio-4 流式识别",
+        "description": "通过 WebSocket 调用阿里云百炼 qwen-audio-4-asr-streaming 替代本地模型，方便直接对比识别效果与延迟。"
+      },
+      "region": {
+        "title": "地域 / 接入点",
+        "description": "选择阿里云百炼服务地域或自定义 WebSocket 地址。"
+      },
+      "regions": {
+        "beijing": "北京 (cn-beijing)",
+        "singapore": "新加坡 (ap-southeast-1)",
+        "frankfurt": "法兰克福 (eu-central-1)",
+        "custom": "自定义 WebSocket 地址"
+      },
+      "customUrl": {
+        "title": "WebSocket 地址",
+        "description": "完整的 wss:// 接入地址或域名（默认补全 /api-ws/v1/inference）。",
+        "placeholder": "wss://.../api-ws/v1/inference"
+      },
+      "workspaceId": {
+        "title": "业务空间 ID（可选）",
+        "description": "阿里云百炼业务空间 ID（用于 wss://{WorkspaceId}.{region}.maas.aliyuncs.com）。留空将使用默认 DashScope 域名或 DASHSCOPE_WORKSPACE_ID。",
+        "placeholder": "ws-xxxxxxxx（可选）"
+      },
+      "apiKey": {
+        "title": "DashScope API Key",
+        "description": "阿里云百炼 Bearer Token。留空时自动回退读取环境变量 DASHSCOPE_API_KEY。",
+        "placeholder": "sk-...（或使用 DASHSCOPE_API_KEY）"
+      },
+      "model": {
+        "title": "模型 ID",
+        "description": "DashScope 流式语音识别模型标识。"
+      },
+      "disfluencyRemoval": {
+        "label": "服务端顺滑去口语",
+        "description": "开启 Qwen-Audio-4 的 disfluency_removal_enabled，在服务端自动去除口头禅与重复修正。"
+      }
     }
   },
   "footer": {
