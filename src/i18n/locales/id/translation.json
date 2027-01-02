@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Ketik nama model",
           "refreshModels": "Segarkan model"
         },
+        "decisionEnabled": {
+          "title": "Aktifkan Model Keputusan",
+          "description": "Mengatur apakah model keputusan ikut serta dalam perutean pra-pemolesan dan pemeriksaan semantik. Matikan untuk menonaktifkan semua panggilan dan perutean model keputusan sekaligus."
+        },
         "decisionModel": {
           "title": "Model Keputusan",
           "description": "Opsional. Model ringan untuk perutean niat dan pagar pengaman semantik menggunakan penyedia dan kunci API yang sama. Kosongkan untuk menonaktifkan.",

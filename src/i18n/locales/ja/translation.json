@@ -739,6 +739,10 @@
           "placeholderNoOptions": "モデル名を入力",
           "refreshModels": "モデルを更新"
         },
+        "decisionEnabled": {
+          "title": "判定モデルを有効にする",
+          "description": "整形前のルーティング判断や整形後のセマンティックガードレールに判定モデルを使用します。オフにすると、設定したモデル名を保持したまま判定モデルの関与とルーティングをすべて停止します。"
+        },
         "decisionModel": {
           "title": "判定モデル",
           "description": "任意。同じプロバイダーの判定モデル（例: gemini-decision-2）を使用します。空欄で無効。",

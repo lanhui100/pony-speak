@@ -28,6 +28,9 @@ type PostProcessProviderState = {
   handleModelChange: (value: string) => void;
   modelOptions: ModelOption[];
   isModelUpdating: boolean;
+  decisionEnabled: boolean;
+  isDecisionEnabledUpdating: boolean;
+  handleDecisionEnabledChange: (enabled: boolean) => void;
   decisionModel: string;
   decisionModelOptions: ModelOption[];
   isDecisionModelUpdating: boolean;
@@ -79,6 +82,7 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
   const apiFormat = selectedProvider?.api_format ?? "openai";
   const apiKey = settings?.post_process_api_keys?.[selectedProviderId] ?? "";
   const model = settings?.post_process_models?.[selectedProviderId] ?? "";
+  const decisionEnabled = Boolean(settings?.decision_enabled);
   const decisionModel = settings?.decision_model ?? "";
 
   const providerOptions = useMemo<DropdownOption[]>(() => {
@@ -188,6 +192,13 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
     [selectedProviderId, updatePostProcessModel],
   );
 
+  const handleDecisionEnabledChange = useCallback(
+    (enabled: boolean) => {
+      void updateSetting("decision_enabled", enabled);
+    },
+    [updateSetting],
+  );
+
   const handleDecisionModelSelect = useCallback(
     (value: string) => {
       const trimmed = value.trim();
@@ -269,6 +280,7 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
   const isModelUpdating = isUpdating(
     `post_process_model:${selectedProviderId}`,
   );
+  const isDecisionEnabledUpdating = isUpdating("decision_enabled");
   const isDecisionModelUpdating = isUpdating("decision_model");
   const isFetchingModels = isUpdating(
     `post_process_models_fetch:${selectedProviderId}`,
@@ -298,6 +310,9 @@ export const usePostProcessProviderState = (): PostProcessProviderState => {
     handleModelChange,
     modelOptions,
     isModelUpdating,
+    decisionEnabled,
+    isDecisionEnabledUpdating,
+    handleDecisionEnabledChange,
     decisionModel,
     decisionModelOptions,
     isDecisionModelUpdating,

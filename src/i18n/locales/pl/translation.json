@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Wpisz nazwę modelu",
           "refreshModels": "Odśwież modele"
         },
+        "decisionEnabled": {
+          "title": "Włącz model decyzyjny",
+          "description": "Określa, czy model decyzyjny bierze udział w routingu przed redakcją i w kontroli semantycznej. Wyłącz, aby jednym kliknięciem wyłączyć wszystkie wywołania i routing."
+        },
         "decisionModel": {
           "title": "Model decyzyjny",
           "description": "Opcjonalny. Lekki model do kierowania intencją i kontroli semantycznej korzystający z tego samego dostawcy i klucza API. Pozostaw puste, aby wyłączyć.",

@@ -739,6 +739,10 @@
           "placeholderNoOptions": "输入模型名称",
           "refreshModels": "刷新模型"
         },
+        "decisionEnabled": {
+          "title": "启用决策模型",
+          "description": "控制决策模型是否参与润色前路由判断与润色后语义护栏。关闭后将一键停用所有决策模型调用与路由（保留已填模型名）。"
+        },
         "decisionModel": {
           "title": "决策模型",
           "description": "可选，复用同一提供商的决策模型（如 gemini-decision-2），用于路由判断与语义护栏；留空则关闭。",

@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Type a model name",
           "refreshModels": "Refresh models"
         },
+        "decisionEnabled": {
+          "title": "Enable Decision Model",
+          "description": "Control whether the decision model participates in pre-polish routing and post-polish semantic guardrails. Turn off to disable all decision model calls and routing with one click."
+        },
         "decisionModel": {
           "title": "Decision Model",
           "description": "Optional decision model served by the same provider (e.g. gemini-decision-2). Leave empty to disable.",

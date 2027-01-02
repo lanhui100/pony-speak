@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Escriviu el nom d'un model",
           "refreshModels": "Actualitzeu els models"
         },
+        "decisionEnabled": {
+          "title": "Activa el model de decisió",
+          "description": "Controla si el model de decisió participa en l'encaminament previ al polit i les comprovacions semàntiques. Desactiva-ho per aturar totes les crides i l'encaminament del model de decisió."
+        },
         "decisionModel": {
           "title": "Model de decisió",
           "description": "Opcional. Model lleuger per a l'encaminament d'intencions i la supervisió semàntica amb el mateix proveïdor i clau API. Deixeu-lo buit per desactivar-lo.",

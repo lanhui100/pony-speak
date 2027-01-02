@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Digite o nome de um modelo",
           "refreshModels": "Atualizar modelos"
         },
+        "decisionEnabled": {
+          "title": "Ativar modelo de decisão",
+          "description": "Controla se o modelo de decisão participa do roteamento antes do polimento e das verificações semânticas. Desative para desligar todas as chamadas e o roteamento com um clique."
+        },
         "decisionModel": {
           "title": "Modelo de decisão",
           "description": "Opcional. Modelo leve para roteamento de intenção e proteção semântica usando o mesmo provedor e chave de API. Deixe vazio para desativar.",

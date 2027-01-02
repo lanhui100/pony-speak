@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Escribe un nombre de modelo",
           "refreshModels": "Actualizar modelos"
         },
+        "decisionEnabled": {
+          "title": "Activar modelo de decisión",
+          "description": "Controla si el modelo de decisión participa en el enrutamiento previo al pulido y las comprobaciones semánticas. Desactívalo para detener todas las llamadas y el enrutamiento de un clic."
+        },
         "decisionModel": {
           "title": "Modelo de decisión",
           "description": "Opcional. Modelo ligero para enrutamiento de intención y control semántico usando el mismo proveedor y clave API. Déjalo vacío para desactivar.",

@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Digita il nome di un modello",
           "refreshModels": "Aggiorna modelli"
         },
+        "decisionEnabled": {
+          "title": "Abilita modello di decisione",
+          "description": "Controlla se il modello di decisione partecipa al routing prima della rifinitura e ai controlli semantici. Disattiva per bloccare tutte le chiamate e il routing con un clic."
+        },
         "decisionModel": {
           "title": "Modello di decisione",
           "description": "Opzionale. Modello leggero per il routing dell'intento e il controllo semantico con lo stesso provider e chiave API. Lascia vuoto per disattivare.",

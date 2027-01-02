@@ -431,6 +431,12 @@ export const useSettingsStore = create<SettingsStore>()(
           if (key === "decision_model") {
             const normalized = typeof value === "string" ? value.trim() : value;
             patch.decision_enabled = Boolean(normalized);
+          } else if (
+            key === "decision_enabled" &&
+            value === true &&
+            !(state.settings.decision_model ?? "").trim()
+          ) {
+            patch.decision_model = "gemini-decision-2";
           }
           return { settings: { ...state.settings, ...patch } };
         });
@@ -447,6 +453,8 @@ export const useSettingsStore = create<SettingsStore>()(
           const rollback: Partial<Settings> = { [key]: originalValue };
           if (key === "decision_model") {
             rollback.decision_enabled = settings.decision_enabled;
+          } else if (key === "decision_enabled") {
+            rollback.decision_model = settings.decision_model;
           }
           set({ settings: { ...settings, ...rollback } });
         }

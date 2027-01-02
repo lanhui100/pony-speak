@@ -739,6 +739,10 @@
           "placeholderNoOptions": "Skriv et modelnavn",
           "refreshModels": "Opdater modeller"
         },
+        "decisionEnabled": {
+          "title": "Aktivér beslutningsmodel",
+          "description": "Styrer om beslutningsmodellen deltager i routing før polering og semantiske sikkerhedstjek. Slå fra for at deaktivere al deltagelse og routing med ét klik."
+        },
         "decisionModel": {
           "title": "Beslutningsmodel",
           "description": "Valgfri. Letvægtsmodel til hensigtsruting og semantisk kontrol via samme udbyder og API-nøgle. Lad feltet være tomt for at deaktivere.",
