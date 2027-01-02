@@ -5,9 +5,12 @@ import {
   appendRevealedGraphemes,
   commonPrefixLen,
   computeEffectiveRevealBudget,
+  computePreviewBubbleMetrics,
+  computePreviewScrollTarget,
   computeRevealTargetCount,
   nextDampedScrollTop,
   preparePrefixReconcile,
+  shouldMeasureLiveHeight,
   toGraphemes,
 } from "./smoothStream";
 
@@ -91,5 +94,44 @@ assert.equal(s1.next, 50);
 const sSnap = nextDampedScrollTop(99.5, 100, PREVIEW_SCROLL_DAMP);
 assert.equal(sSnap.settled, true);
 assert.equal(sSnap.next, 100);
+
+// 6. Preview bubble metrics: live wrap taller than probe grows to 2 lines without getting stuck at 1 line
+const bounds = { minW: 72, maxW: 480, minH: 38, maxH: 156 };
+assert.deepEqual(computePreviewBubbleMetrics(479.4, 40.2, 60.4, bounds), {
+  width: 480,
+  height: 61,
+});
+// Shrinking back to 1 line when both probe and live content are 1 line (no oscillation)
+assert.deepEqual(computePreviewBubbleMetrics(200, 40, 40, bounds), {
+  width: 200,
+  height: 40,
+});
+// Clamped to max height
+assert.deepEqual(computePreviewBubbleMetrics(500, 180, 210, bounds), {
+  width: 480,
+  height: 156,
+});
+
+// 7. Preview scroll target: never scrolls Line 1 out of view while still growing (<= maxHeight)
+// Mid-transition from 1 line (clientHeight=40) to 2 lines (scrollHeight=60, target=60)
+assert.deepEqual(computePreviewScrollTarget(60, 40, 60, 156), {
+  targetScrollTop: 0,
+  isOverflowing: false,
+});
+// Even right at maxHeight boundary (156px), still no overflow
+assert.deepEqual(computePreviewScrollTarget(156, 120, 156, 156), {
+  targetScrollTop: 0,
+  isOverflowing: false,
+});
+// True overflow beyond maxHeight enables scroll + fade mask without mid-transition overshoot
+assert.deepEqual(computePreviewScrollTarget(200, 140, 156, 156), {
+  targetScrollTop: 44,
+  isOverflowing: true,
+});
+
+// 8. Stale-width guard: skip live height measurement while fixed-stage DOM cap is still at old narrow width
+assert.equal(shouldMeasureLiveHeight(200, 360, true), false);
+assert.equal(shouldMeasureLiveHeight(359.4, 360, true), true);
+assert.equal(shouldMeasureLiveHeight(200, 360, false), true);
 
 console.log("smoothStream: all assertions passed");

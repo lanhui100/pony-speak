@@ -17,9 +17,12 @@ import {
   PREVIEW_SCROLL_DAMP,
   appendRevealedGraphemes,
   computeEffectiveRevealBudget,
+  computePreviewBubbleMetrics,
+  computePreviewScrollTarget,
   computeRevealTargetCount,
   nextDampedScrollTop,
   preparePrefixReconcile,
+  shouldMeasureLiveHeight,
   toGraphemes,
 } from "./smoothStream";
 import { commands, events } from "@/bindings";
@@ -590,6 +593,7 @@ const PreviewOverlay: React.FC = () => {
   }>({ width: PREVIEW_MIN_W, height: PREVIEW_MIN_H });
 
   const capRef = useRef<HTMLDivElement>(null);
+  const targetBubbleHeightRef = useRef<number>(PREVIEW_MIN_H);
   const probeRef = useRef<HTMLDivElement>(null);
   const displayedNodesRef = useRef<GraphemeNode[]>([]);
   const nextGraphemeIdRef = useRef<number>(1);
@@ -642,15 +646,20 @@ const PreviewOverlay: React.FC = () => {
   const kickSmoothScroll = useCallback(() => {
     const cap = capRef.current;
     if (!cap) return;
-    const maxScroll = Math.max(0, cap.scrollHeight - cap.clientHeight);
-    setOverflowing(maxScroll > 1);
+    const { targetScrollTop, isOverflowing } = computePreviewScrollTarget(
+      cap.scrollHeight,
+      cap.clientHeight,
+      targetBubbleHeightRef.current,
+      PREVIEW_MAX_H,
+    );
+    setOverflowing(isOverflowing);
 
-    if (reducedMotion) {
+    if (!isOverflowing || reducedMotion) {
       if (scrollRafRef.current !== null) {
         cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = null;
       }
-      cap.scrollTop = maxScroll;
+      cap.scrollTop = targetScrollTop;
       return;
     }
 
@@ -661,8 +670,19 @@ const PreviewOverlay: React.FC = () => {
         scrollRafRef.current = null;
         return;
       }
-      const target = Math.max(0, el.scrollHeight - el.clientHeight);
-      setOverflowing(target > 1);
+      const { targetScrollTop: target, isOverflowing: overflow } =
+        computePreviewScrollTarget(
+          el.scrollHeight,
+          el.clientHeight,
+          targetBubbleHeightRef.current,
+          PREVIEW_MAX_H,
+        );
+      setOverflowing(overflow);
+      if (!overflow) {
+        el.scrollTop = 0;
+        scrollRafRef.current = null;
+        return;
+      }
       const { next, settled } = nextDampedScrollTop(
         el.scrollTop,
         target,
@@ -1021,8 +1041,6 @@ const PreviewOverlay: React.FC = () => {
   }, [kickSmoothScroll, showPreviewBubble]);
 
   useLayoutEffect(() => {
-    kickSmoothScroll();
-
     if (!showPreviewBubble) {
       const prev = lastLayoutRef.current;
       clearTimeout(exitTimerRef.current);
@@ -1038,28 +1056,59 @@ const PreviewOverlay: React.FC = () => {
           setNotice(null);
           setStreamText({ committed: "", tentative: "" });
           clearSmoothState();
+          targetBubbleHeightRef.current = PREVIEW_MIN_H;
           setBubbleSize({ width: PREVIEW_MIN_W, height: PREVIEW_MIN_H });
         }, PREVIEW_EXIT_FADE_MS);
       } else if (prev.visible) {
         const next = { visible: false, width: 0, height: 0 };
         lastLayoutRef.current = next;
+        targetBubbleHeightRef.current = PREVIEW_MIN_H;
         void emit("overlay-preview-layout", next);
       }
+      kickSmoothScroll();
       return;
     }
 
     clearTimeout(exitTimerRef.current);
     const probe = probeRef.current;
-    if (!probe) return;
+    if (!probe) {
+      kickSmoothScroll();
+      return;
+    }
     const rect = probe.getBoundingClientRect();
-    const width = Math.min(
+    const targetWidth = Math.min(
       PREVIEW_MAX_W,
       Math.max(PREVIEW_MIN_W, Math.ceil(rect.width)),
     );
-    const height = Math.min(
-      PREVIEW_MAX_H,
-      Math.max(PREVIEW_MIN_H, Math.ceil(rect.height)),
+    let liveContentHeight = 0;
+    const cap = capRef.current;
+    if (
+      cap &&
+      cap.firstElementChild &&
+      shouldMeasureLiveHeight(
+        cap.getBoundingClientRect().width,
+        targetWidth,
+        isFixedStage,
+      )
+    ) {
+      const cs = window.getComputedStyle(cap);
+      const padY =
+        (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      liveContentHeight =
+        cap.firstElementChild.getBoundingClientRect().height + padY;
+    }
+    const { width, height } = computePreviewBubbleMetrics(
+      rect.width,
+      rect.height,
+      liveContentHeight,
+      {
+        minW: PREVIEW_MIN_W,
+        maxW: PREVIEW_MAX_W,
+        minH: PREVIEW_MIN_H,
+        maxH: PREVIEW_MAX_H,
+      },
     );
+    targetBubbleHeightRef.current = height;
     setBubbleSize((cur) =>
       cur.width === width && cur.height === height ? cur : { width, height },
     );
@@ -1070,10 +1119,12 @@ const PreviewOverlay: React.FC = () => {
       lastLayoutRef.current = next;
       void emit("overlay-preview-layout", next);
     }
+    kickSmoothScroll();
   }, [
     showPreviewBubble,
     streamText,
     displayedNodes,
+    bubbleSize.width,
     modelLoadSlow,
     noticeText,
     working,
